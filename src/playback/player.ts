@@ -35,6 +35,7 @@ export class Player {
   private retryPassiveRead = false;
   private selectedSource:string|null=null;
   private playRequested=false;
+  private lastDuration = NaN;
   private prewarm:{entryId:string;rawSrc:string;url:string;ready:boolean;controller:AbortController}|null=null;
   private rejectedEntries=new Set<string>();
   get pendingRestorePosition() { return this.restorePosition; }
@@ -115,6 +116,7 @@ export class Player {
     this.retryPassiveRead=false;
     this.selectedSource=null;
     this.playRequested=false;
+    this.lastDuration = NaN;
     ++this.generation;
     this.listeners.forEach(([type, fn]) => this.audio.removeEventListener(type, fn));
     this.listeners = [];
@@ -154,7 +156,8 @@ export class Player {
     on('pause', () => { if(this.audio.paused===false)return;if(!this.audio.ended){this.playRequested=false;this.cancelPrewarm();}if (this.state !== 'ended' && this.state !== 'error') this.state = 'paused'; this.emit(); });
     on('waiting', () => { this.state = 'buffering'; this.emit(); });
     on('timeupdate', () => {this.maybePrewarmNext();this.emit('progress');});
-    on('loadedmetadata', () => { const position=this.restorePosition;this.restorePosition=null;if(position!==null)this.seek(position); if (this.state === 'loading'&&!this.playRequested) this.state = 'paused'; this.emit(); });
+    on('loadedmetadata', () => { if(Number.isFinite(this.audio.duration)&&this.audio.duration>0)this.lastDuration=this.audio.duration;const position=this.restorePosition;this.restorePosition=null;if(position!==null)this.seek(position); if (this.state === 'loading'&&!this.playRequested) this.state = 'paused'; this.emit(); });
+    on('durationchange', () => { if(Number.isFinite(this.audio.duration)&&this.audio.duration>0&&this.audio.duration!==this.lastDuration){this.lastDuration=this.audio.duration;this.emit();} });
     on('error', () => {
       let mediaError:Media['error'];try{mediaError=this.audio.error;}catch{/* unknown */}
       // A queued event can reach the new listener on the reused audio element.

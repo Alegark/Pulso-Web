@@ -82,6 +82,31 @@ test('restauración aplica seek al cargar metadata y permanece pausada', () => {
  assert.equal(audio.currentTime,2);assert.equal(player.state,'paused');assert.equal(audio.plays,0);
  player.select(2);audio.dispatchEvent(new Event('loadedmetadata'));assert.equal(audio.currentTime,0);
 });
+test('durationchange emite state solo al descubrir una duración finita positiva nueva',()=>{
+ const {audio,player}=setup(),changes:string[]=[];player.subscribe(change=>changes.push(change));player.select(0);changes.length=0;
+ for(const duration of [NaN,0,Infinity]){audio.duration=duration;audio.dispatchEvent(new Event('durationchange'));}
+ assert.deepEqual(changes,[]);
+ audio.duration=8;audio.dispatchEvent(new Event('durationchange'));assert.deepEqual(changes,['state']);
+ assert.equal(player.state,'loading');assert.equal(player.activeIntent,false);assert.equal(audio.plays,0);
+ changes.length=0;audio.dispatchEvent(new Event('durationchange'));assert.deepEqual(changes,[]);
+ audio.duration=9;audio.dispatchEvent(new Event('durationchange'));assert.deepEqual(changes,['state']);
+ assert.equal(player.state,'loading');assert.equal(player.activeIntent,false);assert.equal(audio.plays,0);
+});
+test('durationchange ignora un valor que ya informó loadedmetadata',()=>{
+ const {audio,player}=setup(),changes:string[]=[];player.subscribe(change=>changes.push(change));player.select(0);audio.duration=7;audio.dispatchEvent(new Event('loadedmetadata'));changes.length=0;
+ audio.dispatchEvent(new Event('durationchange'));assert.deepEqual(changes,[]);
+ audio.duration=7;audio.dispatchEvent(new Event('durationchange'));assert.deepEqual(changes,[]);
+ audio.duration=7.5;audio.dispatchEvent(new Event('durationchange'));assert.deepEqual(changes,['state']);
+ assert.equal(player.state,'paused');assert.equal(player.activeIntent,false);assert.equal(audio.plays,0);
+});
+test('durationchange ignora callbacks de generaciones antiguas y después de suspend',()=>{
+ const {audio,player}=setup(),changes:string[]=[],captured:EventListener[]=[];const add=audio.addEventListener.bind(audio);
+ audio.addEventListener=(type,listener,options)=>{if(type==='durationchange')captured.push(listener as EventListener);add(type,listener,options);};
+ player.subscribe(change=>changes.push(change));player.select(0);const old=captured.at(-1)!;player.select(1);changes.length=0;
+ audio.duration=12;old(new Event('durationchange'));assert.deepEqual(changes,[]);
+ const current=captured.at(-1)!;player.suspend();changes.length=0;current(new Event('durationchange'));assert.deepEqual(changes,[]);
+ assert.equal(player.state,'paused');assert.equal(player.activeIntent,false);assert.equal(audio.plays,0);
+});
 test('repeat one genera una reproducción nueva y repeat all vuelve al inicio',()=>{
  const {audio,player}=setup();player.select(1);player.setRepeat('one');audio.ended=true;audio.dispatchEvent(new Event('ended'));assert.equal(player.index,1);assert.equal(audio.plays,1);
  player.setRepeat('all');player.select(2);audio.ended=true;audio.dispatchEvent(new Event('ended'));assert.equal(player.index,0);

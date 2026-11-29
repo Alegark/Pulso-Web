@@ -53,3 +53,7 @@ Cada resultado que reporte se añade debajo como observación física, con versi
 Versión reportada: v70, `/releases/8343797dc7910080.html`. En D1, D2 y D3 el propietario reporta **FALLA**: la reproducción se detiene y queda en pausa tras aproximadamente dos canciones / 5–6 minutos con la pantalla bloqueada; «Reproducir» desde la pantalla bloqueada no responde y requiere entrar a la app; después de reproducir audio externo tampoco retoma. El resto de las pruebas permanece **NO EJECUTADO**.
 
 Esta observación describe v70 y no se convierte en resultado de v71 ni en PASS de navegador. La prueba física de v71 sigue pendiente y corresponde al propietario.
+
+## Observación física adicional del propietario · 2026-11-29 · Controles ±15 s
+
+El propietario informó de sustituciones intermitentes de `⏮/⏭` por botones de saltos ±15 s en la pantalla bloqueada y el centro de notificaciones, incluso con una cola existente. No confirmó si la sesión del teléfono ya había recargado v71 o seguía en v70. D1/D2/D3 y las 16 pruebas físicas permanecen **PENDIENTES / NO EJECUTADAS**; la instrumentación de Chromium/WebKit no se atribuye al iPhone.

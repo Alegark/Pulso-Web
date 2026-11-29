@@ -189,7 +189,7 @@ const audio=new Audio();audio.preload='metadata';audio.hidden=true;audio.setAttr
  const length=Number(response.headers.get('content-length'));
  if(response.status===206&&Number.isInteger(length)&&length>=1&&length<=64){await response.arrayBuffer();return true;}
  void response.body?.cancel().catch(()=>{});
- return response.status===200;
+ return false;
 });
 navigator.serviceWorker?.addEventListener?.('message',event=>{
  const message=event.data;
@@ -939,13 +939,18 @@ async function queueWork(ids:string[],saved?:Snapshot,restoreWarnings:string[]=[
  preparation.stage(bundle,entries);
  if(!current()||!preparation.publish())return;
  sourcePublished=true;
- suspendedSnapshot=undefined;installMediaSession();
- if(restored?.currentEntryId===null)player.suspend();
- player.setQueue(entries);if(restored?.currentEntryId===null)player.state='paused';if(restored)player.restoreModes(restored.repeat,restored.shuffleOrder);
+ suspendedSnapshot=undefined;
+ const keepSelection=restored?.currentEntryId!==null;
+ replacingQueueSelection=keepSelection;
+ try{
+  if(!keepSelection)player.suspend();
+  player.setQueue(entries);if(!keepSelection)player.state='paused';if(restored)player.restoreModes(restored.repeat,restored.shuffleOrder);
+ }finally{replacingQueueSelection=false;}
  const index=restored?entries.findIndex(e=>e.id===restored.currentEntryId):planned.findIndex(row=>row.index>=startIndex);
  // A saved null selection unloads the old element before setQueue. Other
  // replacements select a new occurrence before releasing the old bundle.
- if(restored?.currentEntryId!==null)player.select(index>=0?index:0,false,index>=0?restored?.position??0:0);
+ if(keepSelection)player.select(index>=0?index:0,false,index>=0?restored?.position??0:0);
+ else installMediaSession();
  if(!saved){status='';startupStatus='';}
  const queueReady='Cola lista y pausada. Pulsa Reproducir.'+(missing?` ${missing} entradas sin audio se omitieron. Podrás volver a descargarlas cuando esté disponible la conexión a Telegram.`:'')+(restoreWarnings.length?' '+restoreWarnings.join(' '):'')+(transportNotice?' '+transportNotice:'');
  startupStatus=queueReady;
@@ -1064,31 +1069,51 @@ let mediaSessionIdentity:string|null=null;
 let mediaSessionArtwork:{trackId:string;image:MediaImage}|null=null;
 let mediaSessionEntryId:string|null=null;
 let mediaSessionPositionSyncAt=0;
+let mediaSessionPositionDuration:number|null=null;
+let replacingQueueSelection=false;
 function updateMediaSessionArtwork(trackId:string,image:MediaImage|null,previousUrl?:string){
  if(image){if(!owner||player.current?.trackId!==trackId)return;mediaSessionArtwork={trackId,image};}
  else if(mediaSessionArtwork?.image.src===previousUrl)mediaSessionArtwork=null;
  syncMediaSession();
 }
-function syncMediaSession(force=false){
+function mediaSessionDuration(track:Track|undefined):number{
+ if(Number.isFinite(audio.duration)&&audio.duration>0)return audio.duration;
+ if(track&&Number.isFinite(track.duration)&&track.duration>0)return track.duration;
+ return NaN;
+}
+function updateMediaSessionPosition(track:Track|undefined,force=false):boolean{
+ if(!('mediaSession'in navigator)||!owner)return false;
+ const hasCurrent=!!player.current;
+ const duration=hasCurrent?mediaSessionDuration(track):NaN;
+ const nextDuration=hasCurrent&&Number.isFinite(duration)&&duration>0?duration:null;
+ const durationChanged=nextDuration!==mediaSessionPositionDuration;
+ if(!force&&!durationChanged&&mediaSessionPositionSyncAt>0&&Date.now()-mediaSessionPositionSyncAt<1000)return false;
+ const published=syncMediaSessionPosition(navigator.mediaSession,duration,audio.currentTime,audio.playbackRate??1,hasCurrent);
+ mediaSessionPositionDuration=published?nextDuration:null;
+ mediaSessionPositionSyncAt=published?Date.now():0;
+ return durationChanged&&published;
+}
+function syncMediaSession(force=false,rebind=false){
  if(!('mediaSession'in navigator)||!owner)return;
  const track=tracks.find(t=>t.id===player.current?.trackId);
  const metadata=player.current?{title:player.current.title,artist:track?.artist??'Artista desconocido',album:track?displayTrackAlbum(track)??'':'',artwork:mediaSessionArtwork?.trackId===player.current.trackId?[mediaSessionArtwork.image]:[]}:null,key=JSON.stringify(metadata);
- if(key!==mediaSessionIdentity){navigator.mediaSession.metadata=metadata?new MediaMetadata(metadata):null;mediaSessionIdentity=key;}
+ const metadataChanged=key!==mediaSessionIdentity;
+ if(metadataChanged){navigator.mediaSession.metadata=metadata?new MediaMetadata(metadata):null;mediaSessionIdentity=key;}
  const state=mediaSessionPlaybackState(player.state,player.activeIntent,!!player.current);if(navigator.mediaSession.playbackState!==state)navigator.mediaSession.playbackState=state;
- if(force||Date.now()-mediaSessionPositionSyncAt>=1000){syncMediaSessionPosition(navigator.mediaSession,audio.duration,audio.currentTime,audio.playbackRate??1,!!player.current);mediaSessionPositionSyncAt=Date.now();}
+ const durationReady=updateMediaSessionPosition(track,force);
+ if(player.current&&(rebind||metadataChanged||durationReady))installMediaSession();
 }
 player.subscribe(change=>{
  continuousCollection.observePlayer(change);
  if(change==='state'){
-  const currentId=player.current?.id??null,entryChanged=currentId!==mediaSessionEntryId;mediaSessionEntryId=currentId;
   if(player.state==='playing'&&startupStatus.startsWith('Cola lista y pausada.'))startupStatus='Cola preparada.';
   sourceProtection.observePlayer();
-  if(owner&&(player.state==='playing'||entryChanged)){installMediaSession();syncMediaSession(true);}else syncMediaSession();
- }else if(change==='progress'&&owner&&'mediaSession'in navigator&&Date.now()-mediaSessionPositionSyncAt>=1000){syncMediaSessionPosition(navigator.mediaSession,audio.duration,audio.currentTime,audio.playbackRate??1,!!player.current);mediaSessionPositionSyncAt=Date.now();}
+  if(!replacingQueueSelection){const currentId=player.current?.id??null,entryChanged=currentId!==mediaSessionEntryId;mediaSessionEntryId=currentId;const shouldRebind=entryChanged||player.state==='playing'||player.state==='paused';syncMediaSession(shouldRebind,shouldRebind);}
+ }else if(change==='progress'&&owner&&'mediaSession'in navigator){updateMediaSessionPosition(tracks.find(t=>t.id===player.current?.trackId));}
  schedulePositionSave(change);
  if(change==='state')emit();
 });
-function clearMediaSession(){mediaSessionIdentity=null;mediaSessionArtwork=null;mediaSessionEntryId=null;mediaSessionPositionSyncAt=0;if('mediaSession'in navigator)clearMediaSessionState(navigator.mediaSession);}
+function clearMediaSession(){mediaSessionIdentity=null;mediaSessionArtwork=null;mediaSessionEntryId=null;mediaSessionPositionSyncAt=0;mediaSessionPositionDuration=null;if('mediaSession'in navigator)clearMediaSessionState(navigator.mediaSession);}
 function installMediaSession(){if(!('mediaSession'in navigator))return;const scope=scopeId;
  const guard=(action:'play'|'pause'|'nexttrack'|'previoustrack'|'seekto',handler:MediaSessionActionHandler):MediaSessionActionHandler=>details=>{if(scope===scopeId&&control.owner&&!busy&&(action==='pause'||!collectionBlocked())){cancelSelectedSongIntent();handler(details);}};
  bindMediaSessionHandlers(navigator.mediaSession,{
@@ -1135,8 +1160,8 @@ document.addEventListener('keydown',event=>{if(['Tab','Escape','Enter',' '].incl
 document.addEventListener('visibilitychange',()=>{
  if(document.visibilityState==='hidden'){
   transferPlayIntent=null;savePosition();
-  if(owner&&player.current&&'mediaSession'in navigator){syncMediaSessionPosition(navigator.mediaSession,audio.duration,audio.currentTime,audio.playbackRate??1,true);mediaSessionPositionSyncAt=Date.now();}
- }else if(owner&&player.current){if(player.state==='playing')installMediaSession();syncMediaSession(true);}
+  if(owner&&player.current)updateMediaSessionPosition(tracks.find(t=>t.id===player.current?.trackId),true);
+ }else if(owner&&player.current)syncMediaSession(true,true);
 });
 window.addEventListener('pagehide',()=>{
  continuousCollection.clear();pendingCollectionContext=null;
@@ -1503,7 +1528,7 @@ function App(){
  const trackIndex=React.useMemo(()=>new Map(tracks.map(t=>[t.id,t])),[tracks]);
  const currentEntryId=player.current?.id,currentTrack=player.current?trackIndex.get(player.current.trackId):undefined;
  const currentArtworkKey=currentTrack?artworkKeys.get(currentTrack.id):undefined;
- React.useEffect(syncMediaSession,[currentEntryId,currentTrack,owner,player.state]);
+ React.useEffect(()=>{syncMediaSession();},[currentEntryId,currentTrack,owner,player.state]);
  const [playerOrganization,setPlayerOrganization]=React.useState<{entryId:string;pending:boolean;message:string}|null>(null);
  const playerOrganizationFlight=React.useRef(false);
  const playerOrganizationEpoch=React.useRef(0);
