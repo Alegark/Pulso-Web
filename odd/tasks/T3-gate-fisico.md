@@ -47,3 +47,9 @@ Sustituye al protocolo corto de tonos como guía actual y conserva este historia
 El propietario marca los resultados en la página privada https://claude.ai/artifact/73vnYbLnwJ2NesjKX3euBp. Al publicarla, su colección `pruebas` estaba vacía. Resultado de las 16 pruebas: NO EJECUTADO.
 
 Cada resultado que reporte se añade debajo como observación física, con versión, fecha, prueba, resultado y nota, sin datos privados. No se deduce PASS de pruebas de navegador ni de una prueba sin marcar.
+
+## Observación física del propietario · 2026-11-29 · v70 · FALLA
+
+Versión reportada: v70, `/releases/8343797dc7910080.html`. En D1, D2 y D3 el propietario reporta **FALLA**: la reproducción se detiene y queda en pausa tras aproximadamente dos canciones / 5–6 minutos con la pantalla bloqueada; «Reproducir» desde la pantalla bloqueada no responde y requiere entrar a la app; después de reproducir audio externo tampoco retoma. El resto de las pruebas permanece **NO EJECUTADO**.
+
+Esta observación describe v70 y no se convierte en resultado de v71 ni en PASS de navegador. La prueba física de v71 sigue pendiente y corresponde al propietario.
