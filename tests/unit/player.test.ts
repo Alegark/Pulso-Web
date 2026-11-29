@@ -12,6 +12,7 @@ class Fake extends EventTarget implements Media {
 }
 const entries = ['A','B','A'].map((trackId,i) => ({id: `q${i}`,trackId,title: trackId,src: `https://test.invalid/${trackId}`}));
 function setup() { const audio = new Fake(); const player = new Player(audio); player.setQueue(entries); return {audio,player}; }
+const flushPrewarm=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
 test('el progreso no cambia la cola y callbacks de otra selección no actualizan el reloj', () => {
  const {audio,player}=setup(),changes:string[]=[],old:EventListener[]=[];
  const add=audio.addEventListener.bind(audio);audio.addEventListener=(type,fn,options)=>{if(type==='timeupdate')old.push(fn as EventListener);add(type,fn,options);};
@@ -206,7 +207,7 @@ test('ended avanza en autoplay sin pausar ni recargar y conserva la intención a
 test('ended conserva la URL precalentada aunque el navegador marque la selección nueva como NETWORK_NO_SOURCE',async()=>{
  const audio=new Fake();Object.defineProperty(audio,'networkState',{configurable:true,get:()=>3,set:()=>{}});
  const urls:string[]=[];const player=new Player(audio,()=>true,undefined,src=>{const url=`${src}?selection=${urls.length+1}`;urls.push(url);return url;},async url=>url.includes('/B?selection=')?true:false);
- player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));audio.duration=40;audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await Promise.resolve();await Promise.resolve();
+ player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));audio.duration=40;audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await flushPrewarm();
  const expected=urls.at(-1);assert.match(expected??'',/\/B\?selection=/);const pauses=audio.pauses,loads=audio.loads;
  audio.ended=true;audio.dispatchEvent(new Event('ended'));
  assert.equal(player.current.id,'q1');assert.equal(audio.src,expected);assert.equal(audio.pauses,pauses);assert.equal(audio.loads,loads);assert.equal(player.activeIntent,true);
@@ -227,7 +228,7 @@ test('Play desde pausa publica loading con intención antes de que llegue playin
 test('ignora pause obsoleto mientras el elemento sigue reproduciendo y pausa real cancela prewarm',async()=>{
  const audio=new Fake(),signals:AbortSignal[]=[];
  const player=new Player(audio,()=>true,undefined,src=>src,async(_url,signal)=>{signals.push(signal);return true;});
- player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));audio.duration=40;audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await Promise.resolve();await Promise.resolve();
+ player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));audio.duration=40;audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await flushPrewarm();
  const signal=signals[0];assert.ok(signal);assert.equal(player.activeIntent,true);
  audio.paused=false;audio.dispatchEvent(new Event('pause'));assert.equal(player.state,'playing');assert.equal(player.activeIntent,true);assert.equal(signal.aborted,false);
  audio.paused=true;audio.dispatchEvent(new Event('pause'));assert.equal(player.state,'paused');assert.equal(player.activeIntent,false);assert.equal(signal.aborted,true);
@@ -239,15 +240,15 @@ test('prewarm solo inicia una vez al cumplir umbral de duración, posición y ti
  audio.duration=15;audio.currentTime=5;audio.dispatchEvent(new Event('timeupdate'));assert.equal(calls.length,0);
  audio.duration=40;audio.currentTime=4;audio.dispatchEvent(new Event('timeupdate'));assert.equal(calls.length,0);
  audio.currentTime=19.9;audio.dispatchEvent(new Event('timeupdate'));assert.equal(calls.length,0);
- audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await Promise.resolve();await Promise.resolve();
- audio.currentTime=25;audio.dispatchEvent(new Event('timeupdate'));await Promise.resolve();
+ audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await flushPrewarm();
+ audio.currentTime=25;audio.dispatchEvent(new Event('timeupdate'));await flushPrewarm();
  assert.equal(calls.length,1);assert.equal(calls[0],`${entries[1].src}?selection=warm`);
 });
 
 test('ended reutiliza exactamente el URL con selection precalentado',async()=>{
  const audio=new Fake(),signals:AbortSignal[]=[],urls:string[]=[];let selection=0;
  const player=new Player(audio,()=>true,undefined,src=>{const url=`${src}?selection=${++selection}`;urls.push(url);return url;},async(url,signal)=>{signals.push(signal);return true;});
- player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));audio.duration=40;audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await Promise.resolve();await Promise.resolve();
+ player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));audio.duration=40;audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await flushPrewarm();
  const warmed=urls.at(-1)!;const pauses=audio.pauses,loads=audio.loads;audio.ended=true;audio.dispatchEvent(new Event('ended'));
  assert.equal(player.current.id,'q1');assert.equal(audio.src,warmed);assert.equal(urls.filter(url=>url===warmed).length,1);
  assert.equal(audio.pauses,pauses);assert.equal(audio.loads,loads);assert.equal(player.activeIntent,true);assert.equal(signals[0].aborted,true);
@@ -257,7 +258,7 @@ test('prewarm aborta ante pausa, selección siguiente, cambios de cola o modos',
  const cases=['pause','next','repeat','shuffle','restore','move','remove','reject','queue','suspend','insert'] as const;
  for(const action of cases){
   const audio=new Fake(),signals:AbortSignal[]=[];const player=new Player(audio,()=>true,undefined,src=>`${src}?selection=warm`,async(_url,signal)=>{signals.push(signal);return true;});
-  player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));audio.duration=40;audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await Promise.resolve();await Promise.resolve();
+  player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));audio.duration=40;audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await flushPrewarm();
   assert.equal(signals.length,1,`${action}: se preparó una sola solicitud`);
   if(action==='pause')player.pause();
   else if(action==='next')player.next();
@@ -279,9 +280,37 @@ test('prewarm aborta ante pausa, selección siguiente, cambios de cola o modos',
 
 test('prewarm false o rechazo no bloquea la transición normal',async()=>{
  const audio=new Fake();let calls=0;const player=new Player(audio,()=>true,undefined,src=>`${src}?selection=${++calls}`,async()=>{if(calls===2)return false;throw Error('offline');});
- player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));audio.duration=40;audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await Promise.resolve();await Promise.resolve();
- audio.dispatchEvent(new Event('timeupdate'));await Promise.resolve();await Promise.resolve();assert.equal(calls,3);
- player.next();assert.equal(player.current.id,'q1');assert.equal(player.activeIntent,true);assert.equal(audio.plays,2);
+ player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));audio.duration=40;audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));await flushPrewarm();
+ audio.dispatchEvent(new Event('timeupdate'));await flushPrewarm();assert.equal(calls,2);
+ player.next();assert.equal(player.current.id,'q1');assert.equal(player.activeIntent,true);assert.equal(audio.plays,2);assert.equal(calls,3);
+});
+
+test('prewarm fallido hace un solo intento por entrada/origen y ended selecciona una URL nueva',async()=>{
+ for(const failure of ['false','reject','throw'] as const){
+  const audio=new Fake(),attempts:string[]=[],selectedUrls:string[]=[];
+  const player=new Player(audio,()=>true,undefined,src=>{const url=`${src}?selection=${selectedUrls.length+1}`;selectedUrls.push(url);return url;},url=>{
+   attempts.push(url);
+   if(failure==='false')return Promise.resolve(false);
+   if(failure==='reject')return Promise.reject(new Error('offline'));
+   throw new Error('synchronous offline');
+  });
+  player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));
+  audio.duration=40;audio.currentTime=20;audio.dispatchEvent(new Event('timeupdate'));
+  await new Promise<void>(resolve=>setTimeout(resolve,0));
+  assert.equal(attempts.length,1,`${failure}: se hizo un intento de prewarm`);
+  const failedWarmUrl=attempts[0];
+  for(const currentTime of [21,25,30,39.5]){
+   audio.currentTime=currentTime;audio.dispatchEvent(new Event('timeupdate'));
+  }
+  await new Promise<void>(resolve=>setTimeout(resolve,0));
+  assert.equal(attempts.length,1,`${failure}: timeupdate no reintenta la misma entrada/origen`);
+  audio.ended=true;audio.dispatchEvent(new Event('ended'));
+  assert.equal(player.current.id,'q1',`${failure}: ended avanza`);
+  assert.equal(player.activeIntent,true,`${failure}: se conserva la intención`);
+  assert.equal(audio.plays,2,`${failure}: la reproducción automática continúa`);
+  assert.equal(audio.src,selectedUrls.at(-1),`${failure}: ended carga la URL seleccionada nueva`);
+  assert.notEqual(audio.src,failedWarmUrl,`${failure}: no reutiliza la URL de prewarm fallida`);
+ }
 });
 
 test('Play reconstruye la fuente rota y conserva posición en pausa',async()=>{

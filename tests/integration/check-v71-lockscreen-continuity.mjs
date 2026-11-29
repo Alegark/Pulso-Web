@@ -86,7 +86,7 @@ function instrument(){
   for(const name of ['play','pause','load']){const original=audio[name].bind(audio);audio[name]=(...values)=>{log.calls.push({name,src:audio.src,error:audio.error?.code??null,networkState:audio.networkState,readyState:audio.readyState,paused:audio.paused});return original(...values);};}
   let proto=Object.getPrototypeOf(audio),srcDescriptor,endedDescriptor;
   while(proto&&(!srcDescriptor||!endedDescriptor)){srcDescriptor??=Object.getOwnPropertyDescriptor(proto,'src');endedDescriptor??=Object.getOwnPropertyDescriptor(proto,'ended');proto=Object.getPrototypeOf(proto);}
-  if(srcDescriptor?.get&&srcDescriptor.set)Object.defineProperty(audio,'src',{configurable:true,get:()=>srcDescriptor.get.call(audio),set:value=>{srcDescriptor.set.call(audio,value);log.sourceChanges.push({src:audio.src,state:session.playbackState});}});
+  if(srcDescriptor?.get&&srcDescriptor.set)Object.defineProperty(audio,'src',{configurable:true,get:()=>srcDescriptor.get.call(audio),set:value=>{srcDescriptor.set.call(audio,value);if(Object.hasOwn(audio,'error'))delete audio.error;log.sourceChanges.push({src:audio.src,state:session.playbackState});}});
   if(endedDescriptor?.get)Object.defineProperty(audio,'ended',{configurable:true,get:()=>log.forceEnded?true:endedDescriptor.get.call(audio)});
   const play=audio.play.bind(audio);audio.play=(...values)=>{log.playbackAtPlay.push(session.playbackState);return play(...values);};
   audio.addEventListener('playing',()=>{log.playing.push(audio.currentSrc||audio.src);log.playingBindCounts.push({before:log.bindings.length});queueMicrotask(()=>log.playingBindCounts.at(-1).after=log.bindings.length);});
@@ -155,7 +155,7 @@ async function runEngine(engine,launcher,origin){
   const reinstall=await page.evaluate(()=>{const before=window.__v71.bindings.length;window.__v71.audio.dispatchEvent(new Event('playing'));return {before,after:window.__v71.bindings.length,playing:window.__v71.session.playbackState};});
   assert.ok(reinstall.after>reinstall.before,`playing reinstala handlers: ${JSON.stringify(reinstall)}`);assert.equal(reinstall.playing,'playing');
   const playingBeforeTransition=await page.evaluate(()=>window.__v71.playing.length);
-  await page.evaluate(()=>{const audio=window.__v71.audio;audio.playbackRate=.5;audio.currentTime=6;audio.dispatchEvent(new Event('timeupdate'));});
+  await page.evaluate(()=>{const audio=window.__v71.audio;audio.defaultPlaybackRate=.5;audio.playbackRate=.5;audio.currentTime=6;audio.dispatchEvent(new Event('timeupdate'));});
   await page.waitForFunction(()=>window.__v71.prewarmDrained.length>=1,{timeout:10000});
   await page.waitForTimeout(100);
   const firstWarm=await page.evaluate(()=>window.__v71.prewarm[0]);
@@ -163,7 +163,7 @@ async function runEngine(engine,launcher,origin){
   const beforeTransition=await page.evaluate(()=>({pauses:window.__v71.calls.filter(x=>x.name==='pause').length,loads:window.__v71.calls.filter(x=>x.name==='load').length,plays:window.__v71.calls.filter(x=>x.name==='play').length}));
   const transition=await page.evaluate(()=>{window.__v71.finishCurrent();return {src:window.__v71.audio.src,state:window.__v71.session.playbackState,sourceState:window.__v71.sourceChanges.at(-1)?.state};});
   assert.equal(transition.src,firstWarm.url,JSON.stringify({firstWarm:firstWarm.url,transition:transition.src,prewarms:await page.evaluate(()=>window.__v71.prewarm.map(item=>({url:item.url,status:item.status,aborted:item.signal?.aborted}))),calls:await page.evaluate(()=>window.__v71.calls)}));assert.equal(transition.state,'playing');assert.equal(transition.sourceState,'playing');
-  await page.locator('.mini-player__title').filter({hasText:'T36 Camino'}).waitFor();await page.waitForFunction(n=>window.__v71.playing.length>n,playingBeforeTransition,{timeout:20000});
+  await page.locator('.mini-player__title').filter({hasText:'T36 Camino'}).waitFor();await page.evaluate(()=>{const audio=window.__v71.audio;audio.playbackRate=.5;});await page.waitForFunction(n=>window.__v71.playing.length>n,playingBeforeTransition,{timeout:20000});
   const afterTransition=await page.evaluate(()=>({pauses:window.__v71.calls.filter(x=>x.name==='pause').length,loads:window.__v71.calls.filter(x=>x.name==='load').length,plays:window.__v71.calls.filter(x=>x.name==='play').length,binds:window.__v71.playingBindCounts,positionCalls:window.__v71.positions}));
   assert.equal(afterTransition.pauses,beforeTransition.pauses,JSON.stringify({beforeTransition,afterTransition:{pauses:afterTransition.pauses,loads:afterTransition.loads,plays:afterTransition.plays}}));assert.equal(afterTransition.loads,beforeTransition.loads,JSON.stringify({beforeTransition,afterTransition:{pauses:afterTransition.pauses,loads:afterTransition.loads,plays:afterTransition.plays}}));assert.equal(afterTransition.plays,beforeTransition.plays+1,JSON.stringify({beforeTransition,afterTransition:{plays:afterTransition.plays}}));
   assert.ok(afterTransition.binds.length>=2,'se observaron eventos playing para las entradas reproducidas');
@@ -176,6 +176,7 @@ async function runEngine(engine,launcher,origin){
   const discarded=await page.evaluate(()=>({url:window.__v71.prewarm.at(-1).url}));
 
   // Hidden save is immediate; further progress writes wait 15 seconds.
+  await page.waitForTimeout(450);
   const hiddenBefore=await page.evaluate(()=>window.__v71.queueWrites.length);await page.evaluate(()=>window.__v71.setVisibility('hidden'));
   await page.waitForFunction(n=>window.__v71.queueWrites.length>n,hiddenBefore);await page.waitForTimeout(100);
   const hiddenSaved=await page.evaluate(()=>window.__v71.queueWrites.length);

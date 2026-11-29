@@ -46,3 +46,44 @@ La integración específica usa audios de muestra en IDB/OPFS y Media Session si
 ## Aceptación física requerida
 
 El propietario debe probar sobre la versión v71 publicada los casos D1, D2 y D3 de `docs/guides/IPHONE-ACEPTACION.md`: avance de al menos tres canciones bloqueado, controles play/pause/siguiente/anterior en pantalla bloqueada y diez canciones / unos 30 minutos. Informar también si el caso tras audio externo retoma; se registra como límite observado, no como garantía del navegador. La prueba v70 FALLA está transcrita en `T3-gate-fisico.md`; no reutilizarla para v71.
+
+## Revisión quirúrgica y batería prepublicación · 2026-11-29
+
+Correcciones de auditoría aplicadas en `release/v71`:
+
+- Las dos actualizaciones de posición de Media Session comprueban propietario y disponibilidad de `navigator.mediaSession` antes de leerla.
+- `maybePrewarmNext` inicia el proveedor desde una cadena de promesas para capturar errores síncronos. Una respuesta `false` o un rechazo deja reservado el intento fallido con `ready: false`; no hay reintento para la misma pareja `(entryId, rawSrc)` mientras no se cancele al cambiar pista, cola o modos. El `ended` automático descarta ese prewarm no listo y genera una URL nueva con `selectionUrl`.
+- Las pruebas unitarias cubren `false`, rechazo y excepción síncrona, varios `timeupdate` dentro de los últimos 20 s y avance sin bloqueo por `ended`. La integración T36 fija `defaultPlaybackRate`/`playbackRate` en 0,5, mantiene `playbackRate` en 0,5 al arrancar «T36 Camino», espera 450 ms antes de medir el throttle oculto y restaura el getter nativo de `error` al reasignar `src`.
+
+| Validación | Resultado |
+|---|---|
+| `npm run check` | PASS: typecheck, lint, unitarias 1105/1105, Cloudflare 88/88 y Python 10/10 |
+| `npm run typecheck:tests` | PASS |
+| `npm run build` | PASS |
+| 3 ejecuciones consecutivas de `node tests/integration/check-v71-lockscreen-continuity.mjs` | 6/6 PASS: Chromium 3/3 y WebKit 3/3 |
+
+| Suite de integración | Chromium | WebKit / otro | Total |
+|---|---:|---:|---:|
+| `node tests/integration/check-sw-media-ranges.mjs` | IDB 1 + OPFS 1 | — | 2/2 |
+| `PULSO_T27_MODE=integrity node tests/integration/check-local-playback.mjs head=dist` | 14/14 | 14/14 | 28/28 |
+| `PULSO_T27_MODE=playlist node tests/integration/check-local-playback.mjs head=dist` | 2/2 | 2/2 | 4/4 |
+| `PULSO_COLLECTION_FILTER=queue node tests/integration/check-collection-removal-current.mjs` | 2/2 (IDB + OPFS) | — | 2/2 |
+| `PULSO_BROWSER=webkit PULSO_COLLECTION_FILTER=idb:queue node tests/integration/check-collection-removal-current.mjs` | — | IDB 1/1 | 1/1 |
+| `node tests/integration/check-v68-continuous-and-album.mjs` | 12/12 | 12/12 | 24/24 |
+| `node tests/integration/check-v69-album-during-download.mjs` | 2/2 | 2/2 | 4/4 |
+| `node tests/integration/check-youtube-import.mjs` | 12/12 | 12/12 | 24/24 |
+| `node tests/integration/check-spotify-import.mjs` | 2/2 | 2/2 | 4/4 |
+| `node tests/integration/check-settings-design.mjs` | 4/4 | 4/4 | 8/8 |
+| `node tests/integration/check-v67-storage-removal.mjs` | 5/5 | 5/5 | 10/10 |
+| `node tests/integration/check-v66-polish.mjs` | 2/2 | 2/2 | 4/4 |
+| `node tests/integration/check-ux-v65.mjs` | 8/8 | 8/8 | 16/16 |
+| `node tests/integration/check-download-feedback.mjs` | 8/8 | 8/8 | 16/16 |
+| `node tests/integration/check-persistent-cache-main.mjs` | 13/13 | 13/13 | 26/26 |
+| `node tests/integration/check-account-library-main.mjs dist` | 6/6 | 6/6 | 12/12 |
+| **Batería de 16 suites** |  |  | **191/191 PASS** |
+
+En `check-collection-removal-current.mjs`, WebKit ejecutó solo `idb:queue` (1/1). El runner usa un contexto efímero donde Playwright WebKit WPE no expone OPFS; el caso `opfs:queue` ya había fallado antes con `phase: "open"`, antes de iniciar escritura.
+
+El diagnóstico previo del runner heredado `npm run test:browser:run` registró fallos fuera del alcance v71: Chromium 11/16 suites principales PASS y fallos en `metadata-rescan`, `artwork`, `artwork-containers`, `opfs` y `library`; WebKit 4/16 suites principales PASS con fallos que incluyen `metadata-rescan`, `artwork`, `artwork-containers`, `opfs` y `library` (además de otros grupos). Esta batería focal de 16 suites terminó PASS; esos fallos heredados no se atribuyen ni se convierten en cobertura de T36.
+
+**D1, D2 y D3 físicos en iPhone siguen PENDIENTES / NO EJECUTADOS.** Los resultados de Chromium/WebKit no sustituyen esa aceptación; T36 permanece EN CURSO.

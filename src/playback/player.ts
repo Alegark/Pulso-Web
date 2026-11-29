@@ -129,10 +129,9 @@ export class Player {
     if(this.prewarm)this.cancelPrewarm();
     const url=this.selectionUrl(entry.src),controller=new AbortController(),item={entryId:entry.id,rawSrc:entry.src,url,ready:false,controller};
     this.prewarm=item;
-    void this.prewarmSource!(url,controller.signal).then(ready=>{
+    void Promise.resolve().then(()=>this.prewarmSource!(url,controller.signal)).then(ready=>{
       if(ready&&this.prewarm===item&&!controller.signal.aborted&&this.allowed)item.ready=true;
-      else if(this.prewarm===item)this.prewarm=null;
-    }).catch(()=>{if(this.prewarm===item)this.prewarm=null;});
+    }).catch(()=>{/* Keep a failed attempt reserved until the source or queue changes. */});
   }
   select(index: number, autoplay = false, restorePosition = 0) {
     if (!this.allowed) return;

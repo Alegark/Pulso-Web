@@ -1084,7 +1084,7 @@ player.subscribe(change=>{
   if(player.state==='playing'&&startupStatus.startsWith('Cola lista y pausada.'))startupStatus='Cola preparada.';
   sourceProtection.observePlayer();
   if(owner&&(player.state==='playing'||entryChanged)){installMediaSession();syncMediaSession(true);}else syncMediaSession();
- }else if(change==='progress'&&Date.now()-mediaSessionPositionSyncAt>=1000){syncMediaSessionPosition(navigator.mediaSession,audio.duration,audio.currentTime,audio.playbackRate??1,!!player.current);mediaSessionPositionSyncAt=Date.now();}
+ }else if(change==='progress'&&owner&&'mediaSession'in navigator&&Date.now()-mediaSessionPositionSyncAt>=1000){syncMediaSessionPosition(navigator.mediaSession,audio.duration,audio.currentTime,audio.playbackRate??1,!!player.current);mediaSessionPositionSyncAt=Date.now();}
  schedulePositionSave(change);
  if(change==='state')emit();
 });
@@ -1135,7 +1135,7 @@ document.addEventListener('keydown',event=>{if(['Tab','Escape','Enter',' '].incl
 document.addEventListener('visibilitychange',()=>{
  if(document.visibilityState==='hidden'){
   transferPlayIntent=null;savePosition();
-  if(owner&&player.current){syncMediaSessionPosition(navigator.mediaSession,audio.duration,audio.currentTime,audio.playbackRate??1,true);mediaSessionPositionSyncAt=Date.now();}
+  if(owner&&player.current&&'mediaSession'in navigator){syncMediaSessionPosition(navigator.mediaSession,audio.duration,audio.currentTime,audio.playbackRate??1,true);mediaSessionPositionSyncAt=Date.now();}
  }else if(owner&&player.current){if(player.state==='playing')installMediaSession();syncMediaSession(true);}
 });
 window.addEventListener('pagehide',()=>{
