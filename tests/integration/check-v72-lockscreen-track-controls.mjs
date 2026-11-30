@@ -257,10 +257,9 @@ async function runEngine(engine,launcher,origin){
   assert.ok(visibleResult.afterBinds>visibleResult.beforeBinds,'visible estando pausado reafirma handlers');assert.equal(visibleResult.state,'paused');assert.equal(visibleResult.afterPlays,visibleResult.plays,'volver visible no invoca audio.play');
 
   // A 200 prewarm response must be cancelled and discarded at ended.
-  stage='prewarm-200-and-ended';const prewarm=await page.evaluate(()=>{const log=window.__v72;log.holdPlay=false;log.session.handlers.play?.({});return log.calls.filter(call=>call.name==='play').length;});
+  stage='prewarm-200-and-ended';const prewarm=await page.evaluate(()=>{const log=window.__v72;log.holdPlay=false;log.forcePrewarm200=true;log.session.handlers.play?.({});return log.calls.filter(call=>call.name==='play').length;});
   await page.waitForFunction(()=>window.__v72.playing.length>=3,undefined,{timeout:20000});
-  await page.evaluate(()=>{const log=window.__v72;log.forcePrewarm200=true;log.audio.currentTime=6;log.audio.dispatchEvent(new Event('timeupdate'));});
-  await page.waitForFunction(()=>window.__v72.prewarm200.length>0&&window.__v72.prewarm200Cancelled>0,undefined,{timeout:10000});
+  await page.waitForFunction(()=>window.__v72.prewarm200.length===2&&window.__v72.prewarm200Cancelled===2,undefined,{timeout:10000});
   const warm=await page.evaluate(()=>window.__v72.prewarm200[0]);
   const ended=await page.evaluate(()=>{window.__v72.finishCurrent();return {src:window.__v72.audio.src,title:document.querySelector('.mini-player__title')?.textContent,plays:window.__v72.calls.filter(call=>call.name==='play').length};});
   await page.waitForFunction(()=>window.__v72.session.metadata?.title==='T37 Siguiente'&&window.__v72.playing.length>=4,undefined,{timeout:20000});

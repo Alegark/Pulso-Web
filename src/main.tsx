@@ -52,7 +52,8 @@ import {createSongResolver,readSongAlias,readSongAliasesFrom,readSongDisplayArti
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {Ownership} from './playback/ownership';
-import {Player} from './playback/player';
+import {Player,type PlaybackContinuation} from './playback/player';
+import {createAdvanceTrace,type AdvanceTrace} from './playback/advance-trace';
 import {bindMediaSessionHandlers,clearMediaSessionState,mediaSessionPlaybackState,syncMediaSessionPosition} from './playback/media-session';
 import {normalizeSnapshot,planQueueRestore,restoreAssetAvailable,type Snapshot} from './playback/queue-restore';
 import {all,createPlaylist,changePlaylist,editTrack,verifiedAssetDetailed,checkIdbAssetPresence,validAsset,validAudioFingerprint,type LocalAsset,type Track,type Playlist} from './library/library';
@@ -175,6 +176,7 @@ let diagnosticCapabilities:Capabilities=Object.freeze({indexedDbApi:capability((
 let updateNavigationLocked=false;
 let accountEpoch=0;
 const accountAvailable=()=>accountController.getSnapshot().user!==null;
+const advanceTrace=createAdvanceTrace({getItem:key=>localStorage.getItem(key),setItem:(key,value)=>localStorage.setItem(key,value),removeItem:key=>localStorage.removeItem(key)});
 const audio=new Audio();audio.preload='metadata';audio.hidden=true;audio.setAttribute('playsinline','');if(document.body)document.body.append(audio);else document.addEventListener('DOMContentLoaded',()=>document.body?.append(audio),{once:true});const player=new Player(audio,()=>accountAvailable()&&control.owner&&!updateNavigationLocked,phase=>{
  const handle=beginDiagnostic('play');return code=>{const failure=result(phase,code==='autoplay-denied'?'autoplay-blocked':code==='media-decode'?'integrity':code==='media-unsupported'?'unsupported-format':'internal',code);diagnostics.complete(handle,failure);diagnostics.finish(handle);};
 },src=>{
@@ -190,18 +192,38 @@ const audio=new Audio();audio.preload='metadata';audio.hidden=true;audio.setAttr
  if(response.status===206&&Number.isInteger(length)&&length>=1&&length<=64){await response.arrayBuffer();return true;}
  void response.body?.cancel().catch(()=>{});
  return false;
-});
+},advanceTrace.record);
 navigator.serviceWorker?.addEventListener?.('message',event=>{
  const message=event.data;
- if(event.source===navigator.serviceWorker.controller&&message?.version===1&&message.type==='local-media-invalid'&&typeof message.url==='string')player.rejectLocalSource(message.url);
+ if(event.source!==navigator.serviceWorker.controller||message?.version!==1)return;
+ if(message.type==='local-media-invalid'&&typeof message.url==='string')player.rejectLocalSource(message.url);
+ if(message.type==='local-media-status')switch(message.code){
+  case 'sw-403':case 'sw-404':case 'sw-409':case 'sw-416':case 'sw-503':case 'sw-stream-failed':case 'sw-idb-revalidated':advanceTrace.record(message.code);break;
+ }
 });
 let scopeId=0;
 let suspendedSnapshot:Snapshot|undefined;
+let playbackContinuation:{account:number;saved:Snapshot;playback:PlaybackContinuation}|null=null;
+let pageDeparture:Promise<void>|null=null;
+type MediaResumeAction='play'|'nexttrack'|'previoustrack';
 // A transfer requested with Play is an explicit, cancellable intent, not autoplay on focus.
-let transferPlayIntent:{generation:number;scheduled?:boolean}|null=null;
+let transferPlayIntent:{generation:number;action:MediaResumeAction;mediaSession:boolean;scheduled?:boolean}|null=null;
 let startupQueueAttempt:object|null=null;
 let startupStatus='Abriendo biblioteca…';
-const control=new Ownership(()=>{owner=control.owner;if(control.state==='sin-control'&&startupStatus==='Abriendo biblioteca…')startupStatus='Otra pestaña tiene el control. Solicítalo o comprueba si está disponible. Para pilotos, muestras o versiones antiguas, cierra esa entrada.';emit();},async()=>{
+const observeControl:AdvanceTrace=code=>{
+ advanceTrace.record(code);
+ if(code==='lock-lost'){
+  retainPlaybackContinuation();
+  queueMicrotask(()=>{if(control.state==='sin-control')revokePlaybackScope();});
+ }
+};
+const control=new Ownership(()=>{
+ const gained=!owner&&control.owner;
+ owner=control.owner;
+ if(gained)queueMicrotask(()=>player.resumeAfterInterruption('control'));
+ if(control.state==='sin-control'&&startupStatus==='Abriendo biblioteca…')startupStatus='Otra pestaña tiene el control. Solicítalo o comprueba si está disponible. Para pilotos, muestras o versiones antiguas, cierra esa entrada.';
+ emit();
+},async()=>{
  if(!accountAvailable()){control.activity.close();return;}
  startupQueueAttempt=null;deferredQueueRestore=null;startupStatus='Abriendo biblioteca…';
  ++scopeId;diagnostics.resetScope();copyRemovalPending=true;copyRemovalStartup=null;metadataRescanBlocked=true;control.activity.block('metadata-rescan',true);
@@ -210,7 +232,11 @@ const control=new Ownership(()=>{owner=control.owner;if(control.state==='sin-con
  try{await sourceProtection.releaseUnused();if(!current())return;await refresh();if(!current())return;await readRemovalStartup(current);if(!current())return;if(startupStatus==='Abriendo biblioteca…')startupStatus='';
  const [raw,position]=await Promise.allSettled([readRecord<unknown>('settings','library-playback'),readRecord<unknown>('settings',queuePositionKey)]);
  if(!current())return;
- if(raw.status==='rejected'){
+ if(transferPlayIntent&&transferPlayIntent.action!=='play')playbackContinuation=null;
+ const continuation=playbackContinuation?.account===accountEpoch?playbackContinuation:null;
+ if(continuation&&!copyRemovalPending){
+  deferredQueueRestore={saved:continuation.saved,warnings:[],current:captureRemovalRaw(),continuation:continuation.playback};
+ }else if(raw.status==='rejected'){
   diagnostics.complete(diagnostic,localFailure(raw.reason,'read'));
   startupStatus='No se pudo leer la cola guardada. Prepara una nueva selección para reproducir.';
  }else if(raw.value!==undefined){
@@ -226,7 +252,7 @@ const control=new Ownership(()=>{owner=control.owner;if(control.state==='sin-con
   }
  }
  }catch(error){if(current()){diagnostics.complete(diagnostic,localFailure(error,'open'));control.activity.block('opening',true);startupStatus='No se pudo abrir el almacenamiento. Cierra otras pestañas o reintenta recargando.';}}finally{diagnostics.finish(diagnostic);opening?.end();}if(current()){resumeStartupQueue();emit();}
-},undefined,{prepare:prepareRelease,blocked:()=>databaseState!=='ready'||releaseBlocked()});
+},undefined,{prepare:prepareRelease,blocked:()=>databaseState!=='ready'||releaseBlocked()},observeControl);
 let databaseState:'ready'|DatabaseLifecycleState='ready';
 let databaseGeneration=0;
 const sourceProtection=createLocalCopyProtection({
@@ -307,7 +333,7 @@ async function readRemovalStartup(current:()=>boolean){
  if(!current()||key!==removalScopeKey())return;
  copyRemovalStartup={key,snapshot};setCopyRemovalBlocking(key,snapshot.unknown||snapshot.pending.length>0,true);
 }
-let deferredQueueRestore:{saved:Snapshot;warnings:string[];current:()=>boolean}|null=null;
+let deferredQueueRestore:{saved:Snapshot;warnings:string[];current:()=>boolean;continuation?:PlaybackContinuation}|null=null;
 function queueForeignBlocked(){return queueInsertions.pendingCount>0||queueInsertionUncertain;}
 function insertionBaseReady(){return control.owner&&!busy&&databaseState==='ready'&&!copyRemovalBlocked()&&!sourceReview.hasReservation()&&control.activity.resolved&&!queueInsertionUncertain;}
 function observeQueueAdmission(){
@@ -417,7 +443,14 @@ function resumeStartupQueue(){
  const restore=deferredQueueRestore;if(!restore)return;if(!restore.current()){deferredQueueRestore=null;return;}
  if(!insertionBaseReady()||queueForeignBlocked()||!sourceReview.canPrepare())return;deferredQueueRestore=null;
  const attempt={};startupQueueAttempt=attempt;
- void queue([],restore.saved,restore.warnings).finally(()=>{if(startupQueueAttempt===attempt){startupQueueAttempt=null;emit();}});
+ void queue([],restore.saved,restore.warnings).finally(()=>{
+  if(startupQueueAttempt!==attempt)return;
+  startupQueueAttempt=null;
+  if(restore.continuation&&playbackContinuation?.playback===restore.continuation&&restore.current()){
+   playbackContinuation=null;player.restoreContinuation(restore.continuation);
+  }
+  emit();
+ });
 }
 function outcomeDiagnostic(handle:Handle|null,outcome:OutcomeV1,operation:'import'|'recovery'='import'){
  const projected=toDiagnosticResults(outcome,operation);
@@ -1114,13 +1147,35 @@ player.subscribe(change=>{
  if(change==='state')emit();
 });
 function clearMediaSession(){mediaSessionIdentity=null;mediaSessionArtwork=null;mediaSessionEntryId=null;mediaSessionPositionSyncAt=0;mediaSessionPositionDuration=null;if('mediaSession'in navigator)clearMediaSessionState(navigator.mediaSession);}
+function resumeMediaAction(action:MediaResumeAction,transferred=false){
+ if(action==='play'){
+  if(!transferred){if(!player.retryAdvance('media-session'))void player.play();}
+  else if(!player.activeIntent)void player.play();
+ }else if(action==='previoustrack')player.previous();
+ else if(player.following()>=0)player.next();
+ else continuousCollection.requestNextPending();
+}
 function installMediaSession(){if(!('mediaSession'in navigator))return;const scope=scopeId;
- const guard=(action:'play'|'pause'|'nexttrack'|'previoustrack'|'seekto',handler:MediaSessionActionHandler):MediaSessionActionHandler=>details=>{if(scope===scopeId&&control.owner&&!busy&&(action==='pause'||!collectionBlocked())){cancelSelectedSongIntent();handler(details);}};
+ const guard=(action:MediaResumeAction|'pause'|'seekto',handler:MediaSessionActionHandler):MediaSessionActionHandler=>details=>{
+  if(scope===scopeId&&accountAvailable()&&!updateNavigationLocked&&!busy&&(action==='pause'||!collectionBlocked())){
+   if(control.owner){cancelSelectedSongIntent();handler(details);return;}
+   if(action==='play'||action==='nexttrack'||action==='previoustrack'){
+    if(pageDeparture){
+     void pageDeparture.then(()=>{
+      if(scope===scopeId&&accountAvailable()&&!updateNavigationLocked&&!control.owner)void useThisTab(true,action);
+      else advanceTrace.record('discarded-media-action');
+     });
+    }else void useThisTab(true,action);
+    return;
+   }
+  }
+  advanceTrace.record('discarded-media-action');
+ };
  bindMediaSessionHandlers(navigator.mediaSession,{
-  play:guard('play',()=>void player.play()),
+  play:guard('play',()=>resumeMediaAction('play')),
   pause:guard('pause',()=>{continuousCollection.cancelPrefetch();player.pause();}),
-  nexttrack:guard('nexttrack',()=>{if(player.following()>=0)player.next();else continuousCollection.requestNextPending();}),
-  previoustrack:guard('previoustrack',()=>player.previous()),
+  nexttrack:guard('nexttrack',()=>resumeMediaAction('nexttrack')),
+  previoustrack:guard('previoustrack',()=>resumeMediaAction('previoustrack')),
   seekto:guard('seekto',details=>{if(details.seekTime!==undefined)player.seek(details.seekTime);}),
  });
 }
@@ -1139,18 +1194,24 @@ async function cede(){try{
  }catch{status='No se pudo guardar la cola. Conservas el control, con el audio detenido. Reintenta Ceder control o prepara la cola de nuevo.';}emit();}
 function finishTransferPlay(){
  const intent=transferPlayIntent;if(!intent||intent.scheduled)return;
- if(intent.generation!==databaseGeneration||document.visibilityState==='hidden'||['refused','cancelled','unsupported','failed'].includes(control.transferState)){transferPlayIntent=null;return;}
+ const hidden=()=>!intent.mediaSession&&document.visibilityState==='hidden';
+ if(intent.generation!==databaseGeneration||hidden()||['refused','cancelled','unsupported','failed'].includes(control.transferState)){transferPlayIntent=null;return;}
  if(control.transferState!=='acquired'||!control.owner||busy||startupQueueAttempt||deferredQueueRestore||copyRemovalBlocked()||queueForeignBlocked()||!control.activity.resolved)return;
  if(!player.entries.length){transferPlayIntent=null;status='Control disponible en esta pestaña. No hay una cola guardada para reproducir.';return;}
  const current=captureRemovalRaw();intent.scheduled=true;
- queueMicrotask(()=>{if(transferPlayIntent!==intent)return;transferPlayIntent=null;if(!current()||document.visibilityState==='hidden'||busy||copyRemovalBlocked()||queueForeignBlocked()||!control.activity.resolved)return;void player.play();});
+ queueMicrotask(()=>{if(transferPlayIntent!==intent)return;transferPlayIntent=null;if(!current()||hidden()||busy||copyRemovalBlocked()||queueForeignBlocked()||!control.activity.resolved)return;resumeMediaAction(intent.action,true);});
 }
-async function useThisTab(withPlayback=false){
- if(!control.supported||databaseState!=='ready'||control.state==='cediendo')return;
- transferPlayIntent=withPlayback?{generation:databaseGeneration}:null;
+async function useThisTab(withPlayback=false,mediaAction?:MediaResumeAction){
+ if(!control.supported||databaseState!=='ready'||control.state==='cediendo'||mediaAction&&control.state!=='sin-control'){
+  if(mediaAction)advanceTrace.record('discarded-media-action');return;
+ }
+ transferPlayIntent=withPlayback?{generation:databaseGeneration,action:mediaAction??'play',mediaSession:!!mediaAction}:null;
  status=withPlayback?'Solicitando el control para reproducir aquí…':'Solicitando el control para esta pestaña…';
  // Start the new ownership intent before observers inspect the previous outcome.
- try{const request=control.useHere();emit();await request;}catch{transferPlayIntent=null;status='No se pudo transferir el control. Reintenta cuando termine la operación de la otra pestaña.';}
+ try{
+  const request=control.useHere(!!mediaAction);emit();await request;
+  if(mediaAction&&control.transferState!=='acquired')advanceTrace.record('discarded-media-action');
+ }catch{transferPlayIntent=null;status='No se pudo transferir el control. Reintenta cuando termine la operación de la otra pestaña.';}
  emit();
 }
 function cancelTabTransfer(){transferPlayIntent=null;control.cancelTransfer();emit();}
@@ -1158,26 +1219,47 @@ function cancelTabTransfer(){transferPlayIntent=null;control.cancelTransfer();em
 document.addEventListener('pointerdown',()=>{transferPlayIntent=null;},true);
 document.addEventListener('keydown',event=>{if(['Tab','Escape','Enter',' '].includes(event.key))transferPlayIntent=null;},true);
 document.addEventListener('visibilitychange',()=>{
+ advanceTrace.record(document.visibilityState==='hidden'?'hidden':'visible');
  if(document.visibilityState==='hidden'){
-  transferPlayIntent=null;savePosition();
+  if(!transferPlayIntent?.mediaSession)transferPlayIntent=null;savePosition();
   if(owner&&player.current)updateMediaSessionPosition(tracks.find(t=>t.id===player.current?.trackId),true);
- }else if(owner&&player.current)syncMediaSession(true,true);
+ }else if(owner&&player.current){player.resumeAfterInterruption('visible');syncMediaSession(true,true);}
 });
-window.addEventListener('pagehide',()=>{
+function retainPlaybackContinuation(){
+ const playback=player.captureContinuation(),saved=snapshot();
+ if(playback&&saved&&accountAvailable()&&databaseState==='ready'&&!updateNavigationLocked)playbackContinuation={account:accountEpoch,saved,playback};
+}
+function revokePlaybackScope(){
  continuousCollection.clear();pendingCollectionContext=null;
- transferPlayIntent=null;
- diagnostics.resetScope();const saved=snapshot(),key=playbackCheckpointKey();suspendedSnapshot=saved;
- control.hide(async()=>{await writes;if(saved)await flushQueue(saved,key);},releaseBlocked);
- ++scopeId;player.suspend();clearMediaSession();sourceProtection.invalidateScope();void sourceProtection.releaseUnused();
+ suspendedSnapshot=snapshot();++scopeId;diagnostics.resetScope();player.suspend();clearMediaSession();
+ if(accountAvailable())installMediaSession();
+ sourceProtection.invalidateScope();void sourceProtection.releaseUnused();
  queueInsertions.cancelAll('revoked');
+}
+window.addEventListener('pagehide',event=>{
+ advanceTrace.record(event.persisted?'pagehide-persisted':'pagehide');
+ if(event.persisted)retainPlaybackContinuation();else playbackContinuation=null;
+ transferPlayIntent=null;
+ const saved=snapshot(),key=playbackCheckpointKey();
+ pageDeparture=control.hide(async()=>{await writes;if(saved)await flushQueue(saved,key);},releaseBlocked);
+ revokePlaybackScope();
 });
-window.addEventListener('pageshow',event=>{if(event.persisted){startupStatus='Página recuperada sin control. Comprueba la disponibilidad; si hay operaciones pendientes, cierra esta entrada y vuelve a abrir.';emit();}});
+window.addEventListener('pageshow',event=>{
+ if(!event.persisted)return;
+ advanceTrace.record('pageshow-persisted');
+ startupStatus='Página recuperada sin control. Comprueba la disponibilidad; si hay operaciones pendientes, cierra esta entrada y vuelve a abrir.';emit();
+ const continuation=playbackContinuation,departure=pageDeparture;
+ if(continuation&&departure)void departure.then(()=>{
+  if(continuation===playbackContinuation&&departure===pageDeparture&&accountAvailable()&&databaseState==='ready'&&control.state==='sin-control'&&!updateNavigationLocked)void control.acquire();
+ });
+});
 // Realm-local native storage signals never authorize data cleanup or recovery.
 // A blocked open can be retried explicitly; version changes require a new document.
 const databaseAdmitted=()=>databaseState==='ready'||databaseRecoverable()&&[...databaseRetries].some(current=>current());
 registerDatabaseOpenGuard(databaseAdmitted);
 registerDatabaseUseGuard(databaseAdmitted);
 function applyDatabaseLifecycle(state:DatabaseLifecycleState){
+ advanceTrace.record(`idb-${state}`);
  transferPlayIntent=null;
  if(databaseReloadRequired()||databaseState===state)return;
  continuousCollection.clear();pendingCollectionContext=null;
@@ -1190,7 +1272,7 @@ function applyDatabaseLifecycle(state:DatabaseLifecycleState){
   status=state==='connection-closed'?'Se interrumpió el acceso a la base local. Reintenta la apertura para revisar los datos.':'La base local está bloqueada. Cierra las otras entradas de Pulso y reintenta la apertura.';
   emit();return;
  }
- suspendedSnapshot=snapshot();configuring=true;++scopeId;
+ playbackContinuation=null;suspendedSnapshot=snapshot();configuring=true;++scopeId;
  // Local native notification invalidates before close. A remote realm already
  // revoked itself; this document invalidates synchronously on receipt.
  control.activity.invalidate();player.suspend();clearMediaSession();
@@ -1230,7 +1312,7 @@ function accountBoundary(){
  continuousCollection.clear();pendingCollectionContext=null;
  const previous=activeAccount;activeAccount=next;libraryLoadedFor=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();
  if(previous){
-  const key=playbackCheckpointKey();accountEpoch++;accountQueue=snapshot();accountQueueOwner=previous;transferPlayIntent=null;cancelSelectedSongIntent();queueInsertions.cancelAll('user');control.cancelTransfer();audio.pause();player.suspend();player.setQueue([]);clearMediaSession();
+  const key=playbackCheckpointKey();accountEpoch++;accountQueue=snapshot();accountQueueOwner=previous;transferPlayIntent=null;playbackContinuation=null;cancelSelectedSongIntent();queueInsertions.cancelAll('user');control.cancelTransfer();audio.pause();player.suspend();player.setQueue([]);clearMediaSession();
   if(control.owner&&control.activity.idle&&!releaseBlocked()){
    const saved=accountQueue;
    void control.cede(async()=>{await prepareRelease();if(saved)await flushQueue(saved,key);accountQueue=undefined;},releaseBlocked).then(released=>{if(released&&accountAvailable()&&control.state==='sin-control')void control.acquire();}).catch(()=>{control.activity.close();});
@@ -1927,7 +2009,7 @@ function App(){
  <div hidden={!settingsOpen||settingsSection!=='tools'} className="settings-secondary"><details className="settings-group"><summary><strong>Archivos locales</strong><span>Verificar y exportar copias</span></summary><div className="settings-group__body"><LocalCopiesController key={`copies:${control.proof}`} activity={control.activity} canUse={owner&&!busy&&!copyRemovalBlocked()&&!queueForeignBlocked()} scopeKey={`${scopeId}:${control.proof}:${databaseState}`} captureCurrent={captureCopyCurrent} tracks={tracks} beginDiagnostic={beginCopyDiagnostic}/></div></details><details className="settings-group"><summary><strong>Organización y respaldo</strong><span>Importar o exportar tu biblioteca</span></summary><div className="settings-group__body">
  <OrganizationPanel key={`organization:${control.proof}`} activity={control.activity} beginDiagnostic={beginPanelDiagnostic} canWrite={canOrganize} captureWriteCurrent={captureLyricsWriteCurrent} onStatus={text=>{status=text;emit();}} onCommitted={(attempt?:PanelDiagnosticAttempt)=>refresh(true,false,(attempt&&panelDiagnosticHandles.get(attempt))??null,'refresh')}/>
 
- </div></details><details className="settings-group"><summary>Diagnóstico técnico</summary><DiagnosticsPanel session={diagnostics} capabilities={diagnosticCapabilities}/><p>La autorización de Telegram se conserva en este navegador hasta que cierres la sesión, la elimines o sea invalidada por Telegram o el navegador. Los códigos y las contraseñas no se guardan. Las copias locales ya existentes se conservan en este navegador; una limpieza del navegador puede eliminarlas. En el modo compatible para archivos pequeños, la reproducción admite hasta {formatStorageMB(AUDIO_FILE_MAX_BYTES)} por audio y {formatStorageMB(AUDIO_BLOB_TOTAL_MAX_BYTES)} por cola; las copias mayores pueden requerir otro transporte para reproducirse. Portadas locales PNG/JPEG/WebP de hasta {formatStorageMB(2*1024*1024)}; extracción incrustada de ID3v2.3/2.4 sencillo, M4A covr y WAV con ID3, con límites de recursos. Otros formatos conservan un estado de portada explícito.</p></details></div>
+ </div></details><details className="settings-group"><summary>Diagnóstico técnico</summary><DiagnosticsPanel session={diagnostics} capabilities={diagnosticCapabilities} advanceTrace={advanceTrace}/><p>La autorización de Telegram se conserva en este navegador hasta que cierres la sesión, la elimines o sea invalidada por Telegram o el navegador. Los códigos y las contraseñas no se guardan. Las copias locales ya existentes se conservan en este navegador; una limpieza del navegador puede eliminarlas. En el modo compatible para archivos pequeños, la reproducción admite hasta {formatStorageMB(AUDIO_FILE_MAX_BYTES)} por audio y {formatStorageMB(AUDIO_BLOB_TOTAL_MAX_BYTES)} por cola; las copias mayores pueden requerir otro transporte para reproducirse. Portadas locales PNG/JPEG/WebP de hasta {formatStorageMB(2*1024*1024)}; extracción incrustada de ID3v2.3/2.4 sencillo, M4A covr y WAV con ID3, con límites de recursos. Otros formatos conservan un estado de portada explícito.</p></details></div>
  <PlaybackProgress subscribe={player.subscribe}>{()=> <MiniPlayer notice={!playerOpen?notice:null} artwork={currentTrack?<CatalogArtwork trackId={currentTrack.id} sharedArtworkKey={currentArtworkKey} refreshToken={artworkRefreshToken} className="mini-catalog-art" fallback={catalogCovers.has(currentTrack.id)?undefined:null}/>:undefined} title={player.current?.title??'Sin reproducción'} artist={player.current?(miniPlayerArtist(currentTrack,player.current.id,miniPlayerArtistHint?.entryId===player.current.id?miniPlayerArtistHint:storedArtistHint)??'Artista desconocido'):null} stateText={continuousNotice.waitingTitle??continuousNotice.errorMessage??(!owner?'Sin control en esta pestaña':player.state+(player.error?` · ${player.error}`:''))} playing={owner&&(player.state==='playing'||!!continuousNotice.waitingTitle)} canPlay={canPlayHere} canPause={owner&&!busy} onPlay={play} onPause={pause} onOpenPlayer={openPlayer} onPrevious={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();player.previous();}}} onNext={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();if(player.following()>=0)player.next();else continuousCollection.requestNextPending();}}} canPrevious={owner&&!busy&&!collectionBlocked()} canNext={owner&&!busy&&!collectionBlocked()&&(player.following()>=0||continuousCollection.hasNextPending())} position={audio.currentTime} duration={duration} onSeek={value=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();player.seek(value);}}} volume={audio.volume} onVolume={value=>{if(playCurrent()){audio.volume=value;render();}}}/>}</PlaybackProgress></main></TrackArtworkIdentity.Provider></TrackCatalogArtwork.Provider></PlayerArtworkCacheContext.Provider>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

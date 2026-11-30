@@ -1,0 +1,21 @@
+# T38 · v73 · Avance de descargas en segundo plano · EN REVISIÓN
+
+Base `origin/release/v72` (`624cba5`, publicación `53ef49abcc81da5f`). En v70 el propietario observó que la cola se detenía tras unas dos canciones con la pantalla bloqueada y reportó D1, D2 y D3 como FALLA. [Acta física](T3-gate-fisico.md#observación-física-del-propietario--2026-11-29--v70--falla)
+
+La reproducción local mantiene un solo elemento de audio. El primer `playing` prepara un rango acotado de la pista siguiente. El service worker reutiliza el cálculo en curso entre peticiones concurrentes y comprueba cada chunk entregado contra el resultado. Los tickets y su prueba de control siguen sujetos a los Web Locks y a la identidad del medio.
+
+| Requisito | Prueba y señal exigida | Nivel |
+|---|---|---|
+| B01 · Prewarm temprano, reutilización y un reintento | `player.test.ts` B01 cubre `playing` sin `timeupdate`, prewarm pendiente al avanzar y tres formas de fallo. `check-v71-lockscreen-continuity.mjs --v73` B01 cubre tres pistas sin `timeupdate` en oculto y conserva la URL de la petición pendiente. `check-sw-media-ranges.mjs` cuenta un solo hash con dos peticiones coincidentes. | U, B |
+| B02 · `NotAllowedError` y `AbortError` conservan selección e intención | `player.test.ts` B02 comprueba `canplay`, visibilidad y MediaSession con hasta tres reintentos. La prueba B02 de navegador deniega `play()` en la segunda transición, comprueba que MediaSession sigue activa y recupera la misma selección al hacerse visible. | U, B |
+| B03 · Vigilante y fallo de medio | `player.test.ts` B03 usa reloj falso con `waiting` y `stalled`, prueba la recuperación al volver visible y ejercita el código 2. La prueba B03 de navegador inyecta 503 para dos selecciones de la segunda pista y comprueba que la tercera llega a `playing`. | U, B |
+| B04 · Cierre anormal de IndexedDB | `sw-advance.test.ts` usa el SW real y un IDB falso para comprobar 503 en la petición interrumpida, 206 con bytes correctos en la siguiente y bloqueo tras `versionchange`. `check-sw-media-ranges.mjs` comprueba recuperación de la lectura con los dos backends. | U, B |
+| B05 · Control recuperado | `player.test.ts` B05 difiere y consume un `ended` una sola vez. `ownership.test.ts` B05 inyecta pérdida del lock y observa un único `ifAvailable` adicional. La prueba B05 de navegador ejecuta Play, Siguiente y Anterior en oculto tras dejar libre el lock. | U, B |
+| B06 · Traza local del avance | `advance-trace.test.ts` comprueba activación, límite, persistencia y códigos cerrados. La prueba B06 de navegador activa la captura desde el panel, comprueba trazas tras `pagehide` y `pageshow` persistidos y vuelve a leerla después de recargar. | U, B |
+| Integridad y regresiones | `check-local-playback.mjs` (integrity, playlist), `check-sw-media-ranges.mjs`, suites v68, v69, v71 y v72. | U, B |
+
+Un avance autorizado espera `canplay`, primer plano o MediaSession cuando el navegador rechaza el permiso. Si hay una lectura o un `play()` sin resolución, el vigilante comprueba un plazo de 8 s, recarga una vez y omite hasta tres pistas por incidente. Una comprobación vuelve a evaluar ese plazo al hacerse visible. Los rechazos de permiso esperan un evento de reintento y agotar el límite deja cargada la pista para una acción explícita. Al perder un Web Lock, una nueva adquisición prepara tickets con su nueva prueba de control antes de recuperar la pista o el avance pendiente.
+
+La captura se activa desde el diagnóstico existente. Guarda hasta 64 eventos y latencias en el navegador. Los códigos son cerrados y la traza omite títulos, URLs, mensajes de error, sesión y datos de cuenta. Se muestra en el panel para que el propietario pueda capturarla. Los registros de diagnóstico de la sesión siguen su propio ciclo de vida.
+
+La instrumentación de Chromium y WebKit en Linux simula visibilidad y MediaSession. El bloqueo real, las interrupciones del sistema y D1/D2/D3 en iPhone quedan **PENDIENTES / NO EJECUTADOS** para v73. Revisión independiente pendiente. USD 0.

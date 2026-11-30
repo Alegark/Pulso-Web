@@ -9,12 +9,14 @@ import tailwindcss from '@tailwindcss/vite';
 import {chromium,webkit} from 'playwright-core';
 import {createTestWorkspace} from './test-workspace.mjs';
 import {installRequiredAccountFixture} from './required-account-fixture.mjs';
+import {backgroundCases,faultWorker,runBackgroundCase} from './v73-background-cases.mjs';
 
-const ws=await createTestWorkspace('v71-lockscreen-continuity');
-const report={project:'Pulso-Web',requirement:'T36',environment:'Chromium + WebKit Linux, local app/SW, TESTONLY MediaSession shim and ended event',cases:[],external:[],errors:[],expectedEvents:[],cleanup:null};
+const background=process.argv.includes('--v73');
+const ws=await createTestWorkspace(background?'v73-background':'v71-lockscreen-continuity');
+const report={project:'Pulso-Web',requirement:background?'T38':'T36',environment:'Chromium + WebKit Linux, local app/SW, TESTONLY MediaSession shim and ended event',cases:[],external:[],errors:[],expectedEvents:[],cleanup:null};
 const samples=['Aurora.mp3','Camino.mp3'].map(name=>readFile(resolve('public/samples',name)));
 const [aurora,camino]=await Promise.all(samples);
-const audioFiles=[aurora,camino,aurora];
+const audioFiles=[aurora,camino,background?await readFile(resolve('public/fixtures/C.mp3')):aurora];
 const seed=resolve(ws.dir,'seed.html'),out=resolve(ws.dir,'bundle');
 let server,browser;
 const waitVisible=(page,selector)=>page.locator(selector).first().waitFor({state:'visible'});
@@ -24,8 +26,8 @@ function fixtureIds(){return {
  tracks:audioFiles.map((bytes,index)=>({id:randomUUID(),assetId:randomUUID(),accountId:'11111111-1111-4111-8111-111111111111',title:`T36 ${['Aurora','Camino','Retorno'][index]}`,artist:'Prueba sintética',album:'Continuidad T36',duration:16.56,favorite:false,revision:1,createdAt:`2026-11-29T00:00:0${index}.000Z`,manualOverrides:{},audioFingerprint:{algorithm:'sha256',sha256:createHash('sha256').update(bytes).digest('hex'),bytes:bytes.length}})),
 };}
 
-async function seedPage(page,fixture){
- const tracks=fixture.tracks.map((track,index)=>({track,bytes:[...audioFiles[index]],backend:index===1?'opfs':'idb'}));
+async function seedPage(page,fixture,backend){
+ const tracks=fixture.tracks.map((track,index)=>({track,bytes:[...audioFiles[index]],backend:backend??(index===1?'opfs':'idb')}));
  const failure=await page.evaluate(async({accountId,tracks})=>{
   let stage='setup';
   try{
@@ -57,7 +59,7 @@ async function seedPage(page,fixture){
  if(failure)throw Error(failure);
 }
 
-function instrument(){
+function instrument(scenario){
  const log=window.__v71={audios:[],calls:[],playing:[],playingBindCounts:[],bindings:[],positions:[],playbackStates:[],sourceChanges:[],prewarm:[],prewarmDrained:[],queueWrites:[],external:[],forceEnded:false};
  let state='none',visibility='visible',testNow=Date.now();const NativeMetadata=window.MediaMetadata;
  Date.now=()=>testNow;
@@ -71,10 +73,14 @@ function instrument(){
  const nativeFetch=window.fetch.bind(window);
  window.fetch=async(input,init={})=>{
   const url=String(input instanceof Request?input.url:input),headers=new Headers(init.headers??(input instanceof Request?input.headers:undefined));
-  const response=await nativeFetch(input,init);
+  if(scenario&&url.includes('/_pulso/media/')&&init.signal&&headers.get('Range')==='bytes=0-1')headers.set('X-Test-Prewarm','1');
+  const response=await nativeFetch(input,scenario?{...init,headers}:init);
   if(url.includes('/_pulso/media/')&&headers.get('Range')==='bytes=0-1'){
    const hadSignal=!!init.signal;log.prewarm.push({url,status:response.status,length:response.headers.get('content-length'),range:headers.get('Range'),cache:init.cache??null,credentials:init.credentials??null,hadSignal,signal:init.signal??null});
-   if(hadSignal){const read=response.arrayBuffer.bind(response);response.arrayBuffer=async()=>{const value=await read();log.prewarmDrained.push(url);return value;};}
+   if(hadSignal){const read=response.arrayBuffer.bind(response);response.arrayBuffer=async()=>{
+    if(scenario==='B01-early-prewarm'&&log.prewarm.length===1)await new Promise(resolve=>{log.releasePrewarm=resolve;});
+    const value=await read();log.prewarmDrained.push(url);return value;
+   };}
   }
   return response;
  };
@@ -88,7 +94,12 @@ function instrument(){
   while(proto&&(!srcDescriptor||!endedDescriptor)){srcDescriptor??=Object.getOwnPropertyDescriptor(proto,'src');endedDescriptor??=Object.getOwnPropertyDescriptor(proto,'ended');proto=Object.getPrototypeOf(proto);}
   if(srcDescriptor?.get&&srcDescriptor.set)Object.defineProperty(audio,'src',{configurable:true,get:()=>srcDescriptor.get.call(audio),set:value=>{srcDescriptor.set.call(audio,value);if(Object.hasOwn(audio,'error'))delete audio.error;log.sourceChanges.push({src:audio.src,state:session.playbackState});}});
   if(endedDescriptor?.get)Object.defineProperty(audio,'ended',{configurable:true,get:()=>log.forceEnded?true:endedDescriptor.get.call(audio)});
-  const play=audio.play.bind(audio);audio.play=(...values)=>{log.playbackAtPlay.push(session.playbackState);return play(...values);};
+  const play=audio.play.bind(audio);audio.play=(...values)=>{
+   log.playbackAtPlay.push(session.playbackState);
+   if(log.rejectPlay){log.denied=(log.denied??0)+1;return Promise.reject(new DOMException('TESTONLY', 'NotAllowedError'));}
+   return play(...values);
+  };
+  if(scenario)audio.addEventListener('timeupdate',event=>{if(visibility==='hidden')event.stopImmediatePropagation();},true);
   audio.addEventListener('playing',()=>{log.playing.push(audio.currentSrc||audio.src);log.playingBindCounts.push({before:log.bindings.length});queueMicrotask(()=>log.playingBindCounts.at(-1).after=log.bindings.length);});
   window.__v71.finishCurrent=()=>{log.forceEnded=true;try{audio.dispatchEvent(new Event('ended'));}finally{log.forceEnded=false;}};
   window.__v71.audio=audio;return audio;
@@ -102,17 +113,17 @@ async function makeBundle(){
  await writeFile(seed,'<!doctype html><meta charset="utf-8"><title>T36 seed</title>');
  await build({configFile:false,plugins:[tailwindcss()],logLevel:'error',build:{outDir:out,rolldownOptions:{input:{main:resolve('index.html'),seed}}}});
  const shellFiles=['/','/index.html','/seed.html',...(await readdir(resolve(out,'assets'))).map(name=>`/assets/${name}`)];
- await build({configFile:false,define:{SHELL_FILES:JSON.stringify(shellFiles)},logLevel:'error',build:{emptyOutDir:false,outDir:out,lib:{entry:'src/service-worker/sw.ts',formats:['es'],fileName:()=> 'sw.js'}}});
+ await build({configFile:false,plugins:background?[faultWorker]:[],define:{SHELL_FILES:JSON.stringify(shellFiles)},logLevel:'error',build:{emptyOutDir:false,outDir:out,lib:{entry:'src/service-worker/sw.ts',formats:['es'],fileName:()=> 'sw.js'}}});
  await writeFile(resolve(out,'file-worker.js'),`onmessage=async({data:{key,bytes}})=>{try{const root=await navigator.storage.getDirectory(),directory=await root.getDirectoryHandle('pulso-assets-v1',{create:true}),file=await directory.getFileHandle(key,{create:true});if(typeof file.createWritable==='function'){const writer=await file.createWritable();await writer.write(bytes);await writer.close();}else{const writer=await file.createSyncAccessHandle();try{writer.truncate(0);if(writer.write(bytes,{at:0})!==bytes.length)throw Error('short OPFS write');writer.flush();}finally{writer.close();}}postMessage({ok:true});}catch(error){postMessage({ok:false,error:String(error)});}};`);
  server=await preview({configFile:false,build:{outDir:out},preview:{host:'127.0.0.1',port:0}});
  return `http://127.0.0.1:${server.httpServer.address().port}`;
 }
 
-async function runEngine(engine,launcher,origin){
+async function runEngine(engine,launcher,origin,scenario,backend){
  let context;
  const proxy={server:'http://127.0.0.1:9',bypass:'127.0.0.1,localhost'};
  if(engine==='chromium'){browser=await launcher.launch({headless:true,executablePath:'/usr/bin/chromium',chromiumSandbox:true,proxy});context=await browser.newContext({viewport:{width:390,height:844}});}
- else{context=await launcher.launchPersistentContext(resolve(ws.dir,`profile-${engine}`),{headless:true,viewport:{width:390,height:844},proxy});}
+ else{context=await launcher.launchPersistentContext(resolve(ws.dir,['profile',engine,backend,scenario].filter(Boolean).join('-')),{headless:true,viewport:{width:390,height:844},proxy});}
  const outside=[];context.setDefaultTimeout(20000);
  let stage='route',expectCorruptError=false;
  try{
@@ -138,17 +149,30 @@ async function runEngine(engine,launcher,origin){
     return nativeFetch(input,init);
    };
   });
-  await context.addInitScript(instrument);
-  const page=context.pages()[0]??await context.newPage();page.on('pageerror',error=>{if(expectCorruptError&&error.message.includes('local-corrupt')){report.expectedEvents.push(`${engine}: controlled corrupt-source read rejected by SW`);return;}report.errors.push(`${engine}: ${error.name}: ${error.message.slice(0,220)}`);});
-  stage='seed';await page.goto(`${origin}/seed.html`);const fixture=fixtureIds();await seedPage(page,fixture);stage='app-start';await page.goto(origin);
+  await context.addInitScript(instrument,scenario);
+  const page=context.pages()[0]??await context.newPage();page.on('pageerror',error=>{
+   const message=`${error.name}: ${error.message}`;
+   if(expectCorruptError&&message.includes('local-corrupt')){report.expectedEvents.push(`${engine}: controlled corrupt-source read rejected by SW`);return;}
+   report.errors.push(`${engine}/${backend??'mixed'}/${stage}: ${message.slice(0,220)}`);
+  });
+  stage='seed';await page.goto(`${origin}/seed.html`);const fixture=fixtureIds();await seedPage(page,fixture,backend);stage='app-start';await page.goto(origin);
   await page.locator('.shell-nav').waitFor();await page.waitForFunction(()=>!!navigator.serviceWorker?.controller,undefined,{timeout:20000});
   await page.getByRole('status').filter({hasText:'Cola lista y pausada.'}).waitFor({timeout:20000});
+  if(scenario==='B06-persisted-trace'){
+   await page.getByRole('button',{name:'Configuración',exact:true}).click();
+   await page.getByRole('button',{name:'Herramientas',exact:true}).click();
+   await page.getByText('Diagnóstico técnico',{exact:true}).click();
+   await page.getByRole('checkbox',{name:'Activar diagnóstico de esta sesión'}).check();
+   await page.getByRole('button',{name:'Cerrar configuración',exact:true}).click();
+  }
   await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();
   await page.getByRole('button',{name:'Playlists',exact:true}).click();
   await page.locator('.library-grid').getByRole('button',{name:/^T36 continuidad\b/}).click();
-  stage='select-track';await page.getByRole('button',{name:'Escuchar T36 Aurora',exact:true}).click();
+  stage='select-track';if(scenario)await page.evaluate(()=>window.__v71.setVisibility('hidden'));
+  await page.getByRole('button',{name:'Escuchar T36 Aurora',exact:true}).click();
   await page.waitForFunction(()=>window.__v71.audios.length===1&&window.__v71.audio.readyState>=1&&window.__v71.audio.duration>16);
   await page.waitForFunction(()=>window.__v71.playing.length>=1,{timeout:20000});
+  if(scenario){stage=scenario;await runBackgroundCase(page,scenario,fixture);assert.deepEqual(outside,[]);return;}
   const initial=await page.evaluate(()=>({audios:window.__v71.audios.length,hidden:window.__v71.audio.hidden,playsinline:window.__v71.audio.hasAttribute('playsinline'),attached:document.body.contains(window.__v71.audio),duration:window.__v71.audio.duration,playbackAtPlay:window.__v71.playbackAtPlay[0],seekbackward:window.__v71.session.handlers.seekbackward===null,seekforward:window.__v71.session.handlers.seekforward===null}));
   assert.equal(initial.audios,1);assert.equal(initial.hidden,true);assert.equal(initial.playsinline,true);assert.equal(initial.attached,true);assert.ok(initial.duration>16);assert.equal(initial.playbackAtPlay,'playing');
   assert.equal(initial.seekbackward,true);assert.equal(initial.seekforward,true);
@@ -219,7 +243,14 @@ async function runEngine(engine,launcher,origin){
 try{
  const origin=await makeBundle();
  for(const [engine,launcher] of [['chromium',chromium],['webkit',webkit]]){
-  try{await runEngine(engine,launcher,origin);}catch(error){report.cases.push({engine,status:'FAIL',error:`${error.name??'Error'}: ${String(error.message??error).slice(0,700)}`});}
+  if(background&&process.env.PULSO_V73_ENGINE&&process.env.PULSO_V73_ENGINE!==engine)continue;
+  const backends=process.env.PULSO_V73_BACKEND?[process.env.PULSO_V73_BACKEND]:['idb','opfs'];
+  const variants=background?backends.flatMap(backend=>backgroundCases.map(scenario=>({backend,scenario}))):[{}];
+  for(const {backend,scenario} of variants){
+   if(process.env.PULSO_V73_CASE&&scenario!==process.env.PULSO_V73_CASE)continue;
+   try{await runEngine(engine,launcher,origin,scenario,backend);if(scenario)report.cases.push({engine,backend,scenario,status:'PASS'});}
+   catch(error){report.cases.push({engine,backend,scenario,status:'FAIL',error:`${error.name??'Error'}: ${String(error.message??error).slice(0,700)}`});}
+  }
  }
 }catch(error){report.errors.push(`harness: ${error.name??'Error'}`);report.cases.push({engine:'harness',status:'FAIL',error:String(error.message??error).slice(0,700)});}
 finally{
@@ -228,6 +259,6 @@ finally{
  report.counts={executed:report.cases.length,passed:report.cases.filter(result=>result.status==='PASS').length,failed:report.cases.filter(result=>result.status==='FAIL').length};
  report.cleanup=await ws.cleanup();
  await writeFile(resolve(ws.evidence,'summary.json'),JSON.stringify(report,null,2)+'\n');
- console.log(JSON.stringify({report:resolve(ws.evidence,'summary.json'),...report.counts,failed:report.cases.filter(result=>result.status==='FAIL').map(result=>result.engine),diskFreeBefore:report.cleanup.freeBefore,diskFreeAfter:report.cleanup.freeAfter}));
+ console.log(JSON.stringify({report:resolve(ws.evidence,'summary.json'),...report.counts,failed:report.cases.filter(result=>result.status==='FAIL').map(({engine,backend,scenario})=>[engine,backend,scenario].filter(Boolean).join('/')),diskFreeBefore:report.cleanup.freeBefore,diskFreeAfter:report.cleanup.freeAfter}));
  if(report.counts.failed||report.external.length||report.errors.length)process.exitCode=1;
 }

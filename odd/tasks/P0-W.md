@@ -2600,3 +2600,7 @@ Verificación pública y MCP: la entrada vigente devuelve `307` a su ruta canón
 ## 2026-11-30 · Publicación de v72
 
 Cloudflare Workers Free (USD 0) sirve [v72](https://pulso-web.pruebassoftware.workers.dev/releases/53ef49abcc81da5f.html), código `62ecfea`, despliegue `99c22a5c-e4be-4480-af00-95651931ee67`, versión `97a22527-c348-4d45-bb7b-b71810f3afcd` (76). MCP confirmó módulo, 14 bindings y 15 reglas; 50/50 rutas estáticas coinciden por bytes/SHA, `latest.json`, 307/200, meta, CSP y Turnstile correctos y perfil/biblioteca anónimos 401. Chromium publicado pasó en escritorio y móvil con biblioteca autenticada 200, audio conectado y oculto con `playsinline`, sin errores de consola/página. Manifiesto `.local/test-evidence/publish-v72/site-manifest.json`, 9.577 bytes, SHA-256 `0a14ccd87d6f76506804f27311b70ea3a675a293872c02eded218802c7f9717f`. [Detalle T37](T37-v72-ios-lockscreen-track-controls.md#2026-11-30--publicación-de-v72). D1/D2/D3 y aceptación física siguen pendientes; P0-W permanece abierto.
+
+## v73 · Continuidad de descargas en segundo plano
+
+[T38](T38-v73-avance-segundo-plano.md) registra la corrección y la matriz B01–B06. La rama parte de v72. D1/D2/D3 de v73 y la revisión independiente siguen pendientes.
