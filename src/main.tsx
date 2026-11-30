@@ -52,7 +52,9 @@ import {createSongResolver,readSongAlias,readSongAliasesFrom,readSongDisplayArti
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {Ownership} from './playback/ownership';
-import {Player} from './playback/player';
+import {Player,type PlaybackContinuation} from './playback/player';
+import {createAdvanceTrace,type AdvanceTrace} from './playback/advance-trace';
+import {bindMediaSessionHandlers,clearMediaSessionState,mediaSessionPlaybackState,syncMediaSessionPosition} from './playback/media-session';
 import {normalizeSnapshot,planQueueRestore,restoreAssetAvailable,type Snapshot} from './playback/queue-restore';
 import {all,createPlaylist,changePlaylist,editTrack,verifiedAssetDetailed,checkIdbAssetPresence,validAsset,validAudioFingerprint,type LocalAsset,type Track,type Playlist} from './library/library';
 import {importOperations,importIssues,retainImportIssue,terminal,type ImportOperation,type ImportIssue} from './storage/import-operations';
@@ -174,25 +176,55 @@ let diagnosticCapabilities:Capabilities=Object.freeze({indexedDbApi:capability((
 let updateNavigationLocked=false;
 let accountEpoch=0;
 const accountAvailable=()=>accountController.getSnapshot().user!==null;
-const audio=new Audio();audio.preload='metadata';const player=new Player(audio,()=>accountAvailable()&&control.owner&&!updateNavigationLocked,phase=>{
+const advanceTrace=createAdvanceTrace({getItem:key=>localStorage.getItem(key),setItem:(key,value)=>localStorage.setItem(key,value),removeItem:key=>localStorage.removeItem(key)});
+const audio=new Audio();audio.preload='metadata';audio.hidden=true;audio.setAttribute('playsinline','');if(document.body)document.body.append(audio);else document.addEventListener('DOMContentLoaded',()=>document.body?.append(audio),{once:true});const player=new Player(audio,()=>accountAvailable()&&control.owner&&!updateNavigationLocked,phase=>{
  const handle=beginDiagnostic('play');return code=>{const failure=result(phase,code==='autoplay-denied'?'autoplay-blocked':code==='media-decode'?'integrity':code==='media-unsupported'?'unsupported-format':'internal',code);diagnostics.complete(handle,failure);diagnostics.finish(handle);};
 },src=>{
  const url=new URL(src,location.origin);
  if(url.origin!==location.origin||!url.pathname.startsWith('/_pulso/media/')||!sourceUUID(url.pathname.slice('/_pulso/media/'.length)))return src;
  url.searchParams.set('selection',crypto.randomUUID());
  return url.href;
-});
+},async(url,signal)=>{
+ const mediaURL=new URL(url,location.origin);
+ if(mediaURL.origin!==location.origin||!mediaURL.pathname.startsWith('/_pulso/media/')||!sourceUUID(mediaURL.pathname.slice('/_pulso/media/'.length))||!accountAvailable()||!control.owner||updateNavigationLocked||busy||copyRemovalBlocked()||collectionBlocked()||sourceReview.hasReservation())return false;
+ const response=await fetch(mediaURL.href,{headers:{Range:'bytes=0-1'},cache:'no-store',credentials:'same-origin',signal});
+ const length=Number(response.headers.get('content-length'));
+ if(response.status===206&&Number.isInteger(length)&&length>=1&&length<=64){await response.arrayBuffer();return true;}
+ void response.body?.cancel().catch(()=>{});
+ return false;
+},advanceTrace.record);
 navigator.serviceWorker?.addEventListener?.('message',event=>{
  const message=event.data;
- if(event.source===navigator.serviceWorker.controller&&message?.version===1&&message.type==='local-media-invalid'&&typeof message.url==='string')player.rejectLocalSource(message.url);
+ if(event.source!==navigator.serviceWorker.controller||message?.version!==1)return;
+ if(message.type==='local-media-invalid'&&typeof message.url==='string')player.rejectLocalSource(message.url);
+ if(message.type==='local-media-status')switch(message.code){
+  case 'sw-403':case 'sw-404':case 'sw-409':case 'sw-416':case 'sw-503':case 'sw-stream-failed':case 'sw-idb-revalidated':advanceTrace.record(message.code);break;
+ }
 });
 let scopeId=0;
 let suspendedSnapshot:Snapshot|undefined;
+let playbackContinuation:{account:number;saved:Snapshot;playback:PlaybackContinuation}|null=null;
+let pageDeparture:Promise<void>|null=null;
+type MediaResumeAction='play'|'nexttrack'|'previoustrack';
 // A transfer requested with Play is an explicit, cancellable intent, not autoplay on focus.
-let transferPlayIntent:{generation:number;scheduled?:boolean}|null=null;
+let transferPlayIntent:{generation:number;action:MediaResumeAction;mediaSession:boolean;scheduled?:boolean}|null=null;
 let startupQueueAttempt:object|null=null;
 let startupStatus='Abriendo biblioteca…';
-const control=new Ownership(()=>{owner=control.owner;if(control.state==='sin-control'&&startupStatus==='Abriendo biblioteca…')startupStatus='Otra pestaña tiene el control. Solicítalo o comprueba si está disponible. Para pilotos, muestras o versiones antiguas, cierra esa entrada.';emit();},async()=>{
+const observeControl:AdvanceTrace=code=>{
+ advanceTrace.record(code);
+ if(code==='lock-occupied')playbackContinuation=null;
+ if(code==='lock-lost'){
+  retainPlaybackContinuation();
+  queueMicrotask(()=>{if(control.state==='sin-control')revokePlaybackScope();});
+ }
+};
+const control=new Ownership(()=>{
+ const gained=!owner&&control.owner;
+ owner=control.owner;
+ if(gained)queueMicrotask(()=>player.resumeAfterInterruption('control'));
+ if(control.state==='sin-control'&&startupStatus==='Abriendo biblioteca…')startupStatus='Otra pestaña tiene el control. Solicítalo o comprueba si está disponible. Para pilotos, muestras o versiones antiguas, cierra esa entrada.';
+ emit();
+},async()=>{
  if(!accountAvailable()){control.activity.close();return;}
  startupQueueAttempt=null;deferredQueueRestore=null;startupStatus='Abriendo biblioteca…';
  ++scopeId;diagnostics.resetScope();copyRemovalPending=true;copyRemovalStartup=null;metadataRescanBlocked=true;control.activity.block('metadata-rescan',true);
@@ -201,7 +233,11 @@ const control=new Ownership(()=>{owner=control.owner;if(control.state==='sin-con
  try{await sourceProtection.releaseUnused();if(!current())return;await refresh();if(!current())return;await readRemovalStartup(current);if(!current())return;if(startupStatus==='Abriendo biblioteca…')startupStatus='';
  const [raw,position]=await Promise.allSettled([readRecord<unknown>('settings','library-playback'),readRecord<unknown>('settings',queuePositionKey)]);
  if(!current())return;
- if(raw.status==='rejected'){
+ if(transferPlayIntent&&transferPlayIntent.action!=='play')playbackContinuation=null;
+ const continuation=playbackContinuation?.account===accountEpoch?playbackContinuation:null;
+ if(continuation&&!copyRemovalPending){
+  deferredQueueRestore={saved:continuation.saved,warnings:[],current:captureRemovalRaw(),continuation:continuation.playback};
+ }else if(raw.status==='rejected'){
   diagnostics.complete(diagnostic,localFailure(raw.reason,'read'));
   startupStatus='No se pudo leer la cola guardada. Prepara una nueva selección para reproducir.';
  }else if(raw.value!==undefined){
@@ -217,7 +253,7 @@ const control=new Ownership(()=>{owner=control.owner;if(control.state==='sin-con
   }
  }
  }catch(error){if(current()){diagnostics.complete(diagnostic,localFailure(error,'open'));control.activity.block('opening',true);startupStatus='No se pudo abrir el almacenamiento. Cierra otras pestañas o reintenta recargando.';}}finally{diagnostics.finish(diagnostic);opening?.end();}if(current()){resumeStartupQueue();emit();}
-},undefined,{prepare:prepareRelease,blocked:()=>databaseState!=='ready'||releaseBlocked()});
+},undefined,{prepare:prepareRelease,blocked:()=>databaseState!=='ready'||releaseBlocked()},observeControl);
 let databaseState:'ready'|DatabaseLifecycleState='ready';
 let databaseGeneration=0;
 const sourceProtection=createLocalCopyProtection({
@@ -298,7 +334,7 @@ async function readRemovalStartup(current:()=>boolean){
  if(!current()||key!==removalScopeKey())return;
  copyRemovalStartup={key,snapshot};setCopyRemovalBlocking(key,snapshot.unknown||snapshot.pending.length>0,true);
 }
-let deferredQueueRestore:{saved:Snapshot;warnings:string[];current:()=>boolean}|null=null;
+let deferredQueueRestore:{saved:Snapshot;warnings:string[];current:()=>boolean;continuation?:PlaybackContinuation}|null=null;
 function queueForeignBlocked(){return queueInsertions.pendingCount>0||queueInsertionUncertain;}
 function insertionBaseReady(){return control.owner&&!busy&&databaseState==='ready'&&!copyRemovalBlocked()&&!sourceReview.hasReservation()&&control.activity.resolved&&!queueInsertionUncertain;}
 function observeQueueAdmission(){
@@ -408,7 +444,14 @@ function resumeStartupQueue(){
  const restore=deferredQueueRestore;if(!restore)return;if(!restore.current()){deferredQueueRestore=null;return;}
  if(!insertionBaseReady()||queueForeignBlocked()||!sourceReview.canPrepare())return;deferredQueueRestore=null;
  const attempt={};startupQueueAttempt=attempt;
- void queue([],restore.saved,restore.warnings).finally(()=>{if(startupQueueAttempt===attempt){startupQueueAttempt=null;emit();}});
+ void queue([],restore.saved,restore.warnings).finally(()=>{
+  if(startupQueueAttempt!==attempt)return;
+  startupQueueAttempt=null;
+  if(restore.continuation&&playbackContinuation?.playback===restore.continuation&&restore.current()){
+   playbackContinuation=null;player.restoreContinuation(restore.continuation);
+  }
+  emit();
+ });
 }
 function outcomeDiagnostic(handle:Handle|null,outcome:OutcomeV1,operation:'import'|'recovery'='import'){
  const projected=toDiagnosticResults(outcome,operation);
@@ -930,13 +973,18 @@ async function queueWork(ids:string[],saved?:Snapshot,restoreWarnings:string[]=[
  preparation.stage(bundle,entries);
  if(!current()||!preparation.publish())return;
  sourcePublished=true;
- suspendedSnapshot=undefined;installMediaSession();
- if(restored?.currentEntryId===null)player.suspend();
- player.setQueue(entries);if(restored?.currentEntryId===null)player.state='paused';if(restored)player.restoreModes(restored.repeat,restored.shuffleOrder);
+ suspendedSnapshot=undefined;
+ const keepSelection=restored?.currentEntryId!==null;
+ replacingQueueSelection=keepSelection;
+ try{
+  if(!keepSelection)player.suspend();
+  player.setQueue(entries);if(!keepSelection)player.state='paused';if(restored)player.restoreModes(restored.repeat,restored.shuffleOrder);
+ }finally{replacingQueueSelection=false;}
  const index=restored?entries.findIndex(e=>e.id===restored.currentEntryId):planned.findIndex(row=>row.index>=startIndex);
  // A saved null selection unloads the old element before setQueue. Other
  // replacements select a new occurrence before releasing the old bundle.
- if(restored?.currentEntryId!==null)player.select(index>=0?index:0,false,index>=0?restored?.position??0:0);
+ if(keepSelection)player.select(index>=0?index:0,false,index>=0?restored?.position??0:0);
+ else installMediaSession();
  if(!saved){status='';startupStatus='';}
  const queueReady='Cola lista y pausada. Pulsa Reproducir.'+(missing?` ${missing} entradas sin audio se omitieron. Podrás volver a descargarlas cuando esté disponible la conexión a Telegram.`:'')+(restoreWarnings.length?' '+restoreWarnings.join(' '):'')+(transportNotice?' '+transportNotice:'');
  startupStatus=queueReady;
@@ -1043,7 +1091,8 @@ function savePosition(){
 function schedulePositionSave(change:'state'|'progress'){
  if(!control.owner||busy||configuring||insertionCommitInProgress)return;
  if(change==='progress'&&player.state==='playing'){
-  if(!positionSaving&&Date.now()-lastPositionSave>=2000)savePosition();
+  const interval=document.visibilityState==='hidden'?15000:2000;
+  if(!positionSaving&&Date.now()-lastPositionSave>=interval)savePosition();
  }else{
   clearTimeout(positionTimer);
   const current=captureRemovalRaw();
@@ -1052,27 +1101,84 @@ function schedulePositionSave(change:'state'|'progress'){
 }
 let mediaSessionIdentity:string|null=null;
 let mediaSessionArtwork:{trackId:string;image:MediaImage}|null=null;
+let mediaSessionEntryId:string|null=null;
+let mediaSessionPositionSyncAt=0;
+let mediaSessionPositionDuration:number|null=null;
+let replacingQueueSelection=false;
 function updateMediaSessionArtwork(trackId:string,image:MediaImage|null,previousUrl?:string){
  if(image){if(!owner||player.current?.trackId!==trackId)return;mediaSessionArtwork={trackId,image};}
  else if(mediaSessionArtwork?.image.src===previousUrl)mediaSessionArtwork=null;
  syncMediaSession();
 }
-function syncMediaSession(){
+function mediaSessionDuration(track:Track|undefined):number{
+ if(Number.isFinite(audio.duration)&&audio.duration>0)return audio.duration;
+ if(track&&Number.isFinite(track.duration)&&track.duration>0)return track.duration;
+ return NaN;
+}
+function updateMediaSessionPosition(track:Track|undefined,force=false):boolean{
+ if(!('mediaSession'in navigator)||!owner)return false;
+ const hasCurrent=!!player.current;
+ const duration=hasCurrent?mediaSessionDuration(track):NaN;
+ const nextDuration=hasCurrent&&Number.isFinite(duration)&&duration>0?duration:null;
+ const durationChanged=nextDuration!==mediaSessionPositionDuration;
+ if(!force&&!durationChanged&&mediaSessionPositionSyncAt>0&&Date.now()-mediaSessionPositionSyncAt<1000)return false;
+ const published=syncMediaSessionPosition(navigator.mediaSession,duration,audio.currentTime,audio.playbackRate??1,hasCurrent);
+ mediaSessionPositionDuration=published?nextDuration:null;
+ mediaSessionPositionSyncAt=published?Date.now():0;
+ return durationChanged&&published;
+}
+function syncMediaSession(force=false,rebind=false){
  if(!('mediaSession'in navigator)||!owner)return;
  const track=tracks.find(t=>t.id===player.current?.trackId);
  const metadata=player.current?{title:player.current.title,artist:track?.artist??'Artista desconocido',album:track?displayTrackAlbum(track)??'':'',artwork:mediaSessionArtwork?.trackId===player.current.trackId?[mediaSessionArtwork.image]:[]}:null,key=JSON.stringify(metadata);
- if(key!==mediaSessionIdentity){navigator.mediaSession.metadata=metadata?new MediaMetadata(metadata):null;mediaSessionIdentity=key;}
- const state=player.state==='playing'?'playing':'paused';if(navigator.mediaSession.playbackState!==state)navigator.mediaSession.playbackState=state;
+ const metadataChanged=key!==mediaSessionIdentity;
+ if(metadataChanged){navigator.mediaSession.metadata=metadata?new MediaMetadata(metadata):null;mediaSessionIdentity=key;}
+ const state=mediaSessionPlaybackState(player.state,player.activeIntent,!!player.current);if(navigator.mediaSession.playbackState!==state)navigator.mediaSession.playbackState=state;
+ const durationReady=updateMediaSessionPosition(track,force);
+ if(player.current&&(rebind||metadataChanged||durationReady))installMediaSession();
 }
 player.subscribe(change=>{
  continuousCollection.observePlayer(change);
- if(change==='state'){if(player.state==='playing'&&startupStatus.startsWith('Cola lista y pausada.'))startupStatus='Cola preparada.';sourceProtection.observePlayer();syncMediaSession();}
+ if(change==='state'){
+  if(player.state==='playing'&&startupStatus.startsWith('Cola lista y pausada.'))startupStatus='Cola preparada.';
+  sourceProtection.observePlayer();
+  if(!replacingQueueSelection){const currentId=player.current?.id??null,entryChanged=currentId!==mediaSessionEntryId;mediaSessionEntryId=currentId;const shouldRebind=entryChanged||player.state==='playing'||player.state==='paused';syncMediaSession(shouldRebind,shouldRebind);}
+ }else if(change==='progress'&&owner&&'mediaSession'in navigator){updateMediaSessionPosition(tracks.find(t=>t.id===player.current?.trackId));}
  schedulePositionSave(change);
  if(change==='state')emit();
 });
-function clearMediaSession(){mediaSessionIdentity=null;mediaSessionArtwork=null;if('mediaSession'in navigator){navigator.mediaSession.metadata=null;navigator.mediaSession.playbackState='none';for(const action of ['play','pause','nexttrack','previoustrack','seekto']as const)try{navigator.mediaSession.setActionHandler(action,null);}catch{/* optional */}}}
+function clearMediaSession(){mediaSessionIdentity=null;mediaSessionArtwork=null;mediaSessionEntryId=null;mediaSessionPositionSyncAt=0;mediaSessionPositionDuration=null;if('mediaSession'in navigator)clearMediaSessionState(navigator.mediaSession);}
+function resumeMediaAction(action:MediaResumeAction,transferred=false){
+ if(action==='play'){
+  if(!transferred){if(!player.retryAdvance('media-session'))void player.play();}
+  else if(!player.activeIntent)void player.play();
+ }else if(action==='previoustrack')player.previous();
+ else if(player.following()>=0)player.next();
+ else continuousCollection.requestNextPending();
+}
 function installMediaSession(){if(!('mediaSession'in navigator))return;const scope=scopeId;
- for(const [action,handler]of Object.entries({play:()=>void player.play(),pause:()=>{continuousCollection.cancelPrefetch();player.pause();},nexttrack:()=>{if(player.following()>=0)player.next();else continuousCollection.requestNextPending();},previoustrack:()=>player.previous(),seekto:(d:MediaSessionActionDetails)=>{if(d.seekTime!==undefined)player.seek(d.seekTime);}}))try{navigator.mediaSession.setActionHandler(action as MediaSessionAction,(d)=>{if(scope===scopeId&&control.owner&&!busy&&(action==='pause'||!collectionBlocked())){cancelSelectedSongIntent();handler(d);}});}catch{/* optional */}
+ const guard=(action:MediaResumeAction|'pause'|'seekto',handler:MediaSessionActionHandler):MediaSessionActionHandler=>details=>{
+  if(scope===scopeId&&accountAvailable()&&!updateNavigationLocked&&!busy&&(action==='pause'||!collectionBlocked())){
+   if(control.owner){cancelSelectedSongIntent();handler(details);return;}
+   if(action==='play'||action==='nexttrack'||action==='previoustrack'){
+    if(pageDeparture){
+     void pageDeparture.then(()=>{
+      if(scope===scopeId&&accountAvailable()&&!updateNavigationLocked&&!control.owner)void useThisTab(true,action);
+      else advanceTrace.record('discarded-media-action');
+     });
+    }else void useThisTab(true,action);
+    return;
+   }
+  }
+  advanceTrace.record('discarded-media-action');
+ };
+ bindMediaSessionHandlers(navigator.mediaSession,{
+  play:guard('play',()=>resumeMediaAction('play')),
+  pause:guard('pause',()=>{continuousCollection.cancelPrefetch();player.pause();}),
+  nexttrack:guard('nexttrack',()=>resumeMediaAction('nexttrack')),
+  previoustrack:guard('previoustrack',()=>resumeMediaAction('previoustrack')),
+  seekto:guard('seekto',details=>{if(details.seekTime!==undefined)player.seek(details.seekTime);}),
+ });
 }
 async function prepareRelease(){
  continuousCollection.clear();pendingCollectionContext=null;
@@ -1089,40 +1195,72 @@ async function cede(){try{
  }catch{status='No se pudo guardar la cola. Conservas el control, con el audio detenido. Reintenta Ceder control o prepara la cola de nuevo.';}emit();}
 function finishTransferPlay(){
  const intent=transferPlayIntent;if(!intent||intent.scheduled)return;
- if(intent.generation!==databaseGeneration||document.visibilityState==='hidden'||['refused','cancelled','unsupported','failed'].includes(control.transferState)){transferPlayIntent=null;return;}
+ const hidden=()=>!intent.mediaSession&&document.visibilityState==='hidden';
+ if(intent.generation!==databaseGeneration||hidden()||['refused','cancelled','unsupported','failed'].includes(control.transferState)){transferPlayIntent=null;return;}
  if(control.transferState!=='acquired'||!control.owner||busy||startupQueueAttempt||deferredQueueRestore||copyRemovalBlocked()||queueForeignBlocked()||!control.activity.resolved)return;
  if(!player.entries.length){transferPlayIntent=null;status='Control disponible en esta pestaña. No hay una cola guardada para reproducir.';return;}
  const current=captureRemovalRaw();intent.scheduled=true;
- queueMicrotask(()=>{if(transferPlayIntent!==intent)return;transferPlayIntent=null;if(!current()||document.visibilityState==='hidden'||busy||copyRemovalBlocked()||queueForeignBlocked()||!control.activity.resolved)return;void player.play();});
+ queueMicrotask(()=>{if(transferPlayIntent!==intent)return;transferPlayIntent=null;if(!current()||hidden()||busy||copyRemovalBlocked()||queueForeignBlocked()||!control.activity.resolved)return;resumeMediaAction(intent.action,true);});
 }
-async function useThisTab(withPlayback=false){
- if(!control.supported||databaseState!=='ready'||control.state==='cediendo')return;
- transferPlayIntent=withPlayback?{generation:databaseGeneration}:null;
+async function useThisTab(withPlayback=false,mediaAction?:MediaResumeAction){
+ if(!control.supported||databaseState!=='ready'||control.state==='cediendo'||mediaAction&&control.state!=='sin-control'){
+  if(mediaAction)advanceTrace.record('discarded-media-action');return;
+ }
+ transferPlayIntent=withPlayback?{generation:databaseGeneration,action:mediaAction??'play',mediaSession:!!mediaAction}:null;
  status=withPlayback?'Solicitando el control para reproducir aquí…':'Solicitando el control para esta pestaña…';
  // Start the new ownership intent before observers inspect the previous outcome.
- try{const request=control.useHere();emit();await request;}catch{transferPlayIntent=null;status='No se pudo transferir el control. Reintenta cuando termine la operación de la otra pestaña.';}
+ try{
+  const request=control.useHere(!!mediaAction);emit();await request;
+  if(mediaAction&&control.transferState!=='acquired')advanceTrace.record('discarded-media-action');
+ }catch{transferPlayIntent=null;status='No se pudo transferir el control. Reintenta cuando termine la operación de la otra pestaña.';}
  emit();
 }
 function cancelTabTransfer(){transferPlayIntent=null;control.cancelTransfer();emit();}
 // Later user interaction cancels a pending Play, including interactions that resolve a recovery gate.
 document.addEventListener('pointerdown',()=>{transferPlayIntent=null;},true);
 document.addEventListener('keydown',event=>{if(['Tab','Escape','Enter',' '].includes(event.key))transferPlayIntent=null;},true);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){transferPlayIntent=null;savePosition();}});
-window.addEventListener('pagehide',()=>{
- continuousCollection.clear();pendingCollectionContext=null;
- transferPlayIntent=null;
- diagnostics.resetScope();const saved=snapshot(),key=playbackCheckpointKey();suspendedSnapshot=saved;
- control.hide(async()=>{await writes;if(saved)await flushQueue(saved,key);},releaseBlocked);
- ++scopeId;player.suspend();clearMediaSession();sourceProtection.invalidateScope();void sourceProtection.releaseUnused();
- queueInsertions.cancelAll('revoked');
+document.addEventListener('visibilitychange',()=>{
+ advanceTrace.record(document.visibilityState==='hidden'?'hidden':'visible');
+ if(document.visibilityState==='hidden'){
+  if(!transferPlayIntent?.mediaSession)transferPlayIntent=null;savePosition();
+  if(owner&&player.current)updateMediaSessionPosition(tracks.find(t=>t.id===player.current?.trackId),true);
+ }else if(owner&&player.current){player.resumeAfterInterruption('visible');syncMediaSession(true,true);}
 });
-window.addEventListener('pageshow',event=>{if(event.persisted){startupStatus='Página recuperada sin control. Comprueba la disponibilidad; si hay operaciones pendientes, cierra esta entrada y vuelve a abrir.';emit();}});
+function retainPlaybackContinuation(){
+ const playback=player.captureContinuation(),saved=snapshot();
+ if(playback&&saved&&accountAvailable()&&databaseState==='ready'&&!updateNavigationLocked)playbackContinuation={account:accountEpoch,saved,playback};
+}
+function revokePlaybackScope(){
+ continuousCollection.clear();pendingCollectionContext=null;
+ suspendedSnapshot=snapshot();++scopeId;diagnostics.resetScope();player.suspend();clearMediaSession();
+ if(accountAvailable())installMediaSession();
+ sourceProtection.invalidateScope();void sourceProtection.releaseUnused();
+ queueInsertions.cancelAll('revoked');
+}
+window.addEventListener('pagehide',event=>{
+ advanceTrace.record(event.persisted?'pagehide-persisted':'pagehide');
+ if(event.persisted)retainPlaybackContinuation();else playbackContinuation=null;
+ transferPlayIntent=null;
+ const saved=snapshot(),key=playbackCheckpointKey();
+ pageDeparture=control.hide(async()=>{await writes;if(saved)await flushQueue(saved,key);},releaseBlocked);
+ revokePlaybackScope();
+});
+window.addEventListener('pageshow',event=>{
+ if(!event.persisted)return;
+ advanceTrace.record('pageshow-persisted');
+ startupStatus='Página recuperada sin control. Comprueba la disponibilidad; si hay operaciones pendientes, cierra esta entrada y vuelve a abrir.';emit();
+ const continuation=playbackContinuation,departure=pageDeparture;
+ if(continuation&&departure)void departure.then(()=>{
+  if(continuation===playbackContinuation&&departure===pageDeparture&&accountAvailable()&&databaseState==='ready'&&control.state==='sin-control'&&!updateNavigationLocked)void control.acquire();
+ });
+});
 // Realm-local native storage signals never authorize data cleanup or recovery.
 // A blocked open can be retried explicitly; version changes require a new document.
 const databaseAdmitted=()=>databaseState==='ready'||databaseRecoverable()&&[...databaseRetries].some(current=>current());
 registerDatabaseOpenGuard(databaseAdmitted);
 registerDatabaseUseGuard(databaseAdmitted);
 function applyDatabaseLifecycle(state:DatabaseLifecycleState){
+ advanceTrace.record(`idb-${state}`);
  transferPlayIntent=null;
  if(databaseReloadRequired()||databaseState===state)return;
  continuousCollection.clear();pendingCollectionContext=null;
@@ -1135,7 +1273,7 @@ function applyDatabaseLifecycle(state:DatabaseLifecycleState){
   status=state==='connection-closed'?'Se interrumpió el acceso a la base local. Reintenta la apertura para revisar los datos.':'La base local está bloqueada. Cierra las otras entradas de Pulso y reintenta la apertura.';
   emit();return;
  }
- suspendedSnapshot=snapshot();configuring=true;++scopeId;
+ playbackContinuation=null;suspendedSnapshot=snapshot();configuring=true;++scopeId;
  // Local native notification invalidates before close. A remote realm already
  // revoked itself; this document invalidates synchronously on receipt.
  control.activity.invalidate();player.suspend();clearMediaSession();
@@ -1175,7 +1313,7 @@ function accountBoundary(){
  continuousCollection.clear();pendingCollectionContext=null;
  const previous=activeAccount;activeAccount=next;libraryLoadedFor=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();
  if(previous){
-  const key=playbackCheckpointKey();accountEpoch++;accountQueue=snapshot();accountQueueOwner=previous;transferPlayIntent=null;cancelSelectedSongIntent();queueInsertions.cancelAll('user');control.cancelTransfer();audio.pause();player.suspend();player.setQueue([]);clearMediaSession();
+  const key=playbackCheckpointKey();accountEpoch++;accountQueue=snapshot();accountQueueOwner=previous;transferPlayIntent=null;playbackContinuation=null;cancelSelectedSongIntent();queueInsertions.cancelAll('user');control.cancelTransfer();audio.pause();player.suspend();player.setQueue([]);clearMediaSession();
   if(control.owner&&control.activity.idle&&!releaseBlocked()){
    const saved=accountQueue;
    void control.cede(async()=>{await prepareRelease();if(saved)await flushQueue(saved,key);accountQueue=undefined;},releaseBlocked).then(released=>{if(released&&accountAvailable()&&control.state==='sin-control')void control.acquire();}).catch(()=>{control.activity.close();});
@@ -1473,7 +1611,7 @@ function App(){
  const trackIndex=React.useMemo(()=>new Map(tracks.map(t=>[t.id,t])),[tracks]);
  const currentEntryId=player.current?.id,currentTrack=player.current?trackIndex.get(player.current.trackId):undefined;
  const currentArtworkKey=currentTrack?artworkKeys.get(currentTrack.id):undefined;
- React.useEffect(syncMediaSession,[currentEntryId,currentTrack,owner,player.state]);
+ React.useEffect(()=>{syncMediaSession();},[currentEntryId,currentTrack,owner,player.state]);
  const [playerOrganization,setPlayerOrganization]=React.useState<{entryId:string;pending:boolean;message:string}|null>(null);
  const playerOrganizationFlight=React.useRef(false);
  const playerOrganizationEpoch=React.useRef(0);
@@ -1872,7 +2010,7 @@ function App(){
  <div hidden={!settingsOpen||settingsSection!=='tools'} className="settings-secondary"><details className="settings-group"><summary><strong>Archivos locales</strong><span>Verificar y exportar copias</span></summary><div className="settings-group__body"><LocalCopiesController key={`copies:${control.proof}`} activity={control.activity} canUse={owner&&!busy&&!copyRemovalBlocked()&&!queueForeignBlocked()} scopeKey={`${scopeId}:${control.proof}:${databaseState}`} captureCurrent={captureCopyCurrent} tracks={tracks} beginDiagnostic={beginCopyDiagnostic}/></div></details><details className="settings-group"><summary><strong>Organización y respaldo</strong><span>Importar o exportar tu biblioteca</span></summary><div className="settings-group__body">
  <OrganizationPanel key={`organization:${control.proof}`} activity={control.activity} beginDiagnostic={beginPanelDiagnostic} canWrite={canOrganize} captureWriteCurrent={captureLyricsWriteCurrent} onStatus={text=>{status=text;emit();}} onCommitted={(attempt?:PanelDiagnosticAttempt)=>refresh(true,false,(attempt&&panelDiagnosticHandles.get(attempt))??null,'refresh')}/>
 
- </div></details><details className="settings-group"><summary>Diagnóstico técnico</summary><DiagnosticsPanel session={diagnostics} capabilities={diagnosticCapabilities}/><p>La autorización de Telegram se conserva en este navegador hasta que cierres la sesión, la elimines o sea invalidada por Telegram o el navegador. Los códigos y las contraseñas no se guardan. Las copias locales ya existentes se conservan en este navegador; una limpieza del navegador puede eliminarlas. En el modo compatible para archivos pequeños, la reproducción admite hasta {formatStorageMB(AUDIO_FILE_MAX_BYTES)} por audio y {formatStorageMB(AUDIO_BLOB_TOTAL_MAX_BYTES)} por cola; las copias mayores pueden requerir otro transporte para reproducirse. Portadas locales PNG/JPEG/WebP de hasta {formatStorageMB(2*1024*1024)}; extracción incrustada de ID3v2.3/2.4 sencillo, M4A covr y WAV con ID3, con límites de recursos. Otros formatos conservan un estado de portada explícito.</p></details></div>
+ </div></details><details className="settings-group"><summary>Diagnóstico técnico</summary><DiagnosticsPanel session={diagnostics} capabilities={diagnosticCapabilities} advanceTrace={advanceTrace}/><p>La autorización de Telegram se conserva en este navegador hasta que cierres la sesión, la elimines o sea invalidada por Telegram o el navegador. Los códigos y las contraseñas no se guardan. Las copias locales ya existentes se conservan en este navegador; una limpieza del navegador puede eliminarlas. En el modo compatible para archivos pequeños, la reproducción admite hasta {formatStorageMB(AUDIO_FILE_MAX_BYTES)} por audio y {formatStorageMB(AUDIO_BLOB_TOTAL_MAX_BYTES)} por cola; las copias mayores pueden requerir otro transporte para reproducirse. Portadas locales PNG/JPEG/WebP de hasta {formatStorageMB(2*1024*1024)}; extracción incrustada de ID3v2.3/2.4 sencillo, M4A covr y WAV con ID3, con límites de recursos. Otros formatos conservan un estado de portada explícito.</p></details></div>
  <PlaybackProgress subscribe={player.subscribe}>{()=> <MiniPlayer notice={!playerOpen?notice:null} artwork={currentTrack?<CatalogArtwork trackId={currentTrack.id} sharedArtworkKey={currentArtworkKey} refreshToken={artworkRefreshToken} className="mini-catalog-art" fallback={catalogCovers.has(currentTrack.id)?undefined:null}/>:undefined} title={player.current?.title??'Sin reproducción'} artist={player.current?(miniPlayerArtist(currentTrack,player.current.id,miniPlayerArtistHint?.entryId===player.current.id?miniPlayerArtistHint:storedArtistHint)??'Artista desconocido'):null} stateText={continuousNotice.waitingTitle??continuousNotice.errorMessage??(!owner?'Sin control en esta pestaña':player.state+(player.error?` · ${player.error}`:''))} playing={owner&&(player.state==='playing'||!!continuousNotice.waitingTitle)} canPlay={canPlayHere} canPause={owner&&!busy} onPlay={play} onPause={pause} onOpenPlayer={openPlayer} onPrevious={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();player.previous();}}} onNext={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();if(player.following()>=0)player.next();else continuousCollection.requestNextPending();}}} canPrevious={owner&&!busy&&!collectionBlocked()} canNext={owner&&!busy&&!collectionBlocked()&&(player.following()>=0||continuousCollection.hasNextPending())} position={audio.currentTime} duration={duration} onSeek={value=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();player.seek(value);}}} volume={audio.volume} onVolume={value=>{if(playCurrent()){audio.volume=value;render();}}}/>}</PlaybackProgress></main></TrackArtworkIdentity.Provider></TrackCatalogArtwork.Provider></PlayerArtworkCacheContext.Provider>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);
