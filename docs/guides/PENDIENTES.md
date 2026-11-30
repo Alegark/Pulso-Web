@@ -1,6 +1,11 @@
 # Pendientes abiertos · 2026-11-29
 
-Pulso sirve [v72](https://pulso-web.pruebassoftware.workers.dev/releases/53ef49abcc81da5f.html) desde `release/v72`. El registro de publicación está en [P0-W](../../odd/tasks/P0-W.md#2026-11-29--publicación-de-v71) y [T36](../../odd/tasks/T36-v71-ios-lockscreen-playback.md). La [PR 20 de v60](https://github.com/Alegark/Pulso-Web/pull/20) queda abierta.
+Pulso sirve [v73](https://pulso-web.pruebassoftware.workers.dev/releases/f39c610c98b431ff.html) desde `fix/v73-background-advance`. El registro de publicación está en [T38](../../odd/tasks/T38-v73-avance-segundo-plano.md). La [PR 20 de v60](https://github.com/Alegark/Pulso-Web/pull/20) queda abierta.
+
+## Pendientes de v73
+
+- D1/D2/D3 siguen **PENDIENTES** de aceptación física en iPhone. Propietario: prueba el avance en segundo plano y, si se para, consulta la traza en el panel de diagnóstico.
+- Hallazgos bajos de revisión: vigilar el plazo de 8 s con archivos grandes; pausas nativas ignoradas durante recuperación; recuperación del lock en segundo plano; traza activa tras `resetScope`; prewarm tras `insertQueue`.
 
 ## Pendientes de v64 / v63
 

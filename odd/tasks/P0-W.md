@@ -2604,3 +2604,11 @@ Cloudflare Workers Free (USD 0) sirve [v72](https://pulso-web.pruebassoftware.wo
 ## v73 · Continuidad de descargas en segundo plano
 
 [T38](T38-v73-avance-segundo-plano.md) registra la corrección y la matriz B01–B06. La rama parte de v72. D1/D2/D3 de v73 y la revisión independiente siguen pendientes.
+
+## 2026-11-30 · Publicación de v73
+
+Publicada desde `b8f7a35` en Cloudflare Workers Free (USD 0): entrada `/releases/f39c610c98b431ff.html`, despliegue `48370d8f-0013-4675-ac40-23e587630d89`, versión `d06ec118-ef5e-4e01-b8fe-f3d863c2e872` (77, 100 %). MCP verificó el módulo de 340.080 bytes SHA-256 `1b7db4b24a78e86b1efbe37b66a8e4144cf4aabd6447f619813a9d91f9589ba8`, 14 bindings, 15 reglas y configuración preservada. HTTPS verificó latest, 307/200 y meta, 50 rutas estáticas por bytes/SHA, CSP y Turnstile y 401 anónimo de perfil y biblioteca. `sw.js`: 56.780 bytes, SHA-256 `007b1bdb2f3779047e7052088350a1c4691896455b556607bbe82c0adf719c12`.
+
+Chromium publicado en 1280×800 y 390×844: meta v73, biblioteca de cuenta HTTP 200 con perfil autorizado, audio en body oculto con `playsinline`, cero errores de consola o página. Revisión independiente: 0 bloqueantes y 0 altos; M1/M2 corregidos. La batería general conserva los fallos de v72; las pruebas focales pasaron 57/57 y los casos v73 20/20. D1/D2/D3 y aceptación física en iPhone siguen PENDIENTES.
+
+Manifiesto promovido `.local/test-evidence/publish-v73/site-manifest.json`: 9.577 bytes, SHA-256 `06d763bd052e509fa3ecd2741924f059dfa1a7b0dbda5cc69a03d4f19edf150c`; recibos compactos en el mismo directorio privado.
