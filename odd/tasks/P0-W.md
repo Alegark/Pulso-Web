@@ -2612,3 +2612,7 @@ Publicada desde `b8f7a35` en Cloudflare Workers Free (USD 0): entrada `/releases
 Chromium publicado en 1280×800 y 390×844: meta v73, biblioteca de cuenta HTTP 200 con perfil autorizado, audio en body oculto con `playsinline`, cero errores de consola o página. Revisión independiente: 0 bloqueantes y 0 altos; M1/M2 corregidos. La batería general conserva los fallos de v72; las pruebas focales pasaron 57/57 y los casos v73 20/20. D1/D2/D3 y aceptación física en iPhone siguen PENDIENTES.
 
 Manifiesto promovido `.local/test-evidence/publish-v73/site-manifest.json`: 9.577 bytes, SHA-256 `06d763bd052e509fa3ecd2741924f059dfa1a7b0dbda5cc69a03d4f19edf150c`; recibos compactos en el mismo directorio privado.
+
+### T39 — logo v74
+
+[T39](T39-v74-logo.md) registra la integración del logo aprobado y su matriz G01–G05. La aceptación física y la publicación siguen pendientes.
