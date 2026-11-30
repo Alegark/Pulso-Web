@@ -50,3 +50,32 @@ En v71 quedaron cinco huecos de sincronización que se atienden aquí: `setQueue
 | `check-v68-continuous-and-album.mjs` | PASS · Chromium 12/12 y WebKit 12/12 (24/24) |
 
 El harness informa que su `MediaSession` y los cambios sintéticos de duración se instrumentan en navegador Linux; esos resultados no sustituyen la aceptación D1/D2/D3 en iPhone. La aceptación D1/D2/D3 y las 16 pruebas físicas siguen **PENDIENTES / NO EJECUTADAS** hasta que el propietario las marque.
+
+## Batería prepublicación · Ronda 2 · 2026-11-29
+
+Ejecución en serie sobre `5498f2880621ba138bd15eb6d5351af4d0f80700`, sin cambios de código entre la batería y la reejecución.
+
+| Suite | Chromium | WebKit | Total |
+|---|---:|---:|---:|
+| `npm run check` | — | — | PASS · unitarias 1108/1108, Cloudflare 88/88, Python 10/10 |
+| `npm run typecheck:tests` / `npm run build` | — | — | PASS |
+| `check-v72-lockscreen-track-controls.mjs` × 3 | 3/3 | 3/3 | 6/6 |
+| `check-v71-lockscreen-continuity.mjs` | 1/1 | 1/1 | 2/2 |
+| `check-sw-media-ranges.mjs` | IDB 1 + OPFS 1 | — | 2/2 |
+| `check-local-playback.mjs` integrity / playlist | 14/14 · 2/2 | 14/14 · 2/2 | 28/28 · 4/4 |
+| `check-collection-removal-current.mjs` queue | 2/2 (IDB + OPFS) | IDB 1/1 | 3/3 |
+| `check-v68-continuous-and-album.mjs` | 12/12 | 12/12 | 24/24 (ver nota) |
+| `check-v69-album-during-download.mjs` | 2/2 | 2/2 | 4/4 |
+| `check-youtube-import.mjs` | 12/12 | 12/12 | 24/24 |
+| `check-spotify-import.mjs` | 2/2 | 2/2 | 4/4 (ver nota) |
+| `check-settings-design.mjs` | 4/4 | 4/4 | 8/8 |
+| `check-v67-storage-removal.mjs` | 5/5 | 5/5 | 10/10 |
+| `check-v66-polish.mjs` | 2/2 | 2/2 | 4/4 |
+| `check-ux-v65.mjs` | 8/8 | 8/8 | 16/16 |
+| `check-download-feedback.mjs` | 8/8 | 8/8 | 16/16 |
+| `check-persistent-cache-main.mjs` | 13/13 | 13/13 | 26/26 |
+| `check-account-library-main.mjs dist` | 6/6 | 6/6 | 12/12 |
+
+**Nota honesta sobre dos suites.** En la primera pasada de la batería, Chromium agotó tiempos de espera en `U-V68-02c-album-preempt` (15 s esperando «Remota 1» en `.mini-player`) y en `check-spotify-import.mjs` `deletion` (12 s esperando el checkbox de `.collection-removal`); WebKit de esas dos suites no llegó a iniciarse. Ninguno de esos flujos toca Media Session ni las rutas modificadas por T37. Las dos suites completas se reejecutaron aisladas, sin cambios de código, y pasaron en ambos motores: v68 24/24 y Spotify PASS en Chromium y WebKit. Se registra como fallo intermitente de tiempo, no como regresión de T37. `check-collection-removal-current.mjs` en WebKit cubre solo IDB porque el contexto efímero de Playwright WebKit WPE no expone OPFS.
+
+La batería es de navegador Linux. **D1/D2/D3 y las 16 pruebas físicas en iPhone siguen PENDIENTES / NO EJECUTADAS.**
