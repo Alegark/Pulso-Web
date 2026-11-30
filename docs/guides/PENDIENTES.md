@@ -1,5 +1,9 @@
 # Pendientes abiertos · 2026-11-29
 
+## Estado tras v74
+
+Publicada v74 (`/releases/d7e630ace728639b.html`). Quedan dos hallazgos bajos de revisión: el alt del logo de carga y la falta de cobertura de pruebas para el selector Apariencia. D1, D2 y D3 y las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**.
+
 Pulso sirve [v73](https://pulso-web.pruebassoftware.workers.dev/releases/f39c610c98b431ff.html) desde `fix/v73-background-advance`. El registro de publicación está en [T38](../../odd/tasks/T38-v73-avance-segundo-plano.md). La [PR 20 de v60](https://github.com/Alegark/Pulso-Web/pull/20) queda abierta.
 
 ## Pendientes de v73
