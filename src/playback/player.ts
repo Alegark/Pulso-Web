@@ -231,8 +231,8 @@ export class Player {
   }
   private selectEntry(index:number,autoplay:boolean,restorePosition:number,recovery:Recovery|null){
     const entry = this.entries[index]; if (!entry) return;
-    const warm=autoplay&&!recovery?.reloaded&&this.prewarm?.entryId===entry.id&&this.prewarm.rawSrc===entry.src&&
-      (this.prewarm.state==='ready'||this.prewarm.state==='pending'&&recovery?.endedAt!=null)?this.prewarm:null;
+    const warm=autoplay&&recovery?.endedAt!=null&&!recovery.reloaded&&this.prewarm?.entryId===entry.id&&
+      this.prewarm.rawSrc===entry.src&&this.prewarm.state!=='failed'?this.prewarm:null;
     if(warm){
       this.trace(warm.state==='ready'?'prewarm-used-ready':'prewarm-used-pending');
       if(warm.state==='pending')this.prewarm=null;

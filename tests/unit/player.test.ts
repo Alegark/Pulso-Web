@@ -289,6 +289,13 @@ test('ended reutiliza exactamente el URL con selection precalentado',async()=>{
  assert.equal(audio.pauses,pauses);assert.equal(audio.loads,loads);assert.equal(player.activeIntent,true);assert.equal(signals[0].aborted,true);
 });
 
+test('la selección manual usa una verificación nueva aunque el prewarm esté listo',async()=>{
+ const audio=new Fake();let selection=0,prewarm='';
+ const player=new Player(audio,()=>true,undefined,src=>`${src}?selection=${++selection}`,async url=>{prewarm=url;return true;});
+ player.setQueue(entries);player.select(0,true);audio.dispatchEvent(new Event('playing'));await flushPrewarm();
+ assert.ok(prewarm);player.next();assert.notEqual(audio.src,prewarm);assert.equal(player.index,1);
+});
+
 test('prewarm aborta ante pausa, selección siguiente, cambios de cola o modos',async()=>{
  const cases=['pause','next','repeat','shuffle','restore','move','remove','reject','queue','suspend','insert'] as const;
  for(const action of cases){

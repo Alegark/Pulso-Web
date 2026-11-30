@@ -90,12 +90,14 @@ export async function runBackgroundCase(page,scenario,fixture){
  }
  if(scenario==='B06-persisted-trace'){
   await finish(page);await playing(page,2);await title(page,'T36 Camino');
+  await page.waitForFunction(()=>!window.__v71.pendingPrewarm);
   await page.evaluate(async()=>{
    const response=await fetch('/_pulso/media/'+crypto.randomUUID());if(response.status!==403)throw Error('missing ticket was accepted');
    window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
    window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
   });
   await playing(page,3);await title(page,'T36 Camino');
+  await page.waitForFunction(()=>!window.__v71.pendingPrewarm);
   const display=page.locator('pre[aria-label="Traza de avance de reproducción"]');
   const content=await display.textContent({timeout:5000});
   assert.match(content,/playing-after-ended \d+ ms/);

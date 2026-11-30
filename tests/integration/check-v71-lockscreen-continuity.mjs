@@ -61,6 +61,15 @@ async function seedPage(page,fixture,backend){
 
 function instrument(scenario){
  const log=window.__v71={audios:[],calls:[],playing:[],playingBindCounts:[],bindings:[],positions:[],playbackStates:[],sourceChanges:[],prewarm:[],prewarmDrained:[],queueWrites:[],external:[],forceEnded:false};
+ if(scenario){
+  const NativeWorker=window.Worker;
+  window.Worker=class extends NativeWorker{
+   constructor(url,options){
+    if(new URL(url,location.href).pathname.startsWith('/assets/session.worker-'))throw new DOMException('TESTONLY offline Telegram','NetworkError');
+    super(url,options);
+   }
+  };
+ }
  let state='none',visibility='visible',testNow=Date.now();const NativeMetadata=window.MediaMetadata;
  Date.now=()=>testNow;
  window.__v71.tick=ms=>{testNow+=ms;};
@@ -73,15 +82,23 @@ function instrument(scenario){
  const nativeFetch=window.fetch.bind(window);
  window.fetch=async(input,init={})=>{
   const url=String(input instanceof Request?input.url:input),headers=new Headers(init.headers??(input instanceof Request?input.headers:undefined));
-  if(scenario&&url.includes('/_pulso/media/')&&init.signal&&headers.get('Range')==='bytes=0-1')headers.set('X-Test-Prewarm','1');
-  const response=await nativeFetch(input,scenario?{...init,headers}:init);
-  if(url.includes('/_pulso/media/')&&headers.get('Range')==='bytes=0-1'){
+  const rangeProbe=url.includes('/_pulso/media/')&&headers.get('Range')==='bytes=0-1';
+  const prewarm=rangeProbe&&!!init.signal;
+  const tagged=prewarm&&scenario==='B03-second-track-503';
+  if(tagged)headers.set('X-Test-Prewarm','1');
+  if(prewarm)log.pendingPrewarm=(log.pendingPrewarm??0)+1;
+  const settle=()=>{if(prewarm)log.pendingPrewarm--;};
+  let response;
+  try{response=await nativeFetch(input,tagged?{...init,headers}:init);}catch(error){settle();throw error;}
+  if(rangeProbe){
    const hadSignal=!!init.signal;log.prewarm.push({url,status:response.status,length:response.headers.get('content-length'),range:headers.get('Range'),cache:init.cache??null,credentials:init.credentials??null,hadSignal,signal:init.signal??null});
    if(hadSignal){const read=response.arrayBuffer.bind(response);response.arrayBuffer=async()=>{
     if(scenario==='B01-early-prewarm'&&log.prewarm.length===1)await new Promise(resolve=>{log.releasePrewarm=resolve;});
-    const value=await read();log.prewarmDrained.push(url);return value;
+    try{const value=await read();log.prewarmDrained.push(url);return value;}
+    finally{if(response.status===206)settle();}
    };}
   }
+  if(response.status!==206)settle();
   return response;
  };
  const put=IDBObjectStore.prototype.put;
