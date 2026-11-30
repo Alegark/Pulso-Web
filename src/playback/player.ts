@@ -8,6 +8,7 @@ export type PlayerChange = 'state' | 'progress';
 export interface Media {
   readonly error?: {readonly code:number}|null;
   src: string; currentTime: number; duration: number; ended: boolean;
+  readonly readyState?:number; readonly networkState?:number; readonly paused?:boolean; readonly playbackRate?:number;
   play(): Promise<void>; pause(): void; load(): void;
   addEventListener(type: string, listener: EventListener): void;
   removeEventListener(type: string, listener: EventListener): void;
@@ -34,13 +35,17 @@ export class Player {
   private retryPassiveRead = false;
   private selectedSource:string|null=null;
   private playRequested=false;
+  private lastDuration = NaN;
+  private prewarm:{entryId:string;rawSrc:string;url:string;ready:boolean;controller:AbortController}|null=null;
   private rejectedEntries=new Set<string>();
   get pendingRestorePosition() { return this.restorePosition; }
+  get activeIntent():boolean { return this.playRequested; }
   get sourceForProtection() {
     return this.current && this.audio.src===this.selectedSource ? this.current.src : this.audio.src;
   }
   constructor(readonly audio: Media, private admitted: () => boolean = () => true,
-    private failureObserver?:FailureObserver, private selectionUrl:(src:string)=>string=src=>src) {}
+    private failureObserver?:FailureObserver, private selectionUrl:(src:string)=>string=src=>src,
+    private prewarmSource?:(url:string,signal:AbortSignal)=>Promise<boolean>) {}
   private observe(phase:'play'|'read') {
     let notify:((code:PlayerFailureCode)=>void)|undefined;try{notify=this.failureObserver?.(phase);}catch{/* optional observer */}
     let used=false;return (code:PlayerFailureCode)=>{if(used)return;used=true;try{notify?.(code);}catch{/* diagnostics cannot affect engine */}};
@@ -48,7 +53,7 @@ export class Player {
   suspend() {
     if (this.inserting) return;
     ++this.epoch;
-    this.suspended = true; this.invalidate(); this.audio.pause();
+    this.suspended = true; this.cancelPrewarm(); this.invalidate(); this.audio.pause();
     this.audio.src = ''; this.audio.load(); this.state = 'paused'; this.emit();
   }
   private get allowed() { return !this.inserting && !this.suspended && this.admitted(); }
@@ -58,7 +63,7 @@ export class Player {
   setQueue(entries: Entry[]) {
     if (this.inserting || !this.admitted()) return; this.suspended = false;
     ++this.revision; ++this.epoch;
-    this.invalidate(); this.audio.pause(); this.entries = entries.map(e => ({...e}));
+    this.cancelPrewarm(); this.invalidate(); this.audio.pause(); this.entries = entries.map(e => ({...e}));
     this.rejectedEntries.clear();
     this.index = -1; this.shuffleOrder=null; this.state = 'idle'; this.emit();
   }
@@ -98,6 +103,7 @@ export class Player {
     try {
       if(beforeEmit(plan)!==true)return {kind:'rejected',reason:'protection-rejected'};
       this.entries=entries;this.index=plan.index;this.shuffleOrder=order;++this.revision;
+      this.cancelPrewarm();
       if(plan.currentEntryId===null)this.state='paused';
     } catch {return {kind:'rejected',reason:'protection-rejected'};}
     finally {this.inserting=false;}
@@ -105,21 +111,40 @@ export class Player {
     this.emit();return inserted;
   }
   private invalidate() {
+    this.cancelPrewarm();
     this.restorePosition=null;
     this.retryPassiveRead=false;
     this.selectedSource=null;
     this.playRequested=false;
+    this.lastDuration = NaN;
     ++this.generation;
     this.listeners.forEach(([type, fn]) => this.audio.removeEventListener(type, fn));
     this.listeners = [];
   }
+  private cancelPrewarm(){this.prewarm?.controller.abort();this.prewarm=null;}
+  private shouldPrewarm(){return !!this.prewarmSource&&this.allowed&&this.state==='playing'&&this.playRequested&&Number.isFinite(this.audio.duration)&&this.audio.duration>15&&Number.isFinite(this.audio.currentTime)&&this.audio.currentTime>=5&&this.audio.duration-this.audio.currentTime<=20;}
+  private maybePrewarmNext(){
+    if(!this.shouldPrewarm())return;
+    const nextIndex=this.repeat==='one'?this.index:this.following(),entry=nextIndex>=0?this.entries[nextIndex]:undefined;
+    if(!entry){if(this.prewarm)this.cancelPrewarm();return;}
+    if(this.prewarm?.entryId===entry.id&&this.prewarm.rawSrc===entry.src)return;
+    if(this.prewarm)this.cancelPrewarm();
+    const url=this.selectionUrl(entry.src),controller=new AbortController(),item={entryId:entry.id,rawSrc:entry.src,url,ready:false,controller};
+    this.prewarm=item;
+    void Promise.resolve().then(()=>this.prewarmSource!(url,controller.signal)).then(ready=>{
+      if(ready&&this.prewarm===item&&!controller.signal.aborted&&this.allowed)item.ready=true;
+    }).catch(()=>{/* Keep a failed attempt reserved until the source or queue changes. */});
+  }
   select(index: number, autoplay = false, restorePosition = 0) {
     if (!this.allowed) return;
     const entry = this.entries[index]; if (!entry) return;
-    this.invalidate(); this.audio.pause(); this.index = index; this.error = '';this.lastFailure=null;
+    const warmed=autoplay&&this.prewarm?.ready&&this.prewarm.entryId===entry.id&&this.prewarm.rawSrc===entry.src?this.prewarm.url:null;
+    this.invalidate(); if(!autoplay)this.audio.pause(); this.index = index; this.error = '';this.lastFailure=null;
     this.rejectedEntries.delete(entry.id);
-    const src=this.selectionUrl(entry.src);
+    const src=warmed??this.selectionUrl(entry.src),sameSrc=this.audio.src===src;
     this.selectedSource=src;
+    this.playRequested=autoplay;
+    this.state='loading';
     this.restorePosition=Number.isFinite(restorePosition)&&restorePosition>0?restorePosition:null;
     this.retryPassiveRead=!autoplay;
     const generation = this.generation; this.endedConsumed = false; const failed=this.observe('read');
@@ -127,11 +152,12 @@ export class Player {
       const guarded: EventListener = () => { if (this.allowed && generation === this.generation && this.audio.src === src && !this.rejectedEntries.has(entry.id)) fn(); };
       this.listeners.push([type, guarded]); this.audio.addEventListener(type, guarded);
     };
-    on('playing', () => { this.error='';this.lastFailure=null;this.state = 'playing'; this.emit(); });
-    on('pause', () => { if (this.state !== 'ended' && this.state !== 'error') this.state = 'paused'; this.emit(); });
+    on('playing', () => { this.playRequested=true;this.error='';this.lastFailure=null;this.state = 'playing'; this.emit(); });
+    on('pause', () => { if(this.audio.paused===false)return;if(!this.audio.ended){this.playRequested=false;this.cancelPrewarm();}if (this.state !== 'ended' && this.state !== 'error') this.state = 'paused'; this.emit(); });
     on('waiting', () => { this.state = 'buffering'; this.emit(); });
-    on('timeupdate', () => this.emit('progress'));
-    on('loadedmetadata', () => { const position=this.restorePosition;this.restorePosition=null;if(position!==null)this.seek(position); if (this.state === 'loading') this.state = 'paused'; this.emit(); });
+    on('timeupdate', () => {this.maybePrewarmNext();this.emit('progress');});
+    on('loadedmetadata', () => { if(Number.isFinite(this.audio.duration)&&this.audio.duration>0)this.lastDuration=this.audio.duration;const position=this.restorePosition;this.restorePosition=null;if(position!==null)this.seek(position); if (this.state === 'loading'&&!this.playRequested) this.state = 'paused'; this.emit(); });
+    on('durationchange', () => { if(Number.isFinite(this.audio.duration)&&this.audio.duration>0&&this.audio.duration!==this.lastDuration){this.lastDuration=this.audio.duration;this.emit();} });
     on('error', () => {
       let mediaError:Media['error'];try{mediaError=this.audio.error;}catch{/* unknown */}
       // A queued event can reach the new listener on the reused audio element.
@@ -153,12 +179,13 @@ export class Player {
       else if(this.following()>=0)this.select(this.following(),true);
       else { this.state = 'ended'; this.emit(); }
     });
-    this.audio.src = src; this.state = 'loading'; this.audio.load(); this.emit();
+    this.audio.src = src; if(!autoplay||sameSrc)this.audio.load(); this.emit();
     if (autoplay) void this.play();
   }
   rejectLocalSource(src:string) {
     const entry=this.current;
     if(!this.allowed||!entry||src!==this.selectedSource||src!==this.audio.src||this.rejectedEntries.has(entry.id))return;
+    this.cancelPrewarm();
     this.rejectedEntries.add(entry.id);
     const next=this.following();
     if(next>=0){this.select(next,this.playRequested);return;}
@@ -174,23 +201,27 @@ export class Player {
       // A lyric is an explicit play-at gesture; never run the replay-at-zero path.
       if (!this.current || !Number.isFinite(fromSeconds) || fromSeconds < 0 || !Number.isFinite(this.audio.duration) || this.audio.duration <= 0 || fromSeconds >= this.audio.duration) return;
     }
-    if (this.current && this.state === 'error' && this.lastFailure?.startsWith('media-')) {
+    let mediaError:Media['error'];try{mediaError=this.audio.error;}catch{/* Unknown media state. */}
+    // A newly assigned source can briefly report NETWORK_NO_SOURCE before it starts loading.
+    const freshSelection=this.state==='loading'&&this.selectedSource===this.audio.src;
+    const sourceBroken=!!this.current&&!freshSelection&&((this.state==='error'&&!!this.lastFailure?.startsWith('media-'))||mediaError!=null||this.audio.networkState===3||!this.audio.src||(fromSeconds===undefined&&this.state==='paused'&&this.audio.readyState===0&&this.audio.networkState===0));
+    if (sourceBroken) {
       this.select(this.index, false, fromSeconds ?? this.restorePosition ?? this.audio.currentTime);
       fromSeconds=undefined;
     } else if (fromSeconds === undefined) {
       if (!this.current) { this.select(this.following(), true); return; }
-      if (this.audio.ended || this.state === 'ended') {
-        const next=this.following();
-        this.select(next>=0?next:this.index);
+      if ((this.audio.ended&&this.state!=='loading')||this.state==='ended') {
+        const next=this.following();this.select(next>=0?next:this.index);
       }
     }
     this.retryPassiveRead=false;
-    this.playRequested=true;
+    const intentStarted=!this.playRequested;this.playRequested=true;
+    if(intentStarted){if(this.state!=='playing'&&this.state!=='loading'&&this.state!=='buffering')this.state='loading';this.emit();}
     const generation = this.generation,src=this.audio.src,failed=this.observe('play');
     try { if (fromSeconds !== undefined) { this.audio.currentTime = fromSeconds; this.endedConsumed = false; } await this.audio.play(); if (generation !== this.generation && !this.allowed) this.audio.pause(); }
-    catch (error) { if (this.allowed && generation === this.generation && this.audio.src===src && !this.lastFailure?.startsWith('media-') && this.playRequested) { let denied=false;try{denied=error instanceof Error&&error.name==='NotAllowedError';}catch{/* unknown */}failed(denied?'autoplay-denied':'unknown');this.lastFailure=denied?'autoplay-denied':'unknown';this.state = 'error'; this.error = denied ? 'Toca Reproducir para continuar; el navegador requiere una interacción.' : 'El navegador no pudo abrir este audio. Prueba otra pista o vuelve a preparar la cola.'; if(denied)this.playRequested=false;this.emit(); } }
+    catch (error) { let aborted=false;try{aborted=error instanceof Error&&error.name==='AbortError';}catch{/* unknown */}if(aborted&&this.audio.paused===false)return;if (this.allowed && generation === this.generation && this.audio.src===src && !this.lastFailure?.startsWith('media-') && this.playRequested) { let denied=false;try{denied=error instanceof Error&&error.name==='NotAllowedError';}catch{/* unknown */}failed(denied?'autoplay-denied':'unknown');this.lastFailure=denied?'autoplay-denied':'unknown';this.state = 'error'; this.error = denied ? 'Toca Reproducir para continuar; el navegador requiere una interacción.' : 'El navegador no pudo abrir este audio. Prueba otra pista o vuelve a preparar la cola.'; if(denied)this.playRequested=false;this.emit(); } }
   }
-  pause() { if(this.inserting)return; this.playRequested=false; this.audio.pause(); this.state = 'paused'; this.emit(); }
+  pause() { if(this.inserting)return; this.cancelPrewarm(); this.playRequested=false; this.audio.pause(); this.state = 'paused'; this.emit(); }
   following() {
     const order=this.shuffleOrder??this.entries.map(e=>e.id);const position=order.indexOf(this.current?.id??'');
     const canPlay=(id:string)=>!this.rejectedEntries.has(id);
@@ -203,8 +234,9 @@ export class Player {
     const order=this.shuffleOrder??this.entries.map(e=>e.id);const position=order.indexOf(this.current?.id??'');
     const id=order[Math.max(0,position-1)];this.select(this.entries.findIndex(e=>e.id===id),true);
   }
-  setRepeat(mode:'off'|'one'|'all'){ if (!this.allowed) return;this.repeat=mode;this.emit();}
+  setRepeat(mode:'off'|'one'|'all'){ if (!this.allowed) return;this.cancelPrewarm();this.repeat=mode;this.emit();}
   setShuffle(enabled:boolean,random= Math.random){ if (!this.allowed) return;
+    this.cancelPrewarm();
     if(!enabled){if(this.shuffleOrder!==null)++this.revision;this.shuffleOrder=null;this.emit();return;}
     const ids=this.entries.filter(e=>e.id!==this.current?.id).map(e=>e.id);
     for(let i=ids.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[ids[i],ids[j]]=[ids[j],ids[i]];}
@@ -217,6 +249,7 @@ export class Player {
   }
   restoreModes(repeat:unknown,order:unknown){
     if(this.inserting)return;
+    this.cancelPrewarm();
     const previous=this.shuffleOrder;
     this.repeat=repeat==='one'||repeat==='all'?repeat:'off';
     this.shuffleOrder=null;
@@ -226,6 +259,7 @@ export class Player {
     this.shuffleOrder=restored;this.emit();
   }
   moveEntry(id:string,delta:-1|1){ if (!this.allowed) return;
+    this.cancelPrewarm();
     const current=this.current?.id;
     if(this.shuffleOrder){
       const order=this.shuffleOrder,position=order.indexOf(current??''),i=order.indexOf(id),j=i+delta;
@@ -239,6 +273,7 @@ export class Player {
     this.emit();
   }
   removeFuture(id:string){ if (!this.allowed) return;
+    this.cancelPrewarm();
     if(id===this.current?.id)return;const current=this.current?.id;
     if(this.entries.some(e=>e.id===id))++this.revision;
     this.entries=this.entries.filter(e=>e.id!==id);this.index=this.entries.findIndex(e=>e.id===current);
