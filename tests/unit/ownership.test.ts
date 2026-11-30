@@ -43,3 +43,15 @@ test('activity publishes changes to exposed state once',()=>{
  token.end();token.end();activity.block('b',false);activity.close();activity.close();
  assert.equal(updates,6);
 });
+
+test('B05 lock ocupado descarta la continuación antes de tomar control sin Play',async t=>{
+ let occupied=true,continuation=true,plays=0;
+ const locks={request(name:string,options:LockOptions|LockGrantedCallback<unknown>,handler?:LockGrantedCallback<unknown>){
+  const callback=typeof options==='function'?options:handler!;
+  return Promise.resolve().then(()=>callback(name==='pulso-web:local:playback'&&occupied?null:{name,mode:'exclusive'}));
+ }} as unknown as LockManager;
+ t.mock.method(globalThis,'BroadcastChannel',function(){throw new Error('TESTONLY');});
+ const control=new Ownership(()=>{},async()=>{if(continuation)plays++;},locks,undefined,code=>{if(code==='lock-occupied')continuation=false;});
+ await control.acquire();assert.equal(continuation,false);
+ occupied=false;await control.useHere();assert.equal(control.owner,true);assert.equal(plays,0);
+});

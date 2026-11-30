@@ -372,6 +372,17 @@ test('B02 NotAllowed en segundo plano mantiene la selección y acota los reinten
  await player.play();assert.equal(player.state,'playing');assert.equal(player.index,1);
 });
 
+test('B02 Play de MediaSession supera el límite de reintentos automáticos',async()=>{
+ const {audio,player}=setup();player.select(0,true);audio.dispatchEvent(new Event('playing'));
+ audio.play=async()=>{audio.plays++;audio.paused=true;throw new DOMException('denied','NotAllowedError');};
+ audio.ended=true;audio.dispatchEvent(new Event('ended'));await Promise.resolve();
+ for(let i=0;i<3;i++){audio.dispatchEvent(new Event('canplay'));await Promise.resolve();}
+ const before=audio.plays;
+ audio.play=async()=>{audio.plays++;audio.paused=false;audio.dispatchEvent(new Event('playing'));};
+ if(!player.retryAdvance('media-session'))await player.play();
+ assert.equal(audio.plays,before+1);assert.equal(player.state,'playing');
+});
+
 test('B02 Abort al avanzar se recupera en canplay y una pausa explícita cancela',async()=>{
  const {audio,player}=setup();const play=audio.play.bind(audio);
  player.select(0,true);audio.dispatchEvent(new Event('playing'));

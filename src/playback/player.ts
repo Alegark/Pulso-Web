@@ -199,7 +199,7 @@ export class Player {
   }
   retryAdvance(trigger:'canplay'|'visible'|'media-session'|'control'):boolean {
     const recovery=this.recovery;
-    if(!recovery?.pendingPlay)return false;
+    if(!recovery?.pendingPlay||trigger==='media-session'&&recovery.retries>=maxPlayRetries&&!recovery.playingCall)return false;
     if(this.allowed&&!recovery.playingCall&&recovery.retries<maxPlayRetries){
       recovery.retries++;this.trace(`retry-${trigger}`);this.armWatchdog();void this.play();
     }

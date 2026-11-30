@@ -212,6 +212,7 @@ let startupQueueAttempt:object|null=null;
 let startupStatus='Abriendo biblioteca…';
 const observeControl:AdvanceTrace=code=>{
  advanceTrace.record(code);
+ if(code==='lock-occupied')playbackContinuation=null;
  if(code==='lock-lost'){
   retainPlaybackContinuation();
   queueMicrotask(()=>{if(control.state==='sin-control')revokePlaybackScope();});

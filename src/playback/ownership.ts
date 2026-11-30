@@ -109,7 +109,8 @@ export class Ownership {
     this.holding = holding;
     try {
       holding.done = this.locks.request(playbackLock, {ifAvailable: true}, async lock => {
-        if (!lock || intent !== this.intent || this.state !== 'adquiriendo') return;
+        if (!lock) { if (intent === this.intent && this.state === 'adquiriendo') this.trace('lock-occupied'); return; }
+        if (intent !== this.intent || this.state !== 'adquiriendo') return;
         const held = new Promise<void>(resolve => { holding.releasePlayback = resolve; });
         try {
           holding.proofDone = this.locks!.request(holding.proof, async () => {

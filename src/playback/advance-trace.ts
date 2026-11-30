@@ -2,7 +2,7 @@ const key='pulso-web:advance-trace:v1';
 const limit=64;
 const codes=[
  'visible','hidden','pagehide','pagehide-persisted','pageshow-persisted',
- 'lock-acquired','lock-lost','lock-retry','lock-cede-start','lock-cede','lock-cede-cancelled','lock-hide','lock-restore-failed',
+ 'lock-acquired','lock-occupied','lock-lost','lock-retry','lock-cede-start','lock-cede','lock-cede-cancelled','lock-hide','lock-restore-failed',
  'idb-blocked','idb-versionchange','idb-version-incompatible','idb-connection-closed','sw-idb-revalidated',
  'sw-403','sw-404','sw-409','sw-416','sw-503','sw-stream-failed',
  'ended','playing-after-ended','ended-deferred','ended-resumed','discarded-ended','discarded-select','discarded-play',

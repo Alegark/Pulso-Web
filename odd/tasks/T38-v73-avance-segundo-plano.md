@@ -36,3 +36,5 @@ Los casos de navegador B01, B02, B03, B05 y B06 tienen cuatro cruces cada uno (C
 El runner general `npm run test:browser:run` quedó rojo en 5 módulos en Chromium y 12 en WebKit. La comparación aislada reprodujo los mismos módulos y grupos de aserción en v72. Los registros locales están en `.local/tmp/v73-validation/`.
 
 La instrumentación de Chromium y WebKit en Linux simula visibilidad y MediaSession. El bloqueo real, las interrupciones del sistema y D1/D2/D3 en iPhone quedan **PENDIENTES / NO EJECUTADOS** para v73. Revisión independiente pendiente. USD 0.
+
+- Revisión v73 M1/M2: Play explícito supera el límite de reintentos y un lock ocupado descarta la continuación antigua antes de recuperar el control.
