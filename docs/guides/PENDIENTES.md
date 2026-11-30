@@ -1,6 +1,6 @@
 # Pendientes abiertos · 2026-11-29
 
-Pulso sirve [v71](https://pulso-web.pruebassoftware.workers.dev/releases/399ed435a99959d5.html) desde `release/v71`. El registro de publicación está en [P0-W](../../odd/tasks/P0-W.md#2026-11-29--publicación-de-v71) y [T36](../../odd/tasks/T36-v71-ios-lockscreen-playback.md). La [PR 20 de v60](https://github.com/Alegark/Pulso-Web/pull/20) queda abierta.
+Pulso sirve [v72](https://pulso-web.pruebassoftware.workers.dev/releases/53ef49abcc81da5f.html) desde `release/v72`. El registro de publicación está en [P0-W](../../odd/tasks/P0-W.md#2026-11-29--publicación-de-v71) y [T36](../../odd/tasks/T36-v71-ios-lockscreen-playback.md). La [PR 20 de v60](https://github.com/Alegark/Pulso-Web/pull/20) queda abierta.
 
 ## Pendientes de v64 / v63
 
@@ -54,9 +54,9 @@ Al registrar v61 se sincronizó la base local compartida `.local/engram` con los
 
 WebKit WPE emite `style-src-attr` con `blockedURI: inline` para el selector de Apariencia de [src/main.tsx:1547](../../src/main.tsx#L1547). El mapa de fuentes sitúa el evento en `node_modules/react-dom/cjs/react-dom-client.production.js:8514`, en la llamada que crea el elemento `select`. La política aplicada procede de [index.html:1](../../index.html#L1). La reproducción se confirmó en v60 (`086aaac`) y v61 (`d718b9d`). El arnés de velocidad registra esa infracción y la compara con la ejecución de referencia del mismo perfil.
 
-## 8. Estado actualizado tras v71 · 2026-11-29
+## 8. Estado histórico tras v71 · 2026-11-29
 
-La publicación vigente es **v71** (`/releases/399ed435a99959d5.html`), rama `release/v71`, despliegue `9db3d2d7-2f6a-4ae2-bb6c-39759e19428d` (versión 75). La observación física del propietario para v70 —D1, D2 y D3 **FALLA**— sigue transcrita en [T3-gate-fisico](../../odd/tasks/T3-gate-fisico.md); no implica un resultado para v71.
+La publicación entonces vigente era **v71** (`/releases/399ed435a99959d5.html`), rama `release/v71`, despliegue `9db3d2d7-2f6a-4ae2-bb6c-39759e19428d` (versión 75). La observación física del propietario para v70 —D1, D2 y D3 **FALLA**— sigue transcrita en [T3-gate-fisico](../../odd/tasks/T3-gate-fisico.md); no implica un resultado para v71.
 
 ### 8.0 Resuelto en v71 (`T36`)
 - **Continuidad y recuperación del reproductor en segundo plano (`U-V71-01`..`04`):** conserva la intención vigente al cargar, cambia de pista sin pausar ni recargar el único `HTMLAudioElement`, precalienta como máximo una pista local verificada con rango mínimo y cancelación al cambiar estado, recupera fuentes o tuberías interrumpidas al pedir `play()` y reinstala los controles y la posición de Media Session sin autoplay. En producción se verificaron el Worker de 340.080 bytes, manifiesto de 9.577 bytes, 0 publicaciones retenidas, 0 archivos copiados, 15 reglas y 14 bindings; `observability: null`, `logpush: false`, sin `X-Pulso-Diag`. Entrada `/releases/399ed435a99959d5.html`; deployment `9db3d2d7-2f6a-4ae2-bb6c-39759e19428d`, versión 75.
@@ -97,3 +97,10 @@ La publicación vigente es **v71** (`/releases/399ed435a99959d5.html`), rama `re
 ### 8.3 Sesiones de prueba que siguen abiertas hasta tu aviso
 - `.local/tmp/live-browser/profile` conserva tu sesión de Pulso **y la de Telegram** (utilizada con tu autorización para verificar v64 y v65 en vivo). Cuando lo indiques: cerramos la sesión de Telegram desde la app o desde Telegram → Ajustes → Dispositivos y borramos el perfil. No compartir ese perfil.
 - El MCP de Neon sigue conectado en Codex en solo lectura.
+
+
+## 9. Estado tras v72 · 2026-11-30
+
+T37 se publicó en `/releases/53ef49abcc81da5f.html`, despliegue `99c22a5c-e4be-4480-af00-95651931ee67`. La batería completa de Ronda 2 pasó; la revisión independiente dictaminó seguro publicar, sin hallazgos bloqueantes, altos ni medios. En Chromium publicado pasaron escritorio y móvil con biblioteca autenticada 200 y sin errores de consola/página. [Registro](../../odd/tasks/T37-v72-ios-lockscreen-track-controls.md#2026-11-30--publicación-de-v72).
+
+Quedan seis hallazgos bajos de revisión: B1, llamadas de posición sin throttle cuando no hay duración publicable; B2, reafirmaciones frecuentes de handlers y posición; B3, posible cancelación de continuidad por `durationchange` en una ventana estrecha; B4, falta cobertura de selección guardada nula; B5, duración de catálogo temporalmente distinta de la real; B6, nota documental corregida sobre los flujos y `queueWork`. D1, D2 y D3 y las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**.
