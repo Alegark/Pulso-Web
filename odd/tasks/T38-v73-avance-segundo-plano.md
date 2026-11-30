@@ -18,4 +18,21 @@ Un avance autorizado espera `canplay`, primer plano o MediaSession cuando el nav
 
 La captura se activa desde el diagnóstico existente. Guarda hasta 64 eventos y latencias en el navegador. Los códigos son cerrados y la traza omite títulos, URLs, mensajes de error, sesión y datos de cuenta. Se muestra en el panel para que el propietario pueda capturarla. Los registros de diagnóstico de la sesión siguen su propio ciclo de vida.
 
+## Resultados de la validación local
+
+Los casos de navegador B01, B02, B03, B05 y B06 tienen cuatro cruces cada uno (Chromium y WebKit con IDB y OPFS).
+
+| Requisito | v72 | Candidato v73 |
+|---|---|---|
+| B01 | 0/3 U, 0/4 B | 3/3 U, 4/4 B. El SW compartió un hash en los 4 cruces adicionales de la suite de rangos. |
+| B02 | 0/2 U, 0/4 B | 2/2 U, 4/4 B |
+| B03 | 0/2 U, 0/4 B | 2/2 U, 4/4 B |
+| B04 | 0/1 U. La siguiente petición seguía devolviendo 503. | 1/1 U y 4/4 B en la suite de rangos |
+| B05 | 0/2 U, 0/4 B | 2/2 U, 4/4 B |
+| B06 | 0/4 B. La variante WebKit/IDB se repitió tras un fallo inicial de arranque. | 1/1 U, 4/4 B. Persistencia verificada tras `pagehide` y recarga. |
+
+`npm run check` pasó en la integración (1117 unitarias, 88 Cloudflare y 10 Python). Tras los ajustes de integridad pasaron las 81 unitarias focales. `npm run typecheck:tests`, `npm run build` y `git diff --check` pasaron. La matriz v73 dio 20/20, sin errores de página. Regresiones Chromium/WebKit: v68 24/24, v69 4/4, v71 2/2, v72 2/2, `local-playback` 28/28 de integridad y 4/4 de playlist, y `sw-media-ranges` 4/4. El caso de corrupción v71 vuelve a seleccionar y pausar la segunda pista antes de alterar la tercera para que el avance natural quede fuera del escenario de selección manual.
+
+El runner general `npm run test:browser:run` quedó rojo en 5 módulos en Chromium y 12 en WebKit. La comparación aislada reprodujo los mismos módulos y grupos de aserción en v72. Los registros locales están en `.local/tmp/v73-validation/`.
+
 La instrumentación de Chromium y WebKit en Linux simula visibilidad y MediaSession. El bloqueo real, las interrupciones del sistema y D1/D2/D3 en iPhone quedan **PENDIENTES / NO EJECUTADOS** para v73. Revisión independiente pendiente. USD 0.

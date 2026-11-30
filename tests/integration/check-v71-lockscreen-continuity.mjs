@@ -238,11 +238,17 @@ async function runEngine(engine,launcher,origin,scenario,backend){
   assert.ok(Math.abs(afterRecovery.time-beforeRecovery.time)<2,`posición ${beforeRecovery.time} -> ${afterRecovery.time}`);assert.equal(afterRecovery.paused,false);assert.equal(afterRecovery.active,'playing');
 
   // C is IDB-backed. Pause aborts its ready prewarm; a fresh selection hits the damaged bytes and returns 409.
+  stage='corrupt-next';
+  await page.getByRole('button',{name:'Escuchar T36 Camino',exact:true}).click();
+  await page.waitForFunction(()=>window.__v71.session.metadata?.title==='T36 Camino');
   expectCorruptError=true;
   const freshSource=await page.evaluate(async()=>{
+   const log=window.__v71;
+   if(log.session.metadata?.title!=='T36 Camino')throw Error('the second track must still be selected before corruption');
+   log.session.handlers.pause?.({});
    const fixture=JSON.parse(sessionStorage.getItem('v71-fixture')),asset=fixture.assets[2],database=await new Promise((resolve,reject)=>{const req=indexedDB.open('pulso-web-local-v1');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
    try{await new Promise((resolve,reject)=>{const tx=database.transaction('chunks','readwrite'),store=tx.objectStore('chunks'),req=store.get([asset.storageKey,0]);req.onsuccess=()=>{const value=new Uint8Array(req.result);value[120]^=1;store.put(value,[asset.storageKey,0]);};tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});}finally{database.close();}
-   window.__v71.session.handlers.nexttrack?.({});return window.__v71.audio.src;
+   log.session.handlers.nexttrack?.({});return log.audio.src;
   });
   assert.notEqual(freshSource,discarded.url);
   const rejected=await page.evaluate(async url=>{const response=await fetch(url,{headers:{Range:'bytes=0-1'},cache:'no-store',credentials:'same-origin'});return {status:response.status,length:(await response.arrayBuffer()).byteLength};},freshSource);
@@ -260,7 +266,7 @@ async function runEngine(engine,launcher,origin,scenario,backend){
 try{
  const origin=await makeBundle();
  for(const [engine,launcher] of [['chromium',chromium],['webkit',webkit]]){
-  if(background&&process.env.PULSO_V73_ENGINE&&process.env.PULSO_V73_ENGINE!==engine)continue;
+  if(process.env.PULSO_V73_ENGINE&&process.env.PULSO_V73_ENGINE!==engine)continue;
   const backends=process.env.PULSO_V73_BACKEND?[process.env.PULSO_V73_BACKEND]:['idb','opfs'];
   const variants=background?backends.flatMap(backend=>backgroundCases.map(scenario=>({backend,scenario}))):[{}];
   for(const {backend,scenario} of variants){
