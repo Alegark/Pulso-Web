@@ -2,7 +2,7 @@
 
 Base `origin/release/v72` (`624cba5`, publicación `53ef49abcc81da5f`). En v70 el propietario observó que la cola se detenía tras unas dos canciones con la pantalla bloqueada y reportó D1, D2 y D3 como FALLA. [Acta física](T3-gate-fisico.md#observación-física-del-propietario--2026-11-29--v70--falla)
 
-La reproducción local mantiene un solo elemento de audio. El primer `playing` prepara un rango acotado de la pista siguiente. El service worker reutiliza el cálculo en curso entre peticiones concurrentes y comprueba cada chunk entregado contra el resultado. La selección manual usa una URL nueva para verificar incluso los cambios realizados después del prewarm. Los tickets y su prueba de control siguen sujetos a los Web Locks y a la identidad del medio.
+La reproducción local mantiene un solo elemento de audio. El primer `playing` prepara un rango acotado de la pista siguiente. El service worker reutiliza el cálculo en curso entre peticiones concurrentes del mismo token, asset y selección. Comprueba cada chunk entregado contra el resultado. La selección manual usa una URL nueva y un cálculo propio para verificar incluso los cambios realizados durante el prewarm. Los tickets y su prueba de control siguen sujetos a los Web Locks y a la identidad del medio.
 
 | Requisito | Prueba y señal exigida | Nivel |
 |---|---|---|

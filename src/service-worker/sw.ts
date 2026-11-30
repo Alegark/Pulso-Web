@@ -307,11 +307,11 @@ async function media(event: FetchEvent): Promise<Response> {
     const headers = new Headers({'Content-Type':asset.mime,'Content-Length':String(range.end-range.start),'Accept-Ranges':'bytes','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'"});
     if(range.partial)headers.set('Content-Range',`bytes ${range.start}-${range.end-1}/${asset.bytes}`);
     if(req.method==='HEAD')return new Response(null,{status:200,headers});
-    const identity=[token,asset.backend,asset.storageKey,asset.revision,asset.sha256,asset.bytes];
-    const key=JSON.stringify([selectionId,...identity]);
+    // A fresh selection owns its own scan, even while the previous one finishes.
+    const key=JSON.stringify([token,selectionId,asset.backend,asset.storageKey,asset.revision,asset.sha256,asset.bytes]);
     let proof=verifiedAssets.get(key);
     if(!proof){
-      const verification=await sharedVerification(JSON.stringify(identity),asset,!!pinned,readerAbort.signal);
+      const verification=await sharedVerification(key,asset,!!pinned,readerAbort.signal);
       current();
       if(typeof verification==='string')return verification==='unknown'?fail(503):invalid();
       proof=verification;
