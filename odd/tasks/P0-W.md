@@ -2615,4 +2615,8 @@ Manifiesto promovido `.local/test-evidence/publish-v73/site-manifest.json`: 9.57
 
 ### T39 — logo v74
 
-[T39](T39-v74-logo.md) registra la integración del logo aprobado y su matriz G01–G05. La aceptación física y la publicación siguen pendientes.
+[T39](T39-v74-logo.md) registra la integración del logo aprobado y su matriz G01–G05. La aceptación física sigue pendiente.
+
+## 2026-11-30 · Publicación de v74
+
+Cloudflare Workers Free (USD 0) sirve [v74](https://pulso-web.pruebassoftware.workers.dev/releases/d7e630ace728639b.html), código `4d0c91b`, despliegue `bc5912fa-f9db-4701-8ef8-b0259bd7f65f`, versión `8d4dc223-1a41-409f-955f-708cea354eea`. MCP confirmó módulo, 14 bindings y 15 reglas; HTTPS verificó 52 rutas estáticas, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium en escritorio y móvil verificó logo en entrada, biblioteca autenticada HTTP 200, audio oculto con `playsinline` y cero errores de consola/página. [Detalle T39](T39-v74-logo.md). D1/D2/D3 y aceptación física siguen pendientes; P0-W permanece abierto.
