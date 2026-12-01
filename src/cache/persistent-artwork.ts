@@ -9,7 +9,16 @@ interface ArtworkRow {
  bytes:ArrayBuffer;mime:ValidatedArtwork['mime'];width:number;height:number;sha256:string;
  byteLength:number;fetchedAt:number;lastAccessedAt:number;
 }
-interface Stats {accountId:string;artworkCount:number;artworkBytes:number;providerCount:number;artworkLimits?:ArtworkLimits;providerMisses?:Map<string,number>}
+interface Stats {accountId:string;artworkCount:number;artworkBytes:number;providerCount:number;artworkLimits?:ArtworkLimits;providerMisses?:Map<string,ProviderMiss|number>}
+export interface ProviderMiss {until:number;signature:string}
+const maxProviderMisses=5000;
+const missExpiry=(miss:ProviderMiss|number)=>typeof miss==='number'?miss:miss.until;
+function pruneProviderMisses(misses:Map<string,ProviderMiss|number>,now:number){
+ const kept=new Map<string,ProviderMiss|number>();
+ for(const [key,miss] of misses)if(missExpiry(miss)>now)kept.set(key,miss);
+ if(kept.size<=maxProviderMisses)return kept;
+ return new Map([...kept].sort(([,a],[,b])=>missExpiry(b)-missExpiry(a)).slice(0,maxProviderMisses));
+}
 interface ArtworkLink {accountId:string;kind:typeof linkKind;cacheKey:string;artworkKey:string}
 export interface StoredArtwork {blob:Blob;album?:string;sha256?:string;fetchedAt:number;lastAccessedAt:number}
 
@@ -127,31 +136,34 @@ export class PersistentArtwork {
   return this.limitsWrite;
  }
 
- async providerMisses(keys:ReadonlySet<string>,now:number):Promise<Map<string,number>>{
-  const prune=(misses:Map<string,number>)=>new Map([...misses].filter(([key,until])=>keys.has(key)&&until>now));
+ async providerMisses(keys:ReadonlySet<string>,now:number):Promise<Map<string,ProviderMiss>>{
+  if(!keys.size)return new Map();
   try{
    const current=await transact(['meta'],'readonly',async tx=>read<Stats|undefined>(tx.objectStore('meta').get(this.accountId)),this.signal);
-   const misses=current?.providerMisses??new Map<string,number>();
-   const kept=prune(misses);
-   if(kept.size===misses.size)return kept;
-   return await transact(['meta'],'readwrite',async tx=>{
+   const misses=current?.providerMisses??new Map();
+   let kept=pruneProviderMisses(misses,now);
+   if(kept.size!==misses.size)kept=await transact(['meta'],'readwrite',async tx=>{
     const store=tx.objectStore('meta'),latest=await read<Stats|undefined>(store.get(this.accountId));
-    const saved=latest?.providerMisses??new Map<string,number>(),next=prune(saved);
+    const saved=latest?.providerMisses??new Map(),next=pruneProviderMisses(saved,now);
     if(latest&&next.size!==saved.size)store.put({...latest,providerMisses:next});
     return next;
    },this.signal);
+   const matching=new Map<string,ProviderMiss>();
+   for(const [key,miss] of kept)if(keys.has(key)&&typeof miss!=='number')matching.set(key,miss);
+   return matching;
   }catch{return new Map();}
  }
 
- async saveProviderMiss(key:string,until:number){
+ async saveProviderMiss(key:string,miss:ProviderMiss,now:number){
   try{
    await transact(['meta'],'readwrite',async tx=>{
     const store=tx.objectStore('meta');
     const current=await read<Stats|undefined>(store.get(this.accountId))??{accountId:this.accountId,artworkCount:0,artworkBytes:0,providerCount:0};
-    const misses=current.providerMisses??new Map<string,number>();
-    if((misses.get(key)??0)>=until)return;
-    misses.set(key,until);
-    store.put({...current,providerMisses:misses});
+    const misses=current.providerMisses??new Map<string,ProviderMiss|number>();
+    const previous=misses.get(key);
+    if(typeof previous==='object'&&previous.signature===miss.signature&&previous.until>=miss.until)return;
+    misses.set(key,miss);
+    store.put({...current,providerMisses:pruneProviderMisses(misses,now)});
    },this.signal);
   }catch{/* This pass can still remember the miss in memory. */}
  }

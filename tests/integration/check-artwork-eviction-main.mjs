@@ -114,15 +114,54 @@ const mainProbe=()=>({name:'artwork-eviction-main-probe',enforce:'pre',transform
   const first=new PlayerArtworkCache(accountId),reopened=new PlayerArtworkCache(accountId);
   const otherAccount=new PlayerArtworkCache(accountId+"-other");
   try{
-   await first.saveProviderMiss(key,until);await first.saveProviderMiss(otherKey,until);first.retire();
+   const miss={until,signature:"fixture query"};
+   await first.saveProviderMiss(key,miss,now);await first.saveProviderMiss(otherKey,miss,now);first.retire();
    const before=writes;
    const saved=await reopened.providerMisses(keys,until-1);
    const unchanged=writes===before;
    const isolated=(await otherAccount.providerMisses(keys,now)).size===0;
-   const pruned=await reopened.providerMisses(new Set([key]),now);
+   const partial=await reopened.providerMisses(new Set([key]),now);
+   const restored=await reopened.providerMisses(keys,now);
    const expired=await reopened.providerMisses(keys,until);
-   return {unchanged,isolated,saved:saved.size,pruned:pruned.size,expired:expired.size,writes};
+   const expiryWrites=writes;
+   const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('pulso-web-cache-v1');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+   const seeded=new Map(Array.from({length:5000},(_,i)=>['key:'+i,{...miss,until:until+i}]));
+   try{
+    await new Promise((resolve,reject)=>{
+     const tx=db.transaction('meta','readwrite');
+     tx.objectStore('meta').put({accountId,artworkCount:0,artworkBytes:0,providerCount:0,providerMisses:seeded});
+     tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+    });
+    await reopened.saveProviderMiss('newest',{...miss,until:until+5000},now);
+    const capped=await reopened.providerMisses(new Set([...seeded.keys(),'newest']),now);
+    return {unchanged,isolated,saved:saved.size,partial:partial.size,restored:restored.size,expired:expired.size,writes:expiryWrites,
+     cap:capped.size===5000&&!capped.has('key:0')&&capped.has('key:1')&&capped.has('newest')};
+   }finally{db.close();}
   }finally{IDBObjectStore.prototype.put=originalPut;first.retire();reopened.retire();otherAccount.retire();}
+ };
+ window.testV76CheckAliases=async()=>{
+  const accountId="fixture-restored-card",key="album:artist:album";
+  const tracks=[1,2].map(n=>({id:"restored-"+n,title:"Restored "+n,artist:"Artist",album:null,duration:100}));
+  const ids=tracks.map(track=>track.id),rowKeys=new Map(ids.map(id=>[id,JSON.stringify([id,null])]));
+  const jobs=buildArtworkPrefetchJobs({cards:[{key,saved:false,label:"Album",artist:"Artist",trackIds:ids}],cardKey:card=>card.key,rowKeys,
+   catalogCovers:new Map(),tracks:new Map(tracks.map(track=>[track.id,track])),looseTrackIds:ids,visibleCardKeys:new Set(),visibleTrackIds:new Set()});
+  let searches=0,images=0;
+  const provider=new PlayerArtworkProvider(async input=>{
+   const url=new URL(String(input));
+   if(url.hostname==="itunes.apple.com"||url.pathname==="/catalog/itunes/search"){
+    searches++;return Response.json({resultCount:1,results:[{wrapperType:"track",kind:"song",trackName:"Restored 1",artistName:"Artist",
+     collectionName:"Album",collectionId:1,trackTimeMillis:100000,artworkUrl100:"https://is1-ssl.mzstatic.com/restored.png"}]});
+   }
+   images++;const bytes=Uint8Array.from(atob(${JSON.stringify(png.toString('base64'))}),c=>c.charCodeAt(0));
+   return new Response(bytes,{headers:{"content-type":"image/png"}});
+  });
+  const cache=new PlayerArtworkCache(accountId),reopened=new PlayerArtworkCache(accountId);
+  const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:async()=>({state:"unrecorded"})});
+  try{
+   prefetcher.schedule(jobs);await prefetcher.resume();
+   const hashes=await Promise.all([key,...rowKeys.values()].map(async id=>(await reopened.readProvider(id))?.sha256));
+   return {searches,images,jobs:jobs.length,matching:hashes.length===3&&!!hashes[0]&&hashes.every(hash=>hash===hashes[0])};
+  }finally{prefetcher.dispose();cache.retire();reopened.retire();}
  };
  window.testV75CheckM3=async()=>{
   const cache=new PlayerArtworkCache(${JSON.stringify(account)}),original=cache.setLimits.bind(cache);let calls=0;
@@ -270,6 +309,7 @@ async function runB(engine,origin){
  });
  const cold=await page.evaluate(()=>window.testV75CheckColdPrefetch());
  const misses=await page.evaluate(()=>typeof window.testV76CheckMisses==='function'?window.testV76CheckMisses().catch(error=>({error:String(error)})):null);
+ const aliases=await page.evaluate(()=>window.testV76CheckAliases());
  const m3=await page.evaluate(()=>window.testV75CheckM3());
  const checks={
   B:!renderError&&visible===120&&sample3<=480&&sample1===sample2&&sample2===sample3&&errors.length===0,
@@ -279,10 +319,11 @@ async function runB(engine,origin){
   R3Priority:afterEmits.buildJobs===after.buildJobs&&afterEmits.setLimits===after.setLimits&&
    afterPage.buildJobs===beforePage.buildJobs&&afterPage.setLimits===beforePage.setLimits&&afterPage.readwrite===0&&
    !!afterPage.priority&&afterPage.priority!==beforePage.priority,
-  T41Misses:misses?.unchanged&&misses.isolated&&misses.saved===2&&misses.pruned===1&&misses.expired===0&&misses.writes===4,
+  T41Misses:misses?.unchanged&&misses.isolated&&misses.saved===2&&misses.partial===1&&misses.restored===2&&misses.expired===0&&misses.writes===3&&misses.cap,
+  T41Aliases:aliases.searches===1&&aliases.images===1&&aliases.jobs===1&&aliases.matching,
   M3:m3.highBefore===1000&&m3.highAfterEmpty===1000&&m3.highRestored===1000&&m3.callsAfterEmpty===m3.callsBeforeEmpty&&m3.countAfterWrite===901,
  };
- const result={engine,status:Object.values(checks).every(Boolean)?'PASS':'FAIL',checks,cards:visible,readProvider:{start,sample1,sample2,sample3},m1:{buildJobsBefore:before.buildJobs,buildJobsAfter:after.buildJobs,setLimitsBefore:before.setLimits,setLimitsAfter:after.setLimits},m2:{readLocal:after.readLocal},m3,cold,misses,priority:{emits:[afterEmits.buildJobs-after.buildJobs,afterEmits.setLimits-after.setLimits],page:[afterPage.buildJobs-beforePage.buildJobs,afterPage.setLimits-beforePage.setLimits,afterPage.readwrite],changed:afterPage.priority!==beforePage.priority},error:renderError?.message,errors};
+ const result={engine,status:Object.values(checks).every(Boolean)?'PASS':'FAIL',checks,cards:visible,readProvider:{start,sample1,sample2,sample3},m1:{buildJobsBefore:before.buildJobs,buildJobsAfter:after.buildJobs,setLimitsBefore:before.setLimits,setLimitsAfter:after.setLimits},m2:{readLocal:after.readLocal},m3,cold,misses,aliases,priority:{emits:[afterEmits.buildJobs-after.buildJobs,afterEmits.setLimits-after.setLimits],page:[afterPage.buildJobs-beforePage.buildJobs,afterPage.setLimits-beforePage.setLimits,afterPage.readwrite],changed:afterPage.priority!==beforePage.priority},error:renderError?.message,errors};
  await context.close();return result;
 }
 

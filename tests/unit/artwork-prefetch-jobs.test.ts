@@ -60,8 +60,8 @@ test('V75-U5 · trabajos deterministas, claves permitidas y precedencia visible 
  assert.equal(jobs.find(job=>job.key===cardKey(cards[0]))?.trackIds[0],library[0].id,'representante en orden determinista');
  const first=jobs.find(job=>job.key===cardKey(cards[0]))!;
  assert.equal(first.catalogUrl,catalogCovers.get(library[0].id));
- assert.deepEqual(first.aliasKeys,library.slice(0,6).map(row=>rowKeys.get(row.id)).filter((key):key is string=>!!key&&key!==cardKey(cards[0])&&!key.startsWith('[')));
- assert.ok(!jobs.some(job=>job.aliasKeys.some(key=>key.startsWith('['))));
+ assert.deepEqual(first.aliasKeys,library.slice(0,6).map(row=>rowKeys.get(row.id)).filter((key):key is string=>!!key&&key!==cardKey(cards[0])));
+ assert.ok(first.aliasKeys.includes('[legacy-key]'));
  assert.ok(!jobs.some(job=>job.trackIds.some(id=>trackIndex.get(id)?.catalogChoice?.source==='spotify')),'Spotify excluido de tareas y alias');
  assert.ok(!jobs.some(job=>job.trackIds.includes(spotifyReleaseOnly.id)),'Spotify antiguo excluido aunque solo tenga catalogRelease');
  assert.ok(jobs.some(job=>job.trackIds.includes(playlistTracks[0].id)&&job.key===rowKeys.get(playlistTracks[0].id)),'pista solo de playlist usa su propia clave de fila');

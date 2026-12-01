@@ -1,5 +1,5 @@
 import {ARTWORK_TOUCH_INTERVAL,DEFAULT_ARTWORK_LIMITS,artworkFreshness,type ArtworkLimits} from '../cache/artwork-policy';
-import {PersistentArtwork,type StoredArtwork} from '../cache/persistent-artwork';
+import {PersistentArtwork,type ProviderMiss,type StoredArtwork} from '../cache/persistent-artwork';
 import {musicCatalogKey} from './music-search-catalog';
 import {artworkThumbnail,type ValidatedArtwork} from '../cache/thumbnail';
 
@@ -48,12 +48,12 @@ export class PlayerArtworkCache {
   this.storage?.setProtectedKeys(new Set([...providerKeys.map(providerKey),...catalogKeys]));
  }
 
- providerMisses(keys:ReadonlySet<string>,now:number):Promise<Map<string,number>>{
+ providerMisses(keys:ReadonlySet<string>,now:number):Promise<Map<string,ProviderMiss>>{
   return this.storage?.providerMisses(keys,now)??Promise.resolve(new Map());
  }
 
- saveProviderMiss(key:string,until:number):Promise<void>{
-  return this.storage?.saveProviderMiss(key,until)??Promise.resolve();
+ saveProviderMiss(key:string,miss:ProviderMiss,now:number):Promise<void>{
+  return this.storage?.saveProviderMiss(key,miss,now)??Promise.resolve();
  }
 
  async getLimits():Promise<ArtworkLimits>{

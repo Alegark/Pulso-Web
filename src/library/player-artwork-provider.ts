@@ -5,7 +5,7 @@ import type {ValidatedArtwork} from '../cache/thumbnail';
 
 export interface PlayerArtworkQuery { title:string; artist:string; album:string|null; durationSeconds:number|null; editionId?:number; trackId?:number; musicbrainzReleaseId?:string }
 export interface PlayerArtworkMatch { album:string; url:string }
-export type ProviderOutcome={state:'hit';album:string;image:ValidatedArtwork}|{state:'miss'}|{state:'transient';retryAfterMs?:number};
+export type ProviderOutcome={state:'hit';album:string;image:ValidatedArtwork}|{state:'miss';definitive?:true}|{state:'transient';retryAfterMs?:number};
 const clean = (s:string) => s.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('en-US');
 const validText = (s:unknown):s is string => typeof s==='string' && s.trim().length>0 && s.length<=300;
 const hosts = new Set(['is1-ssl.mzstatic.com','is2-ssl.mzstatic.com','is3-ssl.mzstatic.com','is4-ssl.mzstatic.com','is5-ssl.mzstatic.com']);
@@ -39,11 +39,16 @@ function validDuration(q:PlayerArtworkQuery):boolean {
 }
 
 export function selectPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit=50):PlayerArtworkMatch|null {
+ return findPlayerArtwork(data,q,limit)??null;
+}
+
+// Undefined denotes a complete search with no matching candidate.
+function findPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit:number):PlayerArtworkMatch|null|undefined {
  if(q.musicbrainzReleaseId!==undefined||!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!validDuration(q)||q.album!==null&&!validText(q.album))return null;
  if(!data||typeof data!=='object'||Array.isArray(data))return null;
  const d=data as Record<string,unknown>;
  if(!Array.isArray(d.results)||(d.results.length>limit||limit!==200&&d.results.length===limit)||d.resultCount!==d.results.length)return null;
- const matches: {id:number;album:string;url:string;released:number}[]=[];
+ const matches: {id:number;album:string;url:string;released:number;duration:number;compilation:boolean}[]=[];
  for(const item of d.results){
   if(!item||typeof item!=='object'||Array.isArray(item))return null;
   const r=item as Record<string,unknown>;
@@ -51,19 +56,25 @@ export function selectPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit=50):
   if(q.editionId!==undefined&&(r.collectionId!==q.editionId||r.trackId!==q.trackId))continue;
   const creditMatches=clean(r.artistName)===clean(q.artist)||q.editionId===undefined&&q.album!==null&&validText(r.collectionArtistName)&&clean(r.collectionArtistName)===clean(q.artist);
   if(clean(r.trackName)!==clean(q.title)||!creditMatches)continue;
-  if(q.album===null&&q.editionId===undefined&&typeof r.collectionArtistName==='string'&&r.collectionArtistName.trim()&&clean(r.collectionArtistName)!==clean(q.artist))continue;
   if(q.durationSeconds!==null&&(typeof r.trackTimeMillis!=='number'||!Number.isFinite(r.trackTimeMillis)||Math.abs(r.trackTimeMillis/1000-q.durationSeconds)>5))continue;
   if(!validText(r.collectionName)||q.album!==null&&clean(r.collectionName)!==clean(q.album))continue;
   const url=artworkImageUrl(r.artworkUrl100);
   if(!Number.isSafeInteger(r.collectionId)||(r.collectionId as number)<=0||!url)return null;
   const date=typeof r.releaseDate==='string'?Date.parse(r.releaseDate):NaN;
-  matches.push({id:r.collectionId as number,album:r.collectionName,url,released:Number.isFinite(date)?date:Infinity});
+  matches.push({id:r.collectionId as number,album:r.collectionName,url,released:Number.isFinite(date)?date:Infinity,
+   duration:typeof r.trackTimeMillis==='number'?r.trackTimeMillis:NaN,
+   compilation:typeof r.collectionArtistName==='string'&&!!r.collectionArtistName.trim()&&clean(r.collectionArtistName)!==clean(q.artist)});
  }
- if(!matches.length)return null;
+ if(!matches.length)return undefined;
  const chooseEdition=q.album===null&&q.editionId===undefined;
- if(chooseEdition)matches.sort((a,b)=>(a.released-b.released)||a.id-b.id);
- const first=matches[0];
- if(matches.some(m=>(!chooseEdition||m.id===first.id)&&(clean(m.album)!==clean(first.album)||m.url!==first.url)))return null;
+ const multipleCollections=matches.some(match=>match.id!==matches[0].id);
+ const candidates=chooseEdition&&multipleCollections?matches.filter(match=>!match.compilation):matches;
+ if(!candidates.length)return null;
+ if(chooseEdition)candidates.sort((a,b)=>(a.released-b.released)||a.id-b.id);
+ const first=candidates[0];
+ if(q.durationSeconds===null&&candidates.some(match=>match.id!==first.id)&&
+  candidates.some(match=>!Number.isFinite(match.duration)||Math.abs(match.duration-first.duration)>5000))return null;
+ if(candidates.some(m=>(!chooseEdition||m.id===first.id)&&(clean(m.album)!==clean(first.album)||m.url!==first.url)))return null;
  return {album:first.album,url:first.url};
 }
 let nextRequest=0;
@@ -89,7 +100,7 @@ export class PlayerArtworkProvider {
   const timer=setTimeout(abort,15000); if(request.signal.aborted)abort();
   const live=()=>active()&&!controller.signal.aborted;
   const previous=tail;
-  const task:Promise<ProviderOutcome>=(async()=>{
+  const task:Promise<ProviderOutcome>=(async():Promise<ProviderOutcome>=>{
    await previous;if(!live()||!online())return {state:'transient'} as ProviderOutcome;
    const options:RequestInit={signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store'};
    let match:PlayerArtworkMatch|null=null;
@@ -109,7 +120,10 @@ export class PlayerArtworkProvider {
    if(response.status===429||response.status===503){nextRequest=Math.max(nextRequest,Date.now()+60000);void response.body?.cancel().catch(()=>{});return {state:'transient',retryAfterMs:60000} as ProviderOutcome;}
    if(!response.ok){void response.body?.cancel().catch(()=>{});return {state:'transient'} as ProviderOutcome;}
    let data:unknown;try{data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await bytes(response,1048576,controller.signal))) as unknown;}catch{return {state:'transient'} as ProviderOutcome;}
-   if(!live())return {state:'transient'} as ProviderOutcome;match=selectPlayerArtwork(data,q,exact?201:50);if(!match)return {state:'miss'} as ProviderOutcome;
+   if(!live())return {state:'transient'} as ProviderOutcome;
+   const selected=findPlayerArtwork(data,q,exact?201:50);
+   if(!selected)return selected===undefined&&response.status===200?{state:'miss',definitive:true}:{state:'miss'};
+   match=selected;
 
    }
    if(!match)return {state:'miss'} as ProviderOutcome;

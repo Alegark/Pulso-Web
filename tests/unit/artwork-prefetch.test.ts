@@ -7,6 +7,7 @@ import {sharedArtworkKey} from '../../src/library/artwork-identity';
 import {PlayerArtworkCache} from '../../src/library/player-artwork-cache';
 import {PlayerArtworkProvider,type PlayerArtworkQuery,type ProviderOutcome} from '../../src/library/player-artwork-provider';
 import {MAX_ARTWORK_CACHE_ENTRIES,MAX_ARTWORK_CACHE_BYTES,selectArtworkEvictions} from '../../src/cache/artwork-policy';
+import type {ProviderMiss} from '../../src/cache/persistent-artwork';
 import type {ValidatedArtwork} from '../../src/cache/thumbnail';
 import type {Track} from '../../src/library/library';
 
@@ -260,16 +261,16 @@ test('T41 · la identidad por pista se guarda, protege y cuenta para los límite
 test('T41 · los misses sobreviven otra cola y otra sesión hasta los siete días',async()=>{
  const key=JSON.stringify(['track:2',null]);
  const jobs=[job(2,{key}),job(3)];
- const stored=new Map<string,number>(),ttl=7*24*60*60*1000;
+ const stored=new Map<string,ProviderMiss>(),ttl=7*24*60*60*1000;
  let now=1000,writes=0;
- const provider=fakeProvider(q=>q.editionId===2?{state:'miss'}:{state:'transient'});
+ const provider=fakeProvider(q=>q.editionId===2?{state:'miss',definitive:true}:{state:'transient'});
  const open=()=>{
   const cache=new PlayerArtworkCache();
   cache.providerMisses=async(keys,time)=>{
-   const pruned=[...stored].filter(([key,until])=>!keys.has(key)||until<=time);
+   const pruned=[...stored].filter(([,miss])=>miss.until<=time);
    if(pruned.length)writes++;
    for(const [key] of pruned)stored.delete(key);
-   return new Map(stored);
+   return new Map([...stored].filter(([key])=>keys.has(key)));
   };
   cache.saveProviderMiss=async(key,until)=>{writes++;stored.set(key,until);};
   const prefetcher=new ArtworkPrefetcher({cache,provider,now:()=>now,readLocal:localUnrecorded()});
@@ -278,7 +279,7 @@ test('T41 · los misses sobreviven otra cola y otra sesión hasta los siete día
  let session=open();
  try{
   session.prefetcher.schedule(jobs);await session.prefetcher.resume();
-  assert.deepEqual([...stored],[[key,now+ttl]]);
+  assert.deepEqual([...stored],[[key,{until:now+ttl,signature:JSON.stringify(jobs[0].query)}]]);
   assert.equal(writes,1);
   session.prefetcher.schedule([...jobs].reverse());await session.prefetcher.resume();
   assert.equal(provider.calls,2);
@@ -290,9 +291,9 @@ test('T41 · los misses sobreviven otra cola y otra sesión hasta los siete día
   session.close();session=open();now++;
   session.prefetcher.schedule(jobs);await session.prefetcher.resume();
   assert.equal(provider.calls,5);
-  assert.deepEqual([...stored],[[key,now+ttl]]);
+  assert.deepEqual([...stored],[[key,{until:now+ttl,signature:JSON.stringify(jobs[0].query)}]]);
   session.prefetcher.schedule([]);await session.prefetcher.resume();
-  assert.equal(stored.size,0);
+  assert.equal(stored.size,1);
  }finally{session.close();}
 });
 
@@ -321,4 +322,94 @@ test('T41 · descargar cambia la protección y consulta la duración solo sin po
    assert.equal(prefetcher.stats.outcomes[sharedArtworkKey(updated)],embedded?'skipped':'miss');
   }finally{prefetcher.dispose();cache.retire();}
  }
+});
+
+test('T41-B4 · la precarga guarda la misma imagen de tarjeta bajo las claves de dos pistas restauradas',async()=>{
+ const tracks=[1,2].map(n=>({id:'restored:'+n,title:'Tema '+n,artist:'Artista',album:null,duration:215} as Track));
+ const key='album:artista:disco',ids=tracks.map(track=>track.id);
+ const rowKeys=new Map(tracks.map(track=>[track.id,sharedArtworkKey(track)]));
+ const jobs=buildArtworkPrefetchJobs({cards:[{key,saved:false,label:'Disco',artist:'Artista',trackIds:ids}],cardKey:card=>card.key,
+  rowKeys,catalogCovers:new Map(),tracks:new Map(tracks.map(track=>[track.id,track])),looseTrackIds:ids,visibleCardKeys:new Set(),visibleTrackIds:new Set()});
+ const now=Date.now,bitmap=globalThis.createImageBitmap;
+ let time=now(),lookups=0,images=0;Date.now=()=>time+=100_000;
+ globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
+ const provider=new PlayerArtworkProvider(async input=>{
+  if(new URL(String(input)).hostname==='itunes.apple.com'){
+   lookups++;
+   return Response.json({resultCount:1,results:[{wrapperType:'track',kind:'song',trackName:'Tema 1',artistName:'Artista',collectionName:'Disco',collectionId:1,trackTimeMillis:215000,artworkUrl100:'https://is1-ssl.mzstatic.com/disco.png'}]});
+  }
+  images++;return new Response(image.blob,{headers:{'content-type':'image/png'}});
+ });
+ const cache=new PlayerArtworkCache(),prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded()});
+ try{
+  prefetcher.schedule(jobs);await prefetcher.resume();
+  assert.deepEqual([lookups,images],[1,1]);
+  assert.deepEqual(jobs.map(job=>[job.key,job.aliasKeys]),[[key,[...rowKeys.values()]]]);
+  const saved=await cache.readProvider(key);
+  assert.ok(saved);
+  for(const alias of rowKeys.values())assert.equal((await cache.readProvider(alias))?.sha256,saved.sha256);
+  const staleAlias=rowKeys.get(ids[0])!;
+  cache.set(staleAlias,{album:'Single',blob:image.blob},Date.now(),image.sha256);
+  prefetcher.schedule([]);
+  prefetcher.schedule(jobs);await prefetcher.resume();
+  assert.equal((await cache.readProvider(staleAlias))?.sha256,saved.sha256);
+  assert.deepEqual([lookups,images],[1,1]);
+ }finally{prefetcher.dispose();cache.retire();Date.now=now;globalThis.createImageBitmap=bitmap;}
+});
+
+test('T41-B1 · un miss se reutiliza solo con la misma consulta',async()=>{
+ const key='album:artista:disco',query={title:'Tema',artist:'Artista',album:'Disco',durationSeconds:null};
+ const cache=new PlayerArtworkCache();
+ const provider=fakeProvider(()=>({state:'miss',definitive:true}));
+ const open=()=>new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded()});
+ const initial={...job(1,{key,fuzzy:true}),query};
+ const stored=new Map<string,ProviderMiss>();
+ cache.providerMisses=async()=>new Map(stored);
+ cache.saveProviderMiss=async(key,miss)=>{stored.set(key,miss);};
+ let prefetcher=open();
+ try{
+  prefetcher.schedule([initial]);await prefetcher.resume();
+  prefetcher.dispose();prefetcher=open();
+  prefetcher.schedule([initial]);await prefetcher.resume();
+  assert.equal(provider.calls,1);
+  prefetcher.schedule([{...initial,query:{...initial.query,durationSeconds:200}}]);await prefetcher.resume();
+  assert.equal(provider.calls,2);
+ }finally{prefetcher.dispose();cache.retire();}
+});
+
+test('T41-B2 · solo la búsqueda válida sin candidatos escribe un miss',async()=>{
+ const now=Date.now;let time=now();Date.now=()=>time+=100_000;
+ let writes=0;
+ try{
+  for(const [response,expected] of [[()=>new Response(null,{status:404}),0],[()=>Response.json({resultCount:0,results:[]}),1]] as const){
+   const cache=new PlayerArtworkCache();
+   cache.saveProviderMiss=async()=>{writes++;};
+   const prefetcher=new ArtworkPrefetcher({cache,provider:new PlayerArtworkProvider(async()=>response()),readLocal:localUnrecorded()});
+   try{
+    prefetcher.schedule([job(1)]);await prefetcher.resume();
+    assert.equal(prefetcher.stats.outcomes['edition:1'],'miss');
+    assert.equal(writes,expected);
+   }finally{prefetcher.dispose();cache.retire();}
+  }
+ }finally{Date.now=now;}
+});
+
+test('T41-B3 · la cola vacía no lee ni poda el miss vigente',async()=>{
+ const pending=job(1),cachedUntil=Date.now()+60_000;
+ let reads=0;
+ const cache=new PlayerArtworkCache(),provider=fakeProvider(()=>({state:'hit',album:'Disco',image}));
+ const misses=new Map([[pending.key,{until:cachedUntil,signature:JSON.stringify(pending.query)}]]);
+ cache.providerMisses=async keys=>{
+  reads++;
+  if(!keys.size)misses.clear();
+  return new Map(misses);
+ };
+ const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded()});
+ try{
+  prefetcher.schedule([pending]);await prefetcher.resume();
+  prefetcher.schedule([]);await prefetcher.resume();
+  assert.equal(reads,1);
+  prefetcher.schedule([pending]);await prefetcher.resume();
+  assert.equal(provider.calls,0);
+ }finally{prefetcher.dispose();cache.retire();}
 });

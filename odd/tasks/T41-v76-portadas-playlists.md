@@ -4,11 +4,11 @@ En v75 (base `feed226`), la cola descarta las identidades JSON por pista y omite
 
 ## Requisitos
 
-- **R1.** La precarga comparte con el visor la identidad por pista. Las claves JSON se pueden programar como trabajos independientes. Los alias de tarjeta siguen excluyéndolas.
+- **R1.** La precarga comparte con el visor la identidad por pista. Las claves JSON de pistas sueltas se programan como trabajos independientes. Las pistas reclamadas por una tarjeta comparten su portada como alias.
 - **R2.** Sin elección exacta y con artista, se busca por título y artista, con álbum y duración opcionales.
-- **R3.** Se valida el crédito de pista, se descartan recopilatorios en búsquedas sin álbum y se preservan la tolerancia de ±5 s y el rechazo de resultados truncados. Sin álbum se prefiere la edición más antigua y, en empate, el menor ID. Las consultas por identidad y las consultas con álbum conservan sus reglas.
+- **R3.** Se valida el crédito de pista, se descartan recopilatorios en búsquedas sin álbum cuando hay varias colecciones candidatas y se preservan la tolerancia de ±5 s y el rechazo de resultados truncados. Sin álbum se prefiere la edición más antigua y, en empate, el menor ID. Sin duración se exige que las ediciones candidatas coincidan con la duración elegida dentro de ±5 s. Las consultas por identidad y las consultas con álbum conservan sus reglas.
 - **R4.** Se priorizan las primeras cuatro pistas únicas de cada playlist y las filas visibles del detalle.
-- **R5.** T26 conserva solo los fallos definitivos del proveedor durante siete días por cuenta, limitados a los trabajos vigentes. Las actualizaciones sin cambios no escriben.
+- **R5.** T26 conserva solo los fallos definitivos del proveedor durante siete días por cuenta y con la firma de la consulta. Se conservan hasta 5.000 entradas recientes aunque la cola sea parcial o se vacíe. Las actualizaciones sin cambios no escriben.
 - **R6.** Tras una descarga, la nueva identidad libera la protección de la anterior. La portada local evita la red. Sin portada local se consulta con duración.
 
 ## Invariantes
@@ -21,14 +21,14 @@ En v75 (base `feed226`), la cola descarta las identidades JSON por pista y omite
 
 | Caso | Nivel | Evidencia |
 |---|---|---|
-| R1/R2 · trabajos | U | YouTube y restauración usan su propia clave; Spotify excluido y alias sin JSON. Oráculos de I3. |
+| R1/R2 · trabajos | U | YouTube y restauración usan su propia clave; Spotify excluido y alias JSON para pistas reclamadas. Oráculos de I3. |
 | R3 · proveedor | U | Duración nula, título y crédito exactos, recopilatorios, edición original y empate, truncamiento, duración cero, 429 y consulta con álbum. |
 | R1/R5/R6 · precarga | U | Escritura y protección por clave, vencimiento tras reapertura, cero escrituras sin cambios, transitorios y descarga con/sin portada. |
 | R1–R4 · mosaico | B | Chromium/WebKit, séptima playlist, cuatro imágenes sin abrir canciones, filas T26, S2=S0/H2=H1 y recarga sin conexión. |
 | I1–I3 · regresiones | U/B | Bucle, expulsión con claves JSON protegidas, R1/M2/M3 de v75, caché persistente y filas/reproductor. |
 | Aceptación física | D | Pruebas del propietario en iPhone. |
 
-## Evidencia local
+## Evidencia local · Primera ronda
 
 | Requisito | Base `feed226` | Rama v76 |
 |---|---|---|
@@ -53,3 +53,23 @@ La matriz de caché persistente pasa 28/28 en la repetición aislada. C03 cuenta
 La matriz de filas y reproductor pasa 12/12 en la repetición aislada. A01 y A02c esperan la portada de Favoritos antes de reproducir y comprueban su reutilización y el aislamiento por cuenta. A02 mide la ausencia de peticiones desde que se simula la desconexión.
 
 Los navegadores cerraron sus perfiles y limpiaron los bundles temporales. Se retiraron además la copia de la base y `dist/` de la validación, que ocupaban 27,5 MiB. Quedaron 5,68 GiB libres en `/data` y se conservaron los registros y recuentos de las pruebas.
+
+
+## Segunda ronda
+
+Las seis pruebas de regresión pasan de 0/6 sobre `3c82dca` a 6/6 con las correcciones. Los registros de las pruebas unitarias están en `.local/tmp/v76-r2/base.log` y `.local/tmp/v76-r2/focal-final.log`. La selección focal T41 y v75 pasa 56/56.
+
+| Hallazgo | Nivel | Base `3c82dca` → segunda ronda |
+|---|---|---|
+| Medio 1 · Grabaciones distintas | U | «Intro» sin duración elegía el primer disco → devuelve `null` con 61, 140 y 95 s. Con 95 s elige el tercer disco. Cuando ambas ediciones difieren 5 s, elige la más antigua. |
+| Bajo 1 · Firma de consulta | U | El miss sin duración se reutilizaba al cambiar la consulta → una consulta nueva al añadir 200 s. La consulta idéntica mantiene cero peticiones tras reabrir la precarga. |
+| Bajo 2 · Miss definitivo | U | HTTP 404 guardaba un miss → cero escrituras. HTTP 200 con resultados vacíos guarda una entrada. |
+| Bajo 3 · Cola vacía o parcial | U/B | La cola vacía leía y podaba entradas → conserva el miss y hace cero consultas al reabrir la cola. IndexedDB comprueba caducidad, aislamiento, conservación con lista parcial y límite de 5.000 entradas. |
+| Bajo 4 · Alias de tarjeta | U/B | Dos pistas restauradas provocaban tres búsquedas y dos imágenes → una búsqueda y una imagen, con ambos alias de fila y el mismo SHA-256. Una portada de single previa se corrige desde la portada de tarjeta en caché sin consultar de nuevo. El arnés nativo verifica los SHA-256 tras reabrir T26. |
+| Bajo 5 · Recopilatorio único | U | La única coincidencia de un recopilatorio daba miss → el proveedor devuelve hit. |
+
+Las entradas antiguas de caché negativa sin firma quedan sujetas a caducidad y al límite de tamaño. Una consulta solo reutiliza entradas firmadas. El intervalo de peticiones del proveedor y los oráculos de agrupación y de Spotify se mantienen.
+
+La repetición final de `check-v75-covers-main.mjs` pasa 2/2 y `check-artwork-eviction-main.mjs` pasa 2/2, en Chromium y WebKit. El primer intento de Chromium agotó el tiempo al esperar la navegación inicial del fixture, con cero consultas. Se conserva `R1-first-report.json`. En la repetición, cada motor hizo 15 lookups y 10 búsquedas, con concurrencia máxima de una imagen y cero solicitudes sin conexión. La prueba nativa de alias hizo una búsqueda y una imagen en cada motor.
+
+`npm run check` pasa con 1.154 unitarias, 88 pruebas de servidor y 10 de Python. Pasan `npm run typecheck:tests`, `npm run build` y `git diff --check`. Los arneses cerraron los navegadores y retiraron sus bundles temporales. Se retiraron 11,3 MiB adicionales de la compilación y copias de trabajo, conservando los registros de verificación. Quedaron 5,70 GiB libres en `/data`. La aceptación física en iPhone sigue **NO EJECUTADA**.

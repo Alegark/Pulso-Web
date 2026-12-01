@@ -87,7 +87,7 @@ test('V75-U3 · loadDetailed clasifica hits, misses y fallos transitorios, y loa
   assert.deepEqual(await providerFor(async()=>response(429),async()=>response()).loadDetailed(withoutDuration,request),{state:'transient',retryAfterMs:60_000});
   const hit=await providerFor(async()=>Response.json(data([exact])),async()=>response(200,{'content-type':'image/png'},png)).loadDetailed(identity,request);
   assert.equal(hit.state,'hit');if(hit.state==='hit'){assert.equal(hit.album,'Album');assert.equal(hit.image.mime,'image/png');}
-  assert.deepEqual(await providerFor(async()=>Response.json(data([])),async()=>response()).loadDetailed(identity,request),{state:'miss'});
+  assert.deepEqual(await providerFor(async()=>Response.json(data([])),async()=>response()).loadDetailed(identity,request),{state:'miss',definitive:true});
   for(const status of [400,404])assert.deepEqual(await providerFor(async()=>response(status),async()=>response()).loadDetailed(identity,request),{state:'miss'});
   for(const status of [429,503]){
    const outcome=await providerFor(async()=>response(status),async()=>response()).loadDetailed(identity,request);
@@ -125,11 +125,31 @@ test('T41 · elige la publicación original y desempata por ID',()=>{
 
 test('T41 · sin álbum descarta recopilatorios, créditos de colección, versiones y truncados',()=>{
  const query={...q,durationSeconds:null};
- assert.equal(selectPlayerArtwork(data([{...row,collectionArtistName:'Various Artists'}]),q),null);
  for(const results of [
-  [{...row,collectionArtistName:'Various Artists'}],
+  [{...row,collectionArtistName:'Various Artists'},{...row,collectionId:8,collectionArtistName:'Other Various Artists'}],
   [{...row,artistName:'Someone else',collectionArtistName:q.artist}],
   [{...row,trackName:'Song (Remix)'}],
   Array(50).fill(row),
  ])assert.equal(selectPlayerArtwork(data(results),query),null);
+});
+
+test('T41-M1 · Intro sin duración exige la misma grabación entre ediciones',()=>{
+ const query={...q,title:'Intro',durationSeconds:null};
+ const editions=[61000,140000,95000].map((trackTimeMillis,i)=>({...row,trackName:'Intro',trackTimeMillis,collectionId:i+1,collectionName:'Disco '+i,releaseDate:`200${i}-01-01`}));
+ assert.equal(selectPlayerArtwork(data(editions),query),null);
+ assert.equal(selectPlayerArtwork(data(editions),{...query,durationSeconds:95})?.album,'Disco 2');
+ assert.equal(selectPlayerArtwork(data([{...editions[2],trackTimeMillis:66000},editions[0]]),query)?.album,'Disco 0');
+});
+
+test('T41-B5 · el proveedor acepta un recopilatorio como única colección',async()=>{
+ const originalNow=Date.now,bitmap=globalThis.createImageBitmap;
+ let now=originalNow();Date.now=()=>now+=100_000;
+ globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l0sAAAAASUVORK5CYII=','base64');
+ try{
+  const provider=new PlayerArtworkProvider(async input=>new URL(String(input)).hostname==='itunes.apple.com'
+   ?Response.json(data([{...row,collectionArtistName:'Various Artists'}]))
+   :new Response(png,{headers:{'content-type':'image/png'}}));
+  assert.equal((await provider.loadDetailed(q,{signal:new AbortController().signal,current:()=>true})).state,'hit');
+ }finally{Date.now=originalNow;globalThis.createImageBitmap=bitmap;}
 });
