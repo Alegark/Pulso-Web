@@ -2624,3 +2624,8 @@ Manifiesto promovido `.local/test-evidence/publish-v73/site-manifest.json`: 9.57
 ## 2026-11-30 · Publicación de v74
 
 Cloudflare Workers Free (USD 0) sirve [v74](https://pulso-web.pruebassoftware.workers.dev/releases/d7e630ace728639b.html), código `4d0c91b`, despliegue `bc5912fa-f9db-4701-8ef8-b0259bd7f65f`, versión `8d4dc223-1a41-409f-955f-708cea354eea`. MCP confirmó módulo, 14 bindings y 15 reglas; HTTPS verificó 52 rutas estáticas, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium en escritorio y móvil verificó logo en entrada, biblioteca autenticada HTTP 200, audio oculto con `playsinline` y cero errores de consola/página. [Detalle T39](T39-v74-logo.md). D1/D2/D3 y aceptación física siguen pendientes; P0-W permanece abierto.
+
+
+## 2026-12-01 · Publicación de v77
+
+Cloudflare Workers Free (USD 0) sirve [v77](https://pulso-web.pruebassoftware.workers.dev/releases/62b842cf8cab81fc.html), código `939ba32`, despliegue `28f18b11-4c40-45ad-a6b2-b2d51170ee59`, versión `0c5ceead-e3fe-4b6f-b985-b351b1c05278` (81). MCP confirmó módulo, 14 bindings y 15 reglas; HTTPS verificó 52 rutas estáticas, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil: meta v77 y cero errores de consola/página; perfil autenticado copiado mostró listas y álbumes y no generó solicitudes por focus. Recarga offline con dos imágenes cargadas y 17 solicitudes totales, sin acreditar cero peticiones de portadas. Manifiesto promovido 9.901 bytes, SHA-256 `c11b9fbf89fcdf94531691fba00f56e959a1afe3e64a070bdeee205583089f34`. [Detalle T42](T42-v77-cuenta-guardada-y-portadas.md). Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.

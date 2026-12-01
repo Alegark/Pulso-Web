@@ -127,3 +127,16 @@ validateArtwork verifica CRC-32 de chunks PNG después del preflight estructural
 Validación local en serie: npm run check PASS (1167 unitarias, 88 servidor, 10 Python); typecheck:tests, build y test:browser PASS; Chromium **16/16 PASS** y WebKit **16/16 PASS**. Las regresiones check-account-library-main, check-v77-account-and-artwork, check-v75-covers-main (2/2), check-v67-storage-removal (10 PASS) y check-persistent-cache-main pasaron. git diff --check PASS. El harness heredado check-account-library.mjs no se ejecutó.
 
 Las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**. No se sincronizó Engram por instrucción expresa de esta ronda; quedan pendientes la revisión independiente, la publicación y la aceptación física. Estos resultados no completan P0-W.
+
+
+## Revisión independiente final (Ronda 6)
+
+Revisión independiente de `3b81bcc..939ba32`: **Seguro publicar v77**; 0 Bloqueantes, 0 Altos, 0 Medios, 0 Bajos, 3 Nits.
+
+## Publicación de v77
+
+Cloudflare Workers Free (USD 0), commit de código `939ba32a8bc976bb837955514cdc1c14580901c0`: entrada `/releases/62b842cf8cab81fc.html`, meta `62b842cf8cab81fc`, despliegue `28f18b11-4c40-45ad-a6b2-b2d51170ee59`, versión `0c5ceead-e3fe-4b6f-b985-b351b1c05278` (81). Worker 340.080 bytes, SHA-256 `1b7db4b24a78e86b1efbe37b66a8e4144cf4aabd6447f619813a9d91f9589ba8`; `sw.js` 56.837 bytes, SHA-256 `e3c5aa78d70927c3cbb194f9c0adddee33b0c49a05990d0b9035a45631c983e8`. Manifiesto promovido `.local/test-evidence/publish-v77/site-manifest.json`: 9.901 bytes, SHA-256 `c11b9fbf89fcdf94531691fba00f56e959a1afe3e64a070bdeee205583089f34`. MCP confirmó 14 bindings y 15 reglas; HTTPS verificó 52 rutas estáticas, 307/200, meta, CSP, Turnstile y 401 anónimo.
+
+Chromium público en 1280×800 y 390×844: meta v77 y cero errores de consola o página. En copia temporal del perfil autenticado, sin pantalla de cuenta al segundo ni a los ocho segundos, una playlist y un álbum visibles, y cinco eventos focus sin solicitudes de sesión ni biblioteca; la recarga offline mostró dos imágenes cargadas y registró 17 solicitudes totales, por lo que no acredita cero peticiones de portadas. Evidencia numérica privada en `.local/test-evidence/publish-v77/live-verification.json`; copia temporal eliminada.
+
+Las 16 pruebas físicas de `docs/guides/IPHONE-ACEPTACION.md` siguen **PENDIENTES / NO EJECUTADAS**. P0-W permanece abierto.

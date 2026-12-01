@@ -1,6 +1,10 @@
 # Pendientes abiertos · 2026-11-29
 
-## Estado tras v76
+## Estado tras v77
+
+Publicada v77 (`/releases/62b842cf8cab81fc.html`), rama `fix/v77-cuenta-y-portadas`: cuenta guardada y portadas. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
+
+### Antecedentes de v76
 
 Publicada v76 (`/releases/7494f1be749fbffa.html`): portadas de pistas sin álbum en playlists y favoritos. Siguen abiertos los hallazgos bajos de v75: límites calculados sin el conjunto protegido, `schedule([])` vacía ese conjunto, 3 imágenes en vuelo y Spotify excluido. Con más de 5.000 misses vigentes se descartan los que caducan antes, lo que provoca consultas repetidas. Siguen PENDIENTES el alt del logo, la cobertura del selector Apariencia y D1/D2/D3; las 16 pruebas físicas de iPhone siguen NO EJECUTADAS. Detalle de los hallazgos bajos:
 
@@ -11,7 +15,7 @@ Publicada v76 (`/releases/7494f1be749fbffa.html`): portadas de pistas sin álbum
 
 Siguen pendientes los hallazgos heredados de v74: el alt del logo de carga y la cobertura del selector Apariencia. D1, D2 y D3 y las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**.
 
-Pulso sirve [v73](https://pulso-web.pruebassoftware.workers.dev/releases/f39c610c98b431ff.html) desde `fix/v73-background-advance`. El registro de publicación está en [T38](../../odd/tasks/T38-v73-avance-segundo-plano.md). La [PR 20 de v60](https://github.com/Alegark/Pulso-Web/pull/20) queda abierta.
+La publicación histórica [v73](https://pulso-web.pruebassoftware.workers.dev/releases/f39c610c98b431ff.html) procedió de `fix/v73-background-advance`. El registro de publicación está en [T38](../../odd/tasks/T38-v73-avance-segundo-plano.md). La [PR 20 de v60](https://github.com/Alegark/Pulso-Web/pull/20) queda abierta.
 
 ## Pendientes de v73
 
