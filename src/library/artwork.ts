@@ -19,11 +19,11 @@ async function readArtworkRow(trackId:string,includeAsset=false){
  try{
   const tx=admittedTransaction(db,includeAsset?['tracks','assets','settings']:['tracks','settings']);
   const done=transactionDone(tx);
-  const [track,artwork]=await Promise.all([
-   request<Track|undefined>(tx.objectStore('tracks').get(trackId)),
-   request<Artwork|undefined>(tx.objectStore('settings').get(key(trackId))),
-  ]);
-  const asset=includeAsset&&track?.assetId?await request<LocalAsset|undefined>(tx.objectStore('assets').get(track.assetId)):undefined;
+  let track:Track|undefined,artwork:Artwork|undefined,asset:LocalAsset|undefined;
+  const trackRequest=tx.objectStore('tracks').get(trackId);
+  trackRequest.onsuccess=()=>{track=trackRequest.result;if(includeAsset&&track?.assetId){const assetRequest=tx.objectStore('assets').get(track.assetId);assetRequest.onsuccess=()=>{asset=assetRequest.result;};}};
+  const artworkRequest=tx.objectStore('settings').get(key(trackId));
+  artworkRequest.onsuccess=()=>{artwork=artworkRequest.result;};
   await done;return {track,artwork,asset};
  }finally{closeDatabase(db);}
 }
@@ -77,16 +77,38 @@ function validRecord(a:Artwork,s:Snapshot):boolean{
  ['ready','absent','not-inspected','invalid','omitted'].includes(a.state);
 }
 /** Reads recorded state for prefetch. Display still validates the image bytes. */
-export async function readArtworkState(trackId:string):Promise<{state:ArtworkRead['state'];manual?:boolean}>{
+export type ArtworkState={state:ArtworkRead['state'];manual?:boolean};
+export async function readArtworkStates(trackIds:readonly string[]):Promise<Map<string,ArtworkState>>{
+ const ids=[...new Set(trackIds)],result=new Map<string,ArtworkState>();
+ if(!ids.length)return result;
  try{
-  const {track,asset,artwork}=await readArtworkRow(trackId,true);
-  if(track?.id===trackId&&track.assetId===null&&!artwork)return {state:'unrecorded'};
-  if(track&&validAsset(asset)&&track.assetId===asset.id){
-   if(!artwork)return {state:'unrecorded'};
-   if(validRecord(artwork,{track,asset}))return {state:artwork.state,manual:artwork.manual};
-  }
- }catch{/* Unavailable artwork has the same prefetch priority as the full read. */}
- return {state:'unavailable'};
+  const db=await openDatabase();
+  try{
+   const tx=admittedTransaction(db,['tracks','assets','settings']);const done=transactionDone(tx);
+   const tracks=tx.objectStore('tracks'),assets=tx.objectStore('assets'),settings=tx.objectStore('settings');
+   const rows=new Map<string,{track?:Track;artwork?:Artwork;asset?:LocalAsset}>();
+   for(const id of ids){
+    const row:{track?:Track;artwork?:Artwork;asset?:LocalAsset}={};rows.set(id,row);
+    const trackRequest=tracks.get(id);
+    trackRequest.onsuccess=()=>{row.track=trackRequest.result;if(row.track?.assetId){const assetRequest=assets.get(row.track.assetId);assetRequest.onsuccess=()=>{row.asset=assetRequest.result;};}};
+    const artworkRequest=settings.get(key(id));artworkRequest.onsuccess=()=>{row.artwork=artworkRequest.result;};
+   }
+   await done;
+   for(const [id,{track,artwork,asset}] of rows){
+    let state:ArtworkState={state:'unavailable'};
+    if(track?.id===id&&track.assetId===null&&!artwork)state={state:'unrecorded'};
+    else if(track&&validAsset(asset)&&track.assetId===asset.id){
+     if(!artwork)state={state:'unrecorded'};
+     else if(validRecord(artwork,{track,asset}))state={state:artwork.state,manual:artwork.manual};
+    }
+    result.set(id,state);
+   }
+  }finally{closeDatabase(db);}
+ }catch{for(const id of ids)result.set(id,{state:'unavailable'});}
+ return result;
+}
+export async function readArtworkState(trackId:string):Promise<ArtworkState>{
+ return (await readArtworkStates([trackId])).get(trackId)??{state:'unavailable'};
 }
 
 /** No Object URL is created: UI owns createObjectURL/revokeObjectURL and stale selection checks. */

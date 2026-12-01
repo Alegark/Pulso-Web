@@ -175,7 +175,7 @@ async function runEngine(engine,launcher,origin){
   const playlistCards=page.locator('.library-grid .collection-card').filter({hasText:'Playlist ·'});
   assert.equal(await playlistCards.nth(6).locator('strong').textContent(),'Sin álbum');
   const initialQueue=await page.evaluate(()=>({keys:window.testV75PrefetchState().jobs.map(job=>job.key),priority:window.testV76Priority()}));
-  assert.equal(initialQueue.keys.filter(key=>key.startsWith('[')).length,7,'la cola contiene siete identidades por pista');
+  assert.equal(initialQueue.keys.filter(key=>key.startsWith('[')).length,9,'la cola incluye identidades de Spotify y pistas sin álbum');
   assert.deepEqual(initialQueue.priority.filter(id=>cloudA.noAlbum.some(track=>track.id===id)),cloudA.noAlbum.slice(0,4).map(track=>track.id));
   const mosaic=playlistCards.nth(6).locator('[data-mosaic="true"] img');
   await mosaic.nth(3).waitFor({timeout:60000});
@@ -206,13 +206,13 @@ async function runEngine(engine,launcher,origin){
   assert.ok(attempts&&lookupAttempts,'la precarga registra intentos por clave');
   assert.equal(engineReport.lookupCount,Object.values(lookupAttempts).reduce((sum,count)=>sum+count,0));
   assert.ok(Object.values(attempts).every(count=>count<=4),'hasta cuatro intentos por clave');
-  engineReport.maxImages=maxImages;assert.ok(engineReport.fuzzyCount===10);assert.ok(engineReport.maxImages<=2);
+  engineReport.maxImages=maxImages;assert.ok(engineReport.fuzzyCount===12);assert.ok(engineReport.maxImages<=2);
   const images=queries.filter(row=>row.kind==='image').map(row=>row.url);
-  assert.equal(images.length,28);assert.equal(new Set(images).size,28,'cada imagen se solicita una sola vez');
+  assert.equal(images.length,30);assert.equal(new Set(images).size,30,'cada imagen se solicita una sola vez');
   assert.ok(!images.some(url=>url.includes('99999')),'el empate elige la colección menor');
   assert.ok(images.some(url=>decodeURIComponent(url).includes('/9606/')));
   assert.deepEqual(queries.filter(row=>row.kind==='fuzzy').map(row=>row.term).sort(),[
-   'Playlist 18 Intérprete 18','Playlist 19 Intérprete 19','Playlist 20 Intérprete 20',
+   'Playlist 16 Intérprete 16','Playlist 17 Intérprete 17','Playlist 18 Intérprete 18','Playlist 19 Intérprete 19','Playlist 20 Intérprete 20',
    ...cloudA.noAlbum.map(track=>`${track.title} ${track.artist}`),
   ].sort());
   await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();
@@ -221,7 +221,7 @@ async function runEngine(engine,launcher,origin){
    return cards.length===2&&cards.every(card=>card.querySelector('.collection-cover__tile img'));
   },{},{timeout:30000});
   const afterPrefetch=await inspectCache(page);engineReport.providerRows=afterPrefetch.provider.length;
-  assert.equal(afterPrefetch.provider.filter(key=>key.startsWith('provider:[')).length,7);
+  assert.equal(afterPrefetch.provider.filter(key=>key.startsWith('provider:[')).length,9);
   const expectedCoverKeys=[...new Set(prefetchState.jobs.flatMap(job=>job.catalogUrl?[job.catalogUrl]:[job.key,...job.aliasKeys].map(key=>'provider:'+key)))];
   const missingCoverKeys=expectedCoverKeys.filter(key=>!afterPrefetch.keys.includes(key));engineReport.coverKeysExpected=expectedCoverKeys.length;engineReport.coverKeysMissing=missingCoverKeys.length;
   assert.ok(expectedCoverKeys.length>0);assert.deepEqual(missingCoverKeys,[],'todas las portadas de la biblioteca de prueba deben estar en T26');
@@ -237,7 +237,7 @@ async function runEngine(engine,launcher,origin){
    return rows.length>=22&&rows.filter(row=>!row.textContent?.includes('Playlist 16')&&!row.textContent?.includes('Playlist 17')).every(row=>row.querySelector('.collection-track-art img'));
   },{},{timeout:30000});
   const rowState=await page.locator('.library-detail .tracks>li').evaluateAll(rows=>rows.map(row=>({text:row.textContent??'',image:!!row.querySelector('.collection-track-art img'),placeholder:row.querySelector('.collection-track-art')?.textContent?.trim()??''})));
-  for(const spotifyTitle of ['Playlist 16','Playlist 17']){const row=rowState.find(row=>row.text.includes(spotifyTitle));assert.ok(row);assert.equal(row.image,false);assert.equal(row.placeholder,'♪');}
+  for(const spotifyTitle of ['Playlist 16','Playlist 17']){const row=rowState.find(row=>row.text.includes(spotifyTitle));assert.ok(row);assert.equal(row.image,true);}
   assert.equal(queries.slice(offlineMetricsStart).length,0,'las filas offline no deben solicitar red');
   engineReport.S2=await snapshot(page);verifyCards(engineReport.S2.cards);
   assert.deepEqual({cards:engineReport.S2.cards,homeCount:engineReport.S2.homeCount},S0,'S2 debe ser idéntico a S0');

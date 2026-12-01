@@ -95,3 +95,9 @@ test('V75-U4 · saveProvider comparte una miniatura con alias y notifica al comp
  assert.equal(notifications.length,3);assert.deepEqual(notifications.at(-1),['album','fila-1','fila-2']);
  cache.retire();
 });
+
+test('T42 solo notifica la clave afectada y su expulsión',()=>{
+ const cache=new PlayerArtworkCache();let a=0,b=0;const stop=cache.subscribeKey('a',()=>a++);cache.subscribeKey('b',()=>b++);
+ cache.set('a',cover(1));assert.deepEqual([a,b],[1,0]);for(let i=0;i<256;i++)cache.set(String(i),cover(1));assert.deepEqual([a,b],[2,0]);
+ stop();cache.set('a',cover(1));assert.equal(a,2);cache.retire();assert.equal(b,1);
+});

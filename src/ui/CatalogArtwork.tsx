@@ -19,7 +19,8 @@ export function CatalogArtwork({url,trackId,className,fallback='♪',enabled=tru
  const imageUrl=preferUrl?url??storedUrl:storedUrl??url;
  const cache=React.useContext(PlayerArtworkCacheContext);
  const observeProvider=enabled&&identity;
- const shared=React.useSyncExternalStore(observeProvider&&cache?cache.subscribe:noSubscription,
+ const subscribe=React.useCallback((listener:()=>void)=>observeProvider&&cache?cache.subscribeKey(observeProvider,listener):noSubscription(),[cache,observeProvider]);
+ const shared=React.useSyncExternalStore(subscribe,
   ()=>observeProvider?cache?.get(observeProvider):undefined,emptySnapshot);
  // Keep the dependency stable when an LRU eviction removes the snapshot.
  const lastShared=React.useRef<{cache:typeof cache;identity:typeof identity;blob?:Blob}>(undefined);

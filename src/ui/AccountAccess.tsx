@@ -37,7 +37,7 @@ export function AccountAccess({required=false}:{required?:boolean}={}){
   // consumes its one-use OAuth verifier; keep that parameter for the SDK.
   url.searchParams.delete('pulso-account');url.searchParams.delete('error');history.replaceState(history.state,'',url.pathname+url.search+url.hash);
  },[]);
- useEffect(()=>{void accountController.load();},[]);
+ useEffect(()=>{if(accountController.getSnapshot().status==='initial')void accountController.load();},[]);
  useEffect(()=>{if(required&&!state.user&&!dialog.current?.open)show(null);},[required,state.user]);
  useEffect(()=>{
   if(!open||!['signed-in','signed-out'].includes(state.status))return;
@@ -57,7 +57,7 @@ export function AccountAccess({required=false}:{required?:boolean}={}){
     {state.user?<div className="account-dialog__profile"><p><strong>{state.user.name}</strong><br/>{state.user.email}</p><p>{state.user.verified?'Correo verificado':'Correo pendiente de verificar'}</p>{state.status==='offline'&&<p>Sin conexión. Puedes escuchar las copias de este navegador; los cambios de cuenta esperan a que vuelvas a conectarte.</p>}<button type="button" disabled={locked||state.status==='offline'} onClick={()=>void accountController.signOut()}>Cerrar sesión de Pulso</button></div>:client&&state.status!=='disabled'&&state.status!=='unavailable'&&<Suspense fallback={<p role="status">Preparando el acceso…</p>}><AccountKit client={client} view={view} resetToken={resetToken} google={state.google} turnstileSiteKey={state.turnstileSiteKey} onBusy={onBusy} onSession={onSession} onView={setView}/></Suspense>}
     {state.error&&state.status!=='unavailable'&&<p className="account-dialog__error" role="alert">{state.error}</p>}
     {message&&<p role="status">{message}</p>}
-    <p className="account-dialog__local">Tu música y la conexión con Telegram siguen guardadas en este navegador. Este acceso no sincroniza todavía tu biblioteca entre dispositivos.</p>
+    <p className="account-dialog__local">Tu música y la conexión con Telegram siguen guardadas en este navegador. Tu sesión queda guardada en este dispositivo y tu cuenta sincroniza playlists, favoritos y canciones guardadas.</p>
    </>}
   </dialog>
  </>;

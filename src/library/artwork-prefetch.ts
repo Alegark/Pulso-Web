@@ -5,7 +5,7 @@ import type {ProviderMiss} from '../cache/persistent-artwork';
 import type {ValidatedArtwork} from '../cache/thumbnail';
 import type {PlayerArtworkProvider,ProviderOutcome} from './player-artwork-provider';
 import {PlayerArtworkCache} from './player-artwork-cache';
-import {readArtworkState} from './artwork';
+import {readArtworkStates} from './artwork';
 import type {PrefetchJob} from './artwork-prefetch-jobs';
 import {MAX_ARTWORK_CACHE_BYTES,MAX_ARTWORK_CACHE_ENTRIES,DEFAULT_ARTWORK_LIMITS,type ArtworkLimits} from '../cache/artwork-policy';
 
@@ -15,6 +15,7 @@ interface PrefetchDependencies {
  cache:PlayerArtworkCache;
  provider:Pick<PlayerArtworkProvider,'loadDetailed'>;
  readLocal?:(trackId:string)=>Promise<LocalArtwork>;
+ readLocalBatch?:(trackIds:readonly string[])=>Promise<Map<string,LocalArtwork>>;
  fetchCatalog?:(url:string,cache:PlayerArtworkCache)=>Promise<Blob|null>;
  online?:()=>boolean;
  visible?:()=>boolean;
@@ -35,7 +36,8 @@ export function artworkLimitsForJobs(jobs:readonly PrefetchJob[]):ArtworkLimits{
 export class ArtworkPrefetcher {
  readonly cache:PlayerArtworkCache;
  private readonly provider:PrefetchDependencies['provider'];
- private readonly readLocal:NonNullable<PrefetchDependencies['readLocal']>;
+ private readonly readLocalBatch:NonNullable<PrefetchDependencies['readLocalBatch']>;
+ private readonly readLocal?:PrefetchDependencies['readLocal'];
  private readonly fetchCatalog:NonNullable<PrefetchDependencies['fetchCatalog']>;
  private readonly online:()=>boolean;
  private readonly visible:()=>boolean;
@@ -68,7 +70,7 @@ export class ArtworkPrefetcher {
  private readonly onAbort=()=>this.dispose();
 
  constructor(deps:PrefetchDependencies){
-  this.cache=deps.cache;this.provider=deps.provider;this.readLocal=deps.readLocal??readArtworkState;
+  this.cache=deps.cache;this.provider=deps.provider;this.readLocal=deps.readLocal;this.readLocalBatch=deps.readLocalBatch??readArtworkStates;
   this.fetchCatalog=deps.fetchCatalog??catalogArtwork;this.online=deps.online??(()=>globalThis.navigator?.onLine!==false);
   this.visible=deps.visible??(()=>globalThis.document?.visibilityState!=='hidden');this.idle=deps.idle??(()=>true);
   this.now=deps.now??Date.now;
@@ -128,6 +130,7 @@ export class ArtworkPrefetcher {
 
  resume():Promise<void>{
   if(this.disposed)return Promise.resolve();
+  if(this.timer!==undefined){clearTimeout(this.timer);this.timer=undefined;}
   if(this.flight)return this.flight;
   this.flight=this.run().finally(()=>{this.flight=null;});
   return this.flight;
@@ -206,8 +209,9 @@ export class ArtworkPrefetcher {
     if(!this.current())return;
     let covered=job.trackIds.length>0;
     try{
+     const rows=this.readLocal?null:await this.readLocalBatch(job.trackIds);
      for(const id of job.trackIds){
-      const row=await this.readLocal(id);
+      const row=this.readLocal?await this.readLocal(id):rows?.get(id)??{state:'unavailable'};
       if(!this.current())return;
       if(row.state!=='ready'&&artworkPriority(row)!=='hidden'){covered=false;break;}
      }

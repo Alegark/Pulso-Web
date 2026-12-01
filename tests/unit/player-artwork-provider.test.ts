@@ -12,7 +12,8 @@ test('exact full title, artist, duration and optional album',()=>{
 test('ambiguity and truncated result sets fail closed',()=>{
  assert.ok(selectPlayerArtwork(data([row,{...row}]),q));
  for(const patch of [{collectionName:'Other'},{artworkUrl100:'https://is1-ssl.mzstatic.com/other.jpg'},{artworkUrl100:'https://evil.example/a'}])assert.equal(selectPlayerArtwork(data([row,{...row,...patch}]),q),null);
- assert.equal(selectPlayerArtwork(data(Array(50).fill(row)),q),null);
+ assert.ok(selectPlayerArtwork(data(Array(50).fill(row)),q));
+ assert.equal(selectPlayerArtwork(data(Array(51).fill(row)),q),null);
 });
 test('declared collection artist may supply artwork only with a matching known album, duration and unambiguous edition',()=>{
  const primary={title:row.trackName,artist:'Artist',album:'Album',durationSeconds:100};
@@ -129,7 +130,6 @@ test('T41 · sin álbum descarta recopilatorios, créditos de colección, versio
   [{...row,collectionArtistName:'Various Artists'},{...row,collectionId:8,collectionArtistName:'Other Various Artists'}],
   [{...row,artistName:'Someone else',collectionArtistName:q.artist}],
   [{...row,trackName:'Song (Remix)'}],
-  Array(50).fill(row),
  ])assert.equal(selectPlayerArtwork(data(results),query),null);
 });
 
@@ -152,4 +152,22 @@ test('T41-B5 · el proveedor acepta un recopilatorio como única colección',asy
    :new Response(png,{headers:{'content-type':'image/png'}}));
   assert.equal((await provider.loadDetailed(q,{signal:new AbortController().signal,current:()=>true})).state,'hit');
  }finally{Date.now=originalNow;globalThis.createImageBitmap=bitmap;}
+});
+
+test('T42 limpia ruido de YouTube sin quitar versiones musicales',()=>{
+ const query={title:'Song (Live) [Official Video]',artist:'Artist & Guest - Topic',album:null,durationSeconds:100};
+ assert.ok(selectPlayerArtwork(data(Array(50).fill(row)),query));
+ assert.equal(selectPlayerArtwork(data([{...row,trackName:'Song'}]),query),null);
+ assert.equal(selectPlayerArtwork(data([row]),{...query,editionId:7,trackId:9}),null);
+});
+
+test('T42 ambigüedad estructuralmente válida produce miss definitivo',async()=>{
+ const original=Date.now;let now=original()+1_000_000_000;Date.now=()=>now+=100000;
+ try{
+  const query={...q,title:'Intro',durationSeconds:null};const results=[61000,140000].map((trackTimeMillis,i)=>({...row,trackName:'Intro',trackTimeMillis,collectionId:i+1}));
+  const provider=new PlayerArtworkProvider(async()=>Response.json(data(results)));
+  assert.deepEqual(await provider.loadDetailed(query,{signal:new AbortController().signal,current:()=>true}),{state:'miss',definitive:true});
+  const invalid=new PlayerArtworkProvider(async()=>Response.json({resultCount:1,results:[null]}));
+  assert.deepEqual(await invalid.loadDetailed(query,{signal:new AbortController().signal,current:()=>true}),{state:'miss'});
+ }finally{Date.now=original;}
 });

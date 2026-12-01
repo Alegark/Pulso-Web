@@ -93,3 +93,9 @@ test('T41 · YouTube y restauración sin álbum usan su identidad de pista',()=>
  }
  assert.equal(jobs[2].query,null);
 });
+
+test('T42 precarga pista Spotify sin publicación sin alterar sus metadatos',()=>{
+ const track={...makeTrack(4040,'spotify'),catalogRelease:undefined};const before=JSON.stringify(track);
+ const [job]=buildArtworkPrefetchJobs({cards:[],cardKey:()=>undefined,rowKeys:new Map([[track.id,sharedArtworkKey(track)]]),catalogCovers:new Map(),tracks:new Map([[track.id,track]]),looseTrackIds:[track.id],visibleCardKeys:new Set(),visibleTrackIds:new Set()});
+ assert.deepEqual(job.query,{title:track.title,artist:track.artist,album:null,durationSeconds:track.duration});assert.equal(JSON.stringify(track),before);
+});

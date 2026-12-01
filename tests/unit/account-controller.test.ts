@@ -8,3 +8,24 @@ test('one in-flight action prevents double submission and refresh overlap',async
 test('network error during logout preserves the confirmed user and never retries automatically',async()=>{let count=0;const s=setup({signOut:async()=>{count++;throw Error('private raw detail');}});await s.c.load();await s.c.signIn('own@example.test','test-only-password');assert.equal(await s.c.signOut(),false);assert.deepEqual(s.c.getSnapshot().user,user);assert.equal(count,1);assert.ok(!JSON.stringify(s.c.getSnapshot()).includes('private raw detail'));});
 test('unverified registration does not fabricate an authenticated session',async()=>{const s=setup();await s.c.load();assert.equal(await s.c.signUp('Persona','own@example.test','test-only-password'),true);assert.equal(s.c.getSnapshot().status,'signed-out');assert.equal(s.c.getSnapshot().user,null);});
 test('provider errors have fixed Spanish messages and never expose raw fields',()=>{for(const code of ['INVALID_EMAIL_OR_PASSWORD','EMAIL_NOT_VERIFIED','USER_ALREADY_EXISTS','TOO_MANY_REQUESTS','INVALID_TOKEN','TOKEN_EXPIRED','INVALID_OTP','DISABLED'])assert.notEqual(accountError(new AccountFailure(code)),code);assert.equal(accountError(Error('private raw error')),accountError(null));const thrown=Object.assign(Error('private message'),{code:'invalid_credentials',error:{code:'EMAIL_NOT_VERIFIED',status:403}});assert.equal(accountError(thrown),'Verifica tu correo antes de iniciar sesión.');assert.equal(accountError({code:'invalid_credentials'}),'El correo o la contraseña no son correctos.');});
+
+test('T42 hidrata al instante, revalida sin parpadeo y respeta revocación',async()=>{
+ let resolve!:(value:AccountUser|null)=>void;const provider={session:()=>new Promise<AccountUser|null>(r=>{resolve=r;})} as AccountProvider;const saved:unknown[]=[];
+ const c=createAccountController({initialSession:()=>user,config:async()=>({enabled:true,google:false}),provider:async()=>provider,confirmed:u=>saved.push(u)});
+ assert.equal(c.getSnapshot().user,user);const pending=c.load();assert.equal(c.getSnapshot().status,'signed-in');assert.equal(c.getSnapshot().pending,false);
+ await new Promise(r=>setImmediate(r));resolve(null);await pending;assert.equal(c.getSnapshot().status,'signed-out');assert.deepEqual(saved,[null]);
+});
+
+test('T42 cerrar sesión antes de inicializar proveedor y conservar cuenta en fallo de red',async()=>{
+ let signedOut=0;const provider={signOut:async()=>{signedOut++;},session:async()=>null} as AccountProvider;
+ const c=createAccountController({initialSession:()=>user,config:async()=>({enabled:true,google:false}),provider:async()=>provider});
+ assert.equal(await c.signOut(),true);assert.equal(signedOut,1);assert.equal(c.getSnapshot().user,null);
+ const offline=createAccountController({initialSession:()=>user,config:async()=>{throw Error('network');},provider:async()=>provider});
+ await offline.load();assert.equal(offline.getSnapshot().user,user);assert.equal(offline.getSnapshot().status,'signed-in');assert.equal(offline.getSnapshot().error,null);
+});
+
+test('T42 invalidación borra la pista local sin anunciar otra revocación',async()=>{
+ let clears=0,confirmed=0;const provider={session:async()=>null} as AccountProvider;
+ const c=createAccountController({initialSession:()=>user,invalidateConfirmed:()=>{clears++;},confirmed:()=>{confirmed++;},config:async()=>({enabled:true,google:false}),provider:async()=>provider});
+ c.invalidate();assert.equal(c.getSnapshot().user,null);assert.equal(clears,1);assert.equal(confirmed,0);await new Promise(r=>setImmediate(r));assert.equal(confirmed,1);
+});

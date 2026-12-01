@@ -69,9 +69,9 @@ try{
   await cleanApp.waitForFunction(()=>document.querySelector('.library-grid')?.textContent.includes('Creada en dispositivo B'));await cleanApp.getByRole('button',{name:'Configuración',exact:true}).click();await cleanApp.getByRole('button',{name:'Sincronizar biblioteca',exact:true}).click();
   await cleanApp.waitForFunction(()=>document.querySelector('section[aria-label="Sincronización de biblioteca"] [role=status]')?.textContent==='Biblioteca sincronizada con tu cuenta.');
   await new Promise(resolve=>setTimeout(resolve,1000));assert.ok(cloud.document.playlists.some(p=>p.name==='Creada en dispositivo B'));
-  await a.evaluate(()=>window.dispatchEvent(new Event('focus')));await a.waitForFunction(()=>document.querySelector('.library-grid')?.textContent.includes('Creada en dispositivo B'));
+  await a.evaluate(()=>window.dispatchEvent(new Event('online')));await a.waitForFunction(()=>document.querySelector('.library-grid')?.textContent.includes('Creada en dispositivo B'));
   report.cases.push({engine,test:'clean device restores playlist with track in Home and Library and syncs changes back',status:'PASS'});
-  await b.evaluate(()=>window.dispatchEvent(new Event('focus')));await b.locator('.library-grid button').filter({hasText:'Creada en dispositivo A'}).waitFor();await b.reload();await b.locator('.shell-nav').waitFor();await b.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();await b.locator('.library-grid button').filter({hasText:'Creada en dispositivo A'}).waitFor();
+  await b.evaluate(()=>window.dispatchEvent(new Event('online')));await b.locator('.library-grid button').filter({hasText:'Creada en dispositivo A'}).waitFor();await b.reload();await b.locator('.shell-nav').waitFor();await b.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();await b.locator('.library-grid button').filter({hasText:'Creada en dispositivo A'}).waitFor();
   report.cases.push({engine,test:'playlist created through UI reaches another device and survives reload',status:'PASS'});
   await a.setViewportSize({width:320,height:568});
   await a.evaluate(({user,selection})=>localStorage.setItem('pulso:library-download:v1:'+user,JSON.stringify(selection)),

@@ -24,3 +24,8 @@ test('a remembered offline account is only fallback after a failed request, not 
  const controller=createAccountController({config:async()=>{if(!online)throw Error('offline');return {enabled:true,google:true};},provider:async()=>provider,offlineSession:()=>online?null:user});
  await controller.load();assert.equal(controller.getSnapshot().status,'offline');assert.equal(controller.getSnapshot().user?.id,user.id);assert.equal(await controller.signOut(),false);online=true;await controller.load();assert.equal(controller.getSnapshot().status,'signed-out');assert.equal(controller.getSnapshot().user,null);
 });
+
+test('T42 agrupa eventos de visibilidad y revalida online inmediatamente',()=>{
+ const win=new EventTarget(),doc=Object.assign(new EventTarget(),{visibilityState:'visible'});let loads=0;const c=coordinateAccountSessions({invalidate(){},async load(){loads++;}},{window:win as unknown as Window,document:doc as unknown as Document,channel:null,store:null,resumeCooldownMs:300000});
+ win.dispatchEvent(new Event('focus'));win.dispatchEvent(new Event('pageshow'));doc.dispatchEvent(new Event('visibilitychange'));assert.equal(loads,1);win.dispatchEvent(new Event('online'));assert.equal(loads,2);c.dispose();
+});

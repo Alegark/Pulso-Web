@@ -92,7 +92,7 @@ test('V75-U6 · pestaña oculta o actividad ocupada pausan y reanudan la cola',a
  let idle=false;const busyCache=new PlayerArtworkCache(),busyProvider=fakeProvider(()=>({state:'miss'}));
  const busy=new ArtworkPrefetcher({cache:busyCache,provider:busyProvider,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>idle});
  busy.schedule([job(13)]);await busy.resume();assert.equal(busyProvider.calls,0);
- idle=true;t.mock.timers.tick(5000);await busy.resume();assert.equal(busyProvider.calls,1);busy.dispose();busyCache.retire();
+ idle=true;await busy.resume();assert.equal(busyProvider.calls,1,'reanuda sin esperar cinco segundos');t.mock.timers.tick(5000);await Promise.resolve();assert.equal(busyProvider.calls,1);busy.dispose();busyCache.retire();
 });
 
 test('V75-U6 · reintenta 30 s, 2 min y 10 min tras el primer fallo; miss no reintenta',async t=>{
@@ -451,3 +451,9 @@ for(const mismatched of [false,true]){
   }finally{prefetcher.dispose();cache.retire();globalThis.createImageBitmap=bitmap;}
  });
 }
+
+test('T42 · lectura local por lote respeta portadas manuales listas y omitidas',async()=>{
+ const cache=new PlayerArtworkCache(),provider=fakeProvider(()=>({state:'miss'}));let calls=0;
+ const prefetcher=new ArtworkPrefetcher({cache,provider,readLocalBatch:async ids=>{calls++;assert.deepEqual(ids,['ready','hidden']);return new Map([['ready',{state:'ready' as const,manual:true}],['hidden',{state:'omitted' as const,manual:true}]]);},fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+ try{prefetcher.schedule([job(99,{trackIds:['ready','hidden']})]);await prefetcher.resume();assert.equal(calls,1);assert.equal(provider.calls,0);}finally{prefetcher.dispose();cache.retire();}
+});

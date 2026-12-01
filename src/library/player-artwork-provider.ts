@@ -7,6 +7,8 @@ export interface PlayerArtworkQuery { title:string; artist:string; album:string|
 export interface PlayerArtworkMatch { album:string; url:string }
 export type ProviderOutcome={state:'hit';album:string;image:ValidatedArtwork}|{state:'miss';definitive?:true}|{state:'transient';retryAfterMs?:number};
 const clean = (s:string) => s.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('en-US');
+const youtubeTitle=(s:string)=>s.replace(/\s*[\[(]\s*(?:official (?:music )?video|official audio|official lyric video|lyric video|lyrics|visualizer|audio|hd|4k)\s*[\])]\s*$/iu,'').trim();
+const youtubeArtist=(s:string)=>s.replace(/\s+-\s*topic\s*$/iu,'').trim();
 const validText = (s:unknown):s is string => typeof s==='string' && s.trim().length>0 && s.length<=300;
 const hosts = new Set(['is1-ssl.mzstatic.com','is2-ssl.mzstatic.com','is3-ssl.mzstatic.com','is4-ssl.mzstatic.com','is5-ssl.mzstatic.com']);
 export function artworkUrl(value:unknown):string|null {
@@ -39,27 +41,30 @@ function validDuration(q:PlayerArtworkQuery):boolean {
 }
 
 export function selectPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit=50):PlayerArtworkMatch|null {
- return findPlayerArtwork(data,q,limit)??null;
+ const selected=findPlayerArtwork(data,q,limit);return selected===invalid?null:selected??null;
 }
 
+const invalid=Symbol('invalid');
 // Undefined denotes a complete search with no matching candidate.
-function findPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit:number):PlayerArtworkMatch|null|undefined {
- if(q.musicbrainzReleaseId!==undefined||!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!validDuration(q)||q.album!==null&&!validText(q.album))return null;
- if(!data||typeof data!=='object'||Array.isArray(data))return null;
+function findPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit:number):PlayerArtworkMatch|null|undefined|typeof invalid {
+ if(q.musicbrainzReleaseId!==undefined||!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!validDuration(q)||q.album!==null&&!validText(q.album))return invalid;
+ if(!data||typeof data!=='object'||Array.isArray(data))return invalid;
  const d=data as Record<string,unknown>;
- if(!Array.isArray(d.results)||(d.results.length>limit||limit!==200&&d.results.length===limit)||d.resultCount!==d.results.length)return null;
+ if(!Array.isArray(d.results)||d.results.length>limit||d.resultCount!==d.results.length)return invalid;
  const matches: {id:number;album:string;url:string;released:number;duration:number;compilation:boolean}[]=[];
  for(const item of d.results){
-  if(!item||typeof item!=='object'||Array.isArray(item))return null;
+  if(!item||typeof item!=='object'||Array.isArray(item))return invalid;
   const r=item as Record<string,unknown>;
   if(r.wrapperType!=='track'||r.kind!=='song'||!validText(r.trackName)||!validText(r.artistName))continue;
   if(q.editionId!==undefined&&(r.collectionId!==q.editionId||r.trackId!==q.trackId))continue;
-  const creditMatches=clean(r.artistName)===clean(q.artist)||q.editionId===undefined&&q.album!==null&&validText(r.collectionArtistName)&&clean(r.collectionArtistName)===clean(q.artist);
-  if(clean(r.trackName)!==clean(q.title)||!creditMatches)continue;
+  const artist=(v:string)=>clean(q.editionId===undefined?youtubeArtist(v):v);
+  const title=(v:string)=>clean(q.editionId===undefined?youtubeTitle(v):v);
+  const creditMatches=artist(r.artistName)===artist(q.artist)||q.editionId===undefined&&q.album!==null&&validText(r.collectionArtistName)&&artist(r.collectionArtistName)===artist(q.artist);
+  if(title(r.trackName)!==title(q.title)||!creditMatches)continue;
   if(q.durationSeconds!==null&&(typeof r.trackTimeMillis!=='number'||!Number.isFinite(r.trackTimeMillis)||Math.abs(r.trackTimeMillis/1000-q.durationSeconds)>5))continue;
   if(!validText(r.collectionName)||q.album!==null&&clean(r.collectionName)!==clean(q.album))continue;
   const url=artworkImageUrl(r.artworkUrl100);
-  if(!Number.isSafeInteger(r.collectionId)||(r.collectionId as number)<=0||!url)return null;
+  if(!Number.isSafeInteger(r.collectionId)||(r.collectionId as number)<=0||!url)return invalid;
   const date=typeof r.releaseDate==='string'?Date.parse(r.releaseDate):NaN;
   matches.push({id:r.collectionId as number,album:r.collectionName,url,released:Number.isFinite(date)?date:Infinity,
    duration:typeof r.trackTimeMillis==='number'?r.trackTimeMillis:NaN,
@@ -110,7 +115,7 @@ export class PlayerArtworkProvider {
    if(delay)await new Promise<void>(resolve=>{const finish=()=>{clearTimeout(t);controller.signal.removeEventListener('abort',finish);resolve();};const t=setTimeout(finish,delay);controller.signal.addEventListener('abort',finish,{once:true});if(controller.signal.aborted)finish();});
    if(!live()||!online())return {state:'transient'} as ProviderOutcome;nextRequest=Date.now()+3100;
    const exact=q.editionId!==undefined;
-   const query=new URLSearchParams(exact?{id:String(q.editionId),country:'US',entity:'song',limit:'200'}:{term:`${q.title} ${q.artist}`,country:'US',media:'music',entity:'song',limit:'50'});
+   const query=new URLSearchParams(exact?{id:String(q.editionId),country:'US',entity:'song',limit:'200'}:{term:`${youtubeTitle(q.title)} ${youtubeArtist(q.artist)}`,country:'US',media:'music',entity:'song',limit:'50'});
    const fetchMetadata:typeof fetch=exact&&request.onLookup?(...args)=>{
     if(online()&&!controller.signal.aborted)request.onLookup?.();
     return fetchOnline(...args);
@@ -122,7 +127,8 @@ export class PlayerArtworkProvider {
    let data:unknown;try{data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await bytes(response,1048576,controller.signal))) as unknown;}catch{return {state:'transient'} as ProviderOutcome;}
    if(!live())return {state:'transient'} as ProviderOutcome;
    const selected=findPlayerArtwork(data,q,exact?201:50);
-   if(!selected)return selected===undefined&&response.status===200?{state:'miss',definitive:true}:{state:'miss'};
+   if(selected===invalid)return {state:'miss'};
+   if(!selected)return response.status===200?{state:'miss',definitive:true}:{state:'miss'};
    match=selected;
 
    }

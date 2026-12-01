@@ -29,6 +29,8 @@ export class PlayerArtworkCache {
  private entries=new Map<string,Entry>();
  private bytes=0;
  private listeners=new Set<()=>void>();
+ private keyListeners=new Map<string,Set<()=>void>>();
+ private notifyKey(key:string){for(const fn of this.keyListeners.get(key)??[])fn();}
  private reads=new Map<string,Promise<Entry|undefined>>();
  private flights=new Map<string,Promise<Blob|null>>();
  private limits:ArtworkLimits={high:{...DEFAULT_ARTWORK_LIMITS.high},low:{...DEFAULT_ARTWORK_LIMITS.low},providerHigh:DEFAULT_ARTWORK_LIMITS.providerHigh,providerLow:DEFAULT_ARTWORK_LIMITS.providerLow};
@@ -74,11 +76,14 @@ export class PlayerArtworkCache {
   return ()=>{this.listeners.delete(listener);};
  };
 
+ subscribeKey=(key:string,listener:()=>void)=>{const listeners=this.keyListeners.get(key)??new Set<()=>void>();listeners.add(listener);this.keyListeners.set(key,listeners);return()=>{listeners.delete(listener);if(!listeners.size)this.keyListeners.delete(key);};};
+
  retire(){
   this.controller.abort();
   this.entries.clear();this.bytes=0;this.reads.clear();this.flights.clear();
   for(const listener of this.listeners)listener();
-  this.listeners.clear();
+  for(const listeners of this.keyListeners.values())for(const listener of listeners)listener();
+  this.listeners.clear();this.keyListeners.clear();
  }
 
  async preload(keys:readonly string[]):Promise<void>{
@@ -226,14 +231,15 @@ export class PlayerArtworkCache {
   }
   this.entries.set(key,entry);
   this.bytes+=artwork.blob.size;
-  let changed=!!entry.album;
+  let changed=!!entry.album;const changedKeys=new Set<string>();if(notify&&entry.album&&key.startsWith('provider:'))changedKeys.add(key.slice(9));
   for(const [oldest,old] of this.entries){
    if(this.entries.size<=maxEntries&&this.bytes<=maxBytes)break;
    this.entries.delete(oldest);
    this.bytes-=old.blob.size;
-   changed||=!!old.album;
+   changed||=!!old.album;if(old.album&&oldest.startsWith('provider:'))changedKeys.add(oldest.slice(9));
   }
   if(changed&&notify)for(const listener of this.listeners)listener();
+  for(const changedKey of changedKeys)this.notifyKey(changedKey);
   return entry;
  }
 }
