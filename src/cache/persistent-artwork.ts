@@ -1,4 +1,4 @@
-import {ARTWORK_TOUCH_INTERVAL,artworkAccountBounds,artworkOverHighWater,fitsThumbnail,selectArtworkEvictions,type ArtworkUsage} from './artwork-policy';
+import {ARTWORK_TOUCH_INTERVAL,DEFAULT_ARTWORK_LIMITS,artworkAccountBounds,artworkOverHighWater,fitsThumbnail,selectArtworkEvictions,type ArtworkLimits,type ArtworkUsage} from './artwork-policy';
 import type {ValidatedArtwork} from './thumbnail';
 
 export const ARTWORK_DATABASE='pulso-web-cache-v1';
@@ -92,7 +92,12 @@ function validRow(row:ArtworkRow|undefined):row is ArtworkRow{
 }
 
 export class PersistentArtwork {
+ private limits:ArtworkLimits={high:{...DEFAULT_ARTWORK_LIMITS.high},low:{...DEFAULT_ARTWORK_LIMITS.low},providerHigh:DEFAULT_ARTWORK_LIMITS.providerHigh,providerLow:DEFAULT_ARTWORK_LIMITS.providerLow};
  constructor(private accountId:string,private signal:AbortSignal){}
+
+ setLimits(limits:ArtworkLimits){
+  this.limits={high:{...limits.high},low:{...limits.low},providerHigh:limits.providerHigh,providerLow:limits.providerLow};
+ }
 
  async get(artworkKey:string,providerKey?:string):Promise<StoredArtwork|null>{
   try{
@@ -190,10 +195,10 @@ export class PersistentArtwork {
    if(stats){
     const usage:ArtworkUsage={count:stats.artworkCount+(old?0:1),bytes:stats.artworkBytes-(old?.byteLength??0)+row.byteLength,
      providers:(stats.providerCount??0)+Number(!!row.providerKey)-Number(!!old?.providerKey)};
-    if(!artworkOverHighWater(usage)){this.recordUsage(tx,usage);return;}
+    if(!artworkOverHighWater(usage,this.limits)){this.recordUsage(tx,usage);return;}
    }
    const entries=await this.accountRows(tx);
-   const victims=new Set(selectArtworkEvictions(entries));
+   const victims=new Set(selectArtworkEvictions(entries,this.limits));
    this.remove(tx,entries.filter(entry=>victims.has(entry.artworkKey)));
    this.stats(tx,entries.filter(entry=>!victims.has(entry.artworkKey)));
   },this.signal);

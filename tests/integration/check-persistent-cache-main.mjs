@@ -135,6 +135,25 @@ async function inspect(page,{opfs=false}={}){
   db.close();return Object.fromEntries(data);
  },{cacheName,opfs});
 }
+async function localLibrarySnapshot(page){
+ return page.evaluate(async()=>{
+  const db=await new Promise((resolve,reject)=>{const req=indexedDB.open('pulso-web-local-v1');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+  const normalize=async value=>{
+   if(value instanceof Blob){const bytes=await value.arrayBuffer(),digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));return {$blob:{size:value.size,type:value.type,sha256:Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('')}};}
+   if(value instanceof ArrayBuffer)return {$arrayBuffer:Array.from(new Uint8Array(value))};
+   if(ArrayBuffer.isView(value))return {$view:value.constructor.name,bytes:Array.from(new Uint8Array(value.buffer,value.byteOffset,value.byteLength))};
+   if(Array.isArray(value))return Promise.all(value.map(normalize));
+   if(value&&typeof value==='object')return Object.fromEntries(await Promise.all(Object.keys(value).sort().map(async key=>[key,await normalize(value[key])])));
+   if(value===undefined)return {$undefined:true};
+   return value;
+  };
+  try{
+   const stores=['tracks','playlists','settings'];
+   const values=await Promise.all(stores.map(name=>new Promise((resolve,reject)=>{const req=db.transaction(name,'readonly').objectStore(name).getAll();req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);} )));
+   return JSON.stringify(await normalize(Object.fromEntries(stores.map((name,index)=>[name,values[index]]))));
+  }finally{db.close();}
+ });
+}
 async function color(page,selector){
  return page.locator(selector).first().evaluate(async img=>{
   await img.decode();
@@ -233,6 +252,12 @@ try{
    let page=await newPage();
    await page.goto(origin+'/'+fixture);
    const ids=await page.evaluate(two=>window.seedPersistentCache(two),!timed);
+   if(!timed)await check('V75-B1 · caché de proveedor aislada y solo de lectura sobre la Biblioteca',async()=>{
+    const before=await localLibrarySnapshot(page),result=await page.evaluate(id=>window.runV75PrefetchChecks(id),ids['Descarga uno']),after=await localLibrarySnapshot(page);
+    assert.equal(after,before,'tracks, playlists y settings deben conservar contenido, tamaños y SHA de Blob');
+    assert.deepEqual(result.stored,[[accountA,'provider:v75-fixture-edition'],[accountA,'provider:v75-fixture-row']]);
+    assert.equal(result.otherVisible,false);assert.equal(result.retiredWrites,0);
+   });
    const initial=await observe(page,origin,'cold-online');
    if(timed)assert.equal(initial.count,30);
    if(timed)await page.waitForFunction(()=>!!navigator.serviceWorker.controller,{},{timeout:10000});

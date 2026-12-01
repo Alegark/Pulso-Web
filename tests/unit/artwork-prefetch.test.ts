@@ -1,0 +1,133 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {ArtworkPrefetcher,artworkLimitsForJobs} from '../../src/library/artwork-prefetch';
+import {buildArtworkPrefetchJobs} from '../../src/library/artwork-prefetch-jobs';
+import {PlayerArtworkCache} from '../../src/library/player-artwork-cache';
+import {PlayerArtworkProvider,type PlayerArtworkQuery,type ProviderOutcome} from '../../src/library/player-artwork-provider';
+import {selectArtworkEvictions} from '../../src/cache/artwork-policy';
+import type {ValidatedArtwork} from '../../src/cache/thumbnail';
+import type {Track} from '../../src/library/library';
+
+const image:ValidatedArtwork={state:'ready',blob:new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l0sAAAAASUVORK5CYII=','base64')],{type:'image/png'}),mime:'image/png',width:1,height:1,sha256:'a'.repeat(64)};
+const query=(editionId:number,trackId:number,title=`Tema ${trackId}`):PlayerArtworkQuery=>({title,artist:'Artista',album:null,durationSeconds:215,editionId,trackId});
+const job=(n:number,overrides:Partial<ReturnType<typeof makeJob>>={})=>({...makeJob(n),...overrides});
+function makeJob(n:number){return {key:`edition:${n}`,aliasKeys:[],trackIds:[`track:${n}`],query:query(n,n+10000),fuzzy:false,tier:'rest' as const};}
+function localUnrecorded(){return async()=>({state:'unrecorded' as const,revision:0});}
+function fakeProvider(handler:(q:PlayerArtworkQuery)=>Promise<ProviderOutcome>|ProviderOutcome){
+ let calls=0,active=0,maxActive=0;
+ return {async loadDetailed(q:PlayerArtworkQuery){calls++;active++;maxActive=Math.max(maxActive,active);try{return await handler(q);}finally{active--;}},get calls(){return calls;},get maxActive(){return maxActive;}};
+}
+
+test('V75-U6 · 30 pistas en 6 ediciones hacen 6 lookups y guardan 6 imágenes con el proveedor real',async()=>{
+ const originalNow=Date.now;let now=2_000_000_000_000;Date.now=()=>{now+=100_000;return now;};
+ const tracks:Track[]=Array.from({length:30},(_,i)=>{
+  const edition=9001+Math.floor(i/5),trackId=2001+Math.floor(i/5);
+  return {id:`track:${i}`,assetId:null,title:`Tema ${trackId}`,artist:'Artista',album:'Etiqueta ID3',duration:215,favorite:false,revision:1,createdAt:new Date(0).toISOString(),manualOverrides:{},
+   catalogChoice:{id:`itunes:${edition}:1:${i%5+1}:${trackId}`,source:'itunes',title:`Tema ${trackId}`,artist:'Artista',album:`Edición ${edition}`,duration:215,kind:'track'}} as unknown as Track;
+ });
+ const byEdition=new Map<string,Track>();for(const track of tracks){const edition=track.catalogChoice!.id.split(':')[1];if(!byEdition.has(edition))byEdition.set(edition,track);}
+ const jobs=buildArtworkPrefetchJobs({cards:[],cardKey:()=>undefined,rowKeys:new Map(tracks.map(track=>[track.id,`edition:${track.catalogChoice!.id.split(':')[1]}`])),catalogCovers:new Map(),tracks:new Map(tracks.map(track=>[track.id,track])),looseTrackIds:tracks.map(track=>track.id),visibleCardKeys:new Set(),visibleTrackIds:new Set()});
+ assert.equal(jobs.length,6);
+ const originalBitmap=globalThis.createImageBitmap;globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
+ let lookup=0,images=0;
+ const provider=new PlayerArtworkProvider(async input=>{
+  const url=new URL(String(input));
+  if(url.hostname==='itunes.apple.com'){
+   lookup++;const track=byEdition.get(url.searchParams.get('id')!)!;const choice=track.catalogChoice!;
+   const row={wrapperType:'track',kind:'song',trackName:choice.title,artistName:'Artista',collectionName:choice.album,collectionId:Number(url.searchParams.get('id')),trackId:Number(choice.id.split(':')[4]),trackTimeMillis:215000,artworkUrl100:'https://is1-ssl.mzstatic.com/image/thumb/Music/v75/300x300bb.png'};
+   return Response.json({resultCount:1,results:[row]});
+  }
+  images++;return new Response(image.blob,{headers:{'content-type':'image/png'}});
+ });
+ const cache=new PlayerArtworkCache(),prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+ try{
+  prefetcher.schedule(jobs);const completion=prefetcher.resume();
+  await completion;
+  assert.equal(lookup,6);assert.equal(images,6,'imágenes');assert.equal(prefetcher.stats.written,6,'claves escritas');
+ }finally{prefetcher.dispose();cache.retire();globalThis.createImageBitmap=originalBitmap;Date.now=originalNow;}
+});
+
+test('V75-U6 · caché existente y portada local lista u oculta evitan red',async()=>{
+ const originalBitmap=globalThis.createImageBitmap;globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
+ try{
+ const cache=new PlayerArtworkCache(),saved=await cache.saveProvider('edition:1','Edición',image);
+ const provider=fakeProvider(()=>({state:'miss'}));
+ const prefetched=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+ prefetched.schedule([job(1)]);await prefetched.resume();assert.equal(provider.calls,0);assert.equal(saved,image.blob);
+ prefetched.dispose();cache.retire();
+ for(const state of ['ready','hidden'] as const){
+  const localCache=new PlayerArtworkCache(),localProvider=fakeProvider(()=>({state:'miss'}));
+  const readLocal=async()=>state==='ready'?{state:'ready',revision:1,manual:false,provenance:'embedded-id3',blob:image.blob}:{state:'absent',revision:1,manual:true};
+  const prefetcher=new ArtworkPrefetcher({cache:localCache,provider:localProvider,readLocal,fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+  prefetcher.schedule([job(state==='ready'?2:3,{trackIds:['local-a','local-b']})]);await prefetcher.resume();assert.equal(localProvider.calls,0);
+  prefetcher.dispose();localCache.retire();
+ }
+ }finally{globalThis.createImageBitmap=originalBitmap;}
+});
+
+test('V75-U6 · offline suspende, online reanuda y una respuesta 429 pausa al menos 60 s',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:10_000});
+ let online=false;const cache=new PlayerArtworkCache(),provider=fakeProvider(()=>({state:'hit',album:'Edición',image}));
+ const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>online,visible:()=>true,idle:()=>true});
+ prefetcher.schedule([job(10)]);await prefetcher.resume();assert.equal(provider.calls,0);
+ online=true;await prefetcher.resume();assert.equal(provider.calls,1);prefetcher.dispose();cache.retire();
+ let attempts=0;const pausedCache=new PlayerArtworkCache(),pausedProvider=fakeProvider(()=>++attempts===1?{state:'transient',retryAfterMs:1000}:{state:'hit',album:'Edición',image});
+ const paused=new ArtworkPrefetcher({cache:pausedCache,provider:pausedProvider,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+ paused.schedule([job(11)]);await paused.resume();assert.ok(paused.stats.pausedUntil-Date.now()>=60_000);
+ t.mock.timers.tick(59_999);await Promise.resolve();assert.equal(pausedProvider.calls,1);
+ t.mock.timers.tick(1);await paused.resume();assert.equal(pausedProvider.calls,2);paused.dispose();pausedCache.retire();
+});
+
+test('V75-U6 · pestaña oculta o actividad ocupada pausan y reanudan la cola',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:50_000});
+ let visible=false;const hiddenCache=new PlayerArtworkCache(),hiddenProvider=fakeProvider(()=>({state:'miss'}));
+ const hidden=new ArtworkPrefetcher({cache:hiddenCache,provider:hiddenProvider,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>visible,idle:()=>true});
+ hidden.schedule([job(12)]);await hidden.resume();assert.equal(hiddenProvider.calls,0);
+ visible=true;await hidden.resume();assert.equal(hiddenProvider.calls,1);hidden.dispose();hiddenCache.retire();
+ let idle=false;const busyCache=new PlayerArtworkCache(),busyProvider=fakeProvider(()=>({state:'miss'}));
+ const busy=new ArtworkPrefetcher({cache:busyCache,provider:busyProvider,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>idle});
+ busy.schedule([job(13)]);await busy.resume();assert.equal(busyProvider.calls,0);
+ idle=true;t.mock.timers.tick(5000);await busy.resume();assert.equal(busyProvider.calls,1);busy.dispose();busyCache.retire();
+});
+
+test('V75-U6 · reintenta 30 s, 2 min y 10 min tras el primer fallo; miss no reintenta',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+ const cache=new PlayerArtworkCache(),provider=fakeProvider(()=>({state:'transient'}));
+ const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+ prefetcher.schedule([job(20)]);await prefetcher.resume();assert.equal(provider.calls,1);assert.equal(prefetcher.stats.retryAt['edition:20'],31_000);
+ t.mock.timers.tick(30_000);await prefetcher.resume();assert.equal(provider.calls,2);assert.equal(prefetcher.stats.retryAt['edition:20'],151_000);
+ t.mock.timers.tick(120_000);await prefetcher.resume();assert.equal(provider.calls,3);assert.equal(prefetcher.stats.retryAt['edition:20'],751_000);
+ t.mock.timers.tick(600_000);await prefetcher.resume();assert.equal(provider.calls,4);assert.equal(prefetcher.stats.outcomes['edition:20'],'exhausted');prefetcher.dispose();cache.retire();
+ const missCache=new PlayerArtworkCache(),missProvider=fakeProvider(()=>({state:'miss'}));
+ const miss=new ArtworkPrefetcher({cache:missCache,provider:missProvider,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+ miss.schedule([job(21)]);await miss.resume();await miss.resume();assert.equal(missProvider.calls,1);assert.equal(miss.stats.outcomes['edition:21'],'miss');miss.dispose();missCache.retire();
+});
+
+test('V75-U6 · 1.000 claves caben, no hay topes de escrituras ni fuzzy, serie, retiro e imports',async()=>{
+ const cache=new PlayerArtworkCache(),provider=fakeProvider(()=>({state:'hit',album:'Edición',image}));let appliedLimits;
+ const setLimits=cache.setLimits.bind(cache);cache.setLimits=limits=>{appliedLimits=limits;setLimits(limits);};
+ const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+ const many=Array.from({length:1000},(_,i)=>job(1000+i));
+ const limits=artworkLimitsForJobs(many);assert.ok(limits.high.count>=1000);assert.ok(limits.providerHigh>=1000);
+ const entries=many.map((item,i)=>({artworkKey:item.key,providerKey:item.key,byteLength:50_000,lastAccessedAt:i}));
+ assert.deepEqual(selectArtworkEvictions(entries,limits),[]);
+ prefetcher.schedule(many);await prefetcher.resume();
+ assert.deepEqual(appliedLimits,limits);assert.equal(provider.calls,1000);assert.equal(prefetcher.stats.written,1000);assert.equal(provider.maxActive,1);prefetcher.dispose();cache.retire();
+ const fuzzyCache=new PlayerArtworkCache(),fuzzyProvider=fakeProvider(()=>({state:'miss'}));
+ const fuzzy=new ArtworkPrefetcher({cache:fuzzyCache,provider:fuzzyProvider,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+ fuzzy.schedule(Array.from({length:61},(_,i)=>job(2000+i,{fuzzy:true})));await fuzzy.resume();assert.equal(fuzzyProvider.calls,61);assert.equal(fuzzy.stats.fuzzy,61);assert.equal(fuzzy.stats.outcomes['edition:2060'],'miss');fuzzy.dispose();fuzzyCache.retire();
+ const retiredCache=new PlayerArtworkCache();let release!:(value:ProviderOutcome)=>void,started!:()=>void;const entered=new Promise<void>(resolve=>{started=resolve;});
+ const held=fakeProvider(()=>new Promise<ProviderOutcome>(resolve=>{release=resolve;started();}));let writes=0;
+ (retiredCache as unknown as {storage:{put:()=>Promise<void>;setLimits:()=>void}}).storage={put:async()=>{writes++;},setLimits:()=>{}};
+ const retired=new ArtworkPrefetcher({cache:retiredCache,provider:held,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+ retired.schedule([job(3000)]);const running=retired.resume();await entered;retiredCache.retire();release({state:'hit',album:'Edición',image});await running;assert.equal(writes,0);assert.equal(retiredCache.get('edition:3000'),undefined);retired.dispose();
+ const source=readFileSync('src/library/artwork-prefetch.ts','utf8')+'\n'+readFileSync('src/library/artwork-prefetch-jobs.ts','utf8');
+ for(const forbidden of ['storage/database','library-local','library-membership','saved-albums','spotify-catalog','selected-song','import-operations','library-download','indexedDB','objectStore('])assert.equal(source.includes(forbidden),false,`importes/acceso prohibido: ${forbidden}`);
+ assert.equal(source.includes('maxWritten'),false);assert.equal(source.includes('maxFuzzy'),false);
+ const main=readFileSync('src/main.tsx','utf8'),schedule=main.indexOf('currentArtworkPrefetcher()?.schedule(prefetchJobs)'),effect=main.lastIndexOf('React.useEffect(()=>{',schedule),end=main.indexOf(']);',schedule);
+ assert.ok(schedule>effect&&end>schedule,'efecto de precarga en main');
+ const scheduleEffect=main.slice(effect,end);
+ assert.match(scheduleEffect,/account\.status!==?'signed-in'/);assert.match(scheduleEffect,/databaseState!==?'ready'/);
+ assert.equal(/\bpage\b|settingsOpen/.test(scheduleEffect),false,'la precarga funciona desde cualquier pantalla');
+});

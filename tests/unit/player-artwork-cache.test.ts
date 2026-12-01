@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {PlayerArtworkCache,albumArtworkKey} from '../../src/library/player-artwork-cache';
+import type {ValidatedArtwork} from '../../src/cache/thumbnail';
 
 const cover=(bytes:number)=>({album:'Álbum de prueba',blob:new Blob([new Uint8Array(bytes)])});
 
@@ -48,4 +49,18 @@ test('V64-07 · preload batches missing keys and hydrates memory',async()=>{
  await cache.preload(['provider:one','provider:two','provider:one','provider:existing']);
  assert.deepEqual(calls,[['provider:one','provider:two']]);
  assert.ok(cache.get('one'));assert.ok(cache.get('two'));
+});
+
+test('V75-U4 · saveProvider comparte una miniatura con alias y notifica al completar cada clave',async()=>{
+ const cache=new PlayerArtworkCache();const writes:unknown[][]=[],notifications:string[][]=[];
+ (cache as unknown as {storage:{put:(...args:unknown[])=>Promise<void>}}).storage={put:async(...args)=>{writes.push(args);}};
+ cache.subscribe(()=>notifications.push(['album','fila-1','fila-2'].filter(key=>cache.get(key))));
+ const image:ValidatedArtwork={state:'ready',blob:new Blob([new Uint8Array([1,2,3])],{type:'image/png'}),mime:'image/png',width:1,height:1,sha256:'a'.repeat(64)};
+ const blob=await cache.saveProvider('album','Edición',image,['fila-1','fila-2','album','fila-1']);
+ assert.equal(blob,image.blob);
+ assert.deepEqual(writes.map(args=>args[0]),['provider:album','provider:fila-1','provider:fila-2']);
+ assert.ok(writes.every(args=>args[1]===writes[0][1]),'se debe reutilizar la misma miniatura para clave y alias');
+ assert.deepEqual(['album','fila-1','fila-2'].map(key=>cache.get(key)?.album),['Edición','Edición','Edición']);
+ assert.equal(notifications.length,3);assert.deepEqual(notifications.at(-1),['album','fila-1','fila-2']);
+ cache.retire();
 });

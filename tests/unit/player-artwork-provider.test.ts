@@ -62,3 +62,43 @@ test('canonical identity uses the edition lookup without a title search',async()
  const controller=new AbortController();assert.equal(await provider.load({...q,editionId:7,trackId:9},{signal:controller.signal,current:()=>true}),null);
  const address=new URL(url);assert.equal(address.pathname,'/lookup');assert.equal(address.searchParams.get('id'),'7');assert.equal(address.searchParams.get('entity'),'song');assert.equal(address.searchParams.has('term'),false);
 });
+
+test('V75-U3 · loadDetailed clasifica hits, misses y fallos transitorios, y load conserva su contrato',async()=>{
+ const originalNow=Date.now,originalBitmap=globalThis.createImageBitmap,originalNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+ let now=1_000_000;Date.now=()=>{now+=100_000;return now;};
+ globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l0sAAAAASUVORK5CYII=','base64');
+ const exact={...row,trackId:9};const identity={...q,editionId:7,trackId:9};
+ const response=(status=200,headers:Record<string,string>={},body?:BodyInit)=>new Response(body??null,{status,headers});
+ const providerFor=(lookup:()=>Promise<Response>,image:()=>Promise<Response>)=>new PlayerArtworkProvider(async input=>
+  new URL(String(input)).hostname==='itunes.apple.com'?lookup():image());
+ const request={signal:new AbortController().signal,current:()=>true};
+ try{
+  const hit=await providerFor(async()=>Response.json(data([exact])),async()=>response(200,{'content-type':'image/png'},png)).loadDetailed(identity,request);
+  assert.equal(hit.state,'hit');if(hit.state==='hit'){assert.equal(hit.album,'Album');assert.equal(hit.image.mime,'image/png');}
+  assert.deepEqual(await providerFor(async()=>Response.json(data([])),async()=>response()).loadDetailed(identity,request),{state:'miss'});
+  for(const status of [400,404])assert.deepEqual(await providerFor(async()=>response(status),async()=>response()).loadDetailed(identity,request),{state:'miss'});
+  for(const status of [429,503]){
+   const outcome=await providerFor(async()=>response(status),async()=>response()).loadDetailed(identity,request);
+   assert.equal(outcome.state,'transient');if(outcome.state==='transient')assert.equal(outcome.retryAfterMs,60_000);
+  }
+  assert.deepEqual(await providerFor(async()=>response(500),async()=>response()).loadDetailed(identity,request),{state:'transient'});
+  assert.deepEqual(await providerFor(async()=>response(200,{'content-type':'application/json'},'{'),async()=>response()).loadDetailed(identity,request),{state:'transient'});
+  assert.deepEqual(await providerFor(async()=>Response.json(data([exact])),async()=>response(200,{'content-type':'text/html'},'html')).loadDetailed(identity,request),{state:'miss'});
+  let imageAttempts=0;
+  const thumbnailExact={...exact,artworkUrl100:'https://is1-ssl.mzstatic.com/image/100x100bb.jpg'};
+  assert.deepEqual(await providerFor(async()=>Response.json(data([thumbnailExact])),async()=>{imageAttempts++;return response(404);}).loadDetailed(identity,request),{state:'miss'});
+  assert.equal(imageAttempts,2,'el 404 del tamaño 300 reintenta una sola vez el original');
+  assert.deepEqual(await providerFor(async()=>{throw Error('network');},async()=>response()).loadDetailed(identity,request),{state:'transient'});
+  assert.deepEqual(await providerFor(async()=>Response.json(data([exact])),async()=>{throw Error('network');}).loadDetailed(identity,request),{state:'transient'});
+  const offline=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{onLine:false}});
+  try{assert.deepEqual(await providerFor(async()=>response(),async()=>response()).loadDetailed(identity,request),{state:'transient'});}
+  finally{if(offline)Object.defineProperty(globalThis,'navigator',offline);else delete (globalThis as {navigator?:Navigator}).navigator;}
+  const legacy=await providerFor(async()=>Response.json(data([exact])),async()=>response(200,{'content-type':'image/png'},png)).load(identity,request);
+  assert.ok(legacy&&legacy.album==='Album'&&legacy.image.mime==='image/png');
+ }finally{
+  Date.now=originalNow;globalThis.createImageBitmap=originalBitmap;
+  if(originalNavigator)Object.defineProperty(globalThis,'navigator',originalNavigator);else delete (globalThis as {navigator?:Navigator}).navigator;
+ }
+});

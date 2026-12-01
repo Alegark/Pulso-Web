@@ -1,5 +1,7 @@
 import {authorizeRealmFixture,initializeRealmFixture} from './realm-fixture';
 import {beginWorkerAttempt} from '../../src/storage/database-realms';
+import {createElement} from 'react';
+import {createRoot} from 'react-dom/client';
 authorizeRealmFixture();await initializeRealmFixture();
 import {sha256} from '@noble/hashes/sha2.js';
 import {assetDirectory} from '../../src/storage/asset-reader';
@@ -8,7 +10,13 @@ import {ArtworkError,inspectEmbeddedArtwork,validateArtwork,MAX_ARTWORK_BYTES,MA
 import {readArtwork,setManualArtwork,storeEmbeddedArtwork,type Artwork} from '../../src/library/artwork';
 import {editTrack,verifiedAsset,type Track,type LocalAsset} from '../../src/library/library';
 import {readRecord,writeRecord} from '../../src/storage/database';
+import {PlayerArtwork} from '../../src/ui/PlayerArtwork';
+import {PlayerArtworkCacheContext} from '../../src/ui/CatalogArtwork';
+import {PlayerArtworkProvider} from '../../src/library/player-artwork-provider';
+import {PlayerArtworkCache} from '../../src/library/player-artwork-cache';
+import {Activity} from '../../src/playback/ownership';
 const results:string[]=[];
+const owner='11111111-1111-4111-8111-111111111111';
 function assert(value:unknown,message:string):asserts value{if(!value)throw new Error(message);}
 async function check(name:string,fn:()=>Promise<void>){try{await fn();results.push(`PASS ${name}`);}catch(e){results.push(`FAIL ${name}: ${e instanceof Error?e.message:String(e)}`);}document.querySelector('#results')!.textContent=results.join('\n');}
 const raw=new Uint8Array(await(await fetch('/fixtures/A.mp3')).arrayBuffer());
@@ -255,6 +263,50 @@ await check('acuse de commit de portada perdido: reopen confirma y retry stale c
  let failed=false;try{await setManualArtwork(track.id,png,a.revision);}catch{failed=true;}finally{Object.defineProperty(IDBTransaction.prototype,'oncomplete',descriptor);}
  const reopened=await readArtwork(track.id);assert(hit&&failed&&reopened.state==='ready'&&reopened.manual&&reopened.revision===a.revision+1,'commit perdido');
  let rejected=false;try{await setManualArtwork(track.id,null,a.revision);}catch(e){rejected=e instanceof ArtworkError&&e.code==='conflict';}assert(rejected,'retry stale');assert(await verifiedAsset(track.assetId,true),'audio');
+});
+await check('V75-B2 · PlayerArtwork busca por edición para pista restaurada y respeta ocultación manual',async()=>{
+ const restoredId=crypto.randomUUID(),restored:Track={id:restoredId,accountId:owner,assetId:null,title:'Tema restaurado',artist:'Artista restaurado',album:'Etiqueta vieja',duration:215,favorite:false,revision:1,createdAt:new Date(0).toISOString(),manualOverrides:{},
+  catalogChoice:{id:'itunes:9001:1:2:101',source:'itunes',title:'Tema restaurado',artist:'Artista restaurado',album:'Edición 9001',duration:215,kind:'track'}} as unknown as Track;
+ await writeRecord('tracks',restoredId,restored);
+ const originalFetch=globalThis.fetch,requests:URL[]=[];
+ globalThis.fetch=async(input,init)=>{
+  const address=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url);
+  if(address.pathname==='/catalog-config.json')return Response.json({version:1,itunes:false,artwork:false});
+  return originalFetch(input,init);
+ };
+ const fetcher:typeof fetch=async input=>{
+  const address=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url);requests.push(address);
+  if(address.hostname==='itunes.apple.com')return Response.json({resultCount:1,results:[{wrapperType:'track',kind:'song',trackName:'Tema restaurado',artistName:'Artista restaurado',collectionName:'Edición 9001',collectionId:9001,trackId:101,trackTimeMillis:215000,artworkUrl100:'https://is1-ssl.mzstatic.com/image/thumb/Music/v75/300x300bb.png'}]});
+  return new Response(png,{headers:{'content-type':'image/png'}});
+ };
+ const cache=new PlayerArtworkCache(owner),activity=new Activity();activity.open();
+ const renderPlayer=(id:string,shared:string)=>{
+  const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
+  root.render(createElement(PlayerArtworkCacheContext.Provider,{value:cache},createElement(PlayerArtwork,{provider:new PlayerArtworkProvider(fetcher),activity,trackId:id,title:'Tema restaurado',artist:'Artista restaurado',album:'Edición 9001',durationSeconds:215,scopeKey:'v75',enabled:true,current:()=>true,sharedArtworkKey:shared,refreshToken:0})));
+  return {host,root};
+ };
+ const visible=renderPlayer(restoredId,'edition:9001');
+ try{
+  for(let i=0;i<100&&!visible.host.querySelector('.artwork-image');i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert(visible.host.querySelector('.artwork-image'),'la portada debe mostrarse');
+  const lookup=requests.filter(url=>url.hostname==='itunes.apple.com'&&url.pathname==='/lookup');
+  assert(lookup.length===1,'una consulta lookup');assert(lookup[0].searchParams.get('id')==='9001','lookup por edición');
+  const db=await new Promise<IDBDatabase>((resolve,reject)=>{const req=indexedDB.open('pulso-web-cache-v1');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+  const providerRow=await new Promise<unknown>((resolve,reject)=>{const tx=db.transaction('artwork','readonly'),req=tx.objectStore('artwork').get([owner,'provider:edition:9001']);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});db.close();
+  assert(providerRow,'la portada debe persistir en T26');
+ }finally{visible.root.unmount();visible.host.remove();cache.retire();globalThis.fetch=originalFetch;}
+
+ const hiddenBefore=await readArtwork(track.id);await setManualArtwork(track.id,null,hiddenBefore.revision);
+ const hiddenTrack=await readRecord<Track>('tracks',track.id);assert(hiddenTrack?.assetId,'audio de control');
+ await writeRecord('tracks',hiddenTrack.id,{...hiddenTrack,assetId:null,catalogChoice:{id:'itunes:9001:1:2:101',source:'itunes',title:'Tema restaurado',artist:'Artista restaurado',album:'Edición 9001',duration:215,kind:'track'}} as Track);
+ const hiddenRequests:URL[]=[],hiddenCache=new PlayerArtworkCache(owner),hiddenActivity=new Activity();hiddenActivity.open();
+ const hiddenFetcher:typeof fetch=async input=>{const address=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url);hiddenRequests.push(address);return Response.json({resultCount:0,results:[]});};
+ const hiddenHost=document.createElement('div');document.body.append(hiddenHost);const hiddenRoot=createRoot(hiddenHost);
+ hiddenRoot.render(createElement(PlayerArtworkCacheContext.Provider,{value:hiddenCache},createElement(PlayerArtwork,{provider:new PlayerArtworkProvider(hiddenFetcher),activity:hiddenActivity,trackId:hiddenTrack.id,title:hiddenTrack.title,artist:hiddenTrack.artist,album:hiddenTrack.album,durationSeconds:hiddenTrack.duration,scopeKey:'v75-hidden',enabled:true,current:()=>true,sharedArtworkKey:'edition:hidden',refreshToken:0})));
+ try{
+  await new Promise(resolve=>setTimeout(resolve,50));
+  assert(hiddenRequests.filter(url=>url.hostname==='itunes.apple.com').length===0,'la ocultación manual debe evitar el catálogo');
+ }finally{hiddenRoot.unmount();hiddenHost.remove();hiddenCache.retire();}
 });
 (window as unknown as {pulsoArtwork:unknown}).pulsoArtwork={passed:results.every(s=>s.startsWith('PASS')),results,userAgent:navigator.userAgent};
 document.querySelector('#results')!.textContent+='\nCOMPLETADO';

@@ -1,4 +1,4 @@
-import {ARTWORK_TOUCH_INTERVAL,artworkFreshness} from '../cache/artwork-policy';
+import {ARTWORK_TOUCH_INTERVAL,DEFAULT_ARTWORK_LIMITS,artworkFreshness,type ArtworkLimits} from '../cache/artwork-policy';
 import {PersistentArtwork,type StoredArtwork} from '../cache/persistent-artwork';
 import {musicCatalogKey} from './music-search-catalog';
 import {artworkThumbnail,type ValidatedArtwork} from '../cache/thumbnail';
@@ -31,9 +31,15 @@ export class PlayerArtworkCache {
  private listeners=new Set<()=>void>();
  private reads=new Map<string,Promise<Entry|undefined>>();
  private flights=new Map<string,Promise<Blob|null>>();
+ private limits:ArtworkLimits={high:{...DEFAULT_ARTWORK_LIMITS.high},low:{...DEFAULT_ARTWORK_LIMITS.low},providerHigh:DEFAULT_ARTWORK_LIMITS.providerHigh,providerLow:DEFAULT_ARTWORK_LIMITS.providerLow};
 
  constructor(accountId?:string){
   if(accountId)this.storage=new PersistentArtwork(accountId,this.signal);
+ }
+
+ setLimits(limits:ArtworkLimits){
+  this.limits={high:{...limits.high},low:{...limits.low},providerHigh:limits.providerHigh,providerLow:limits.providerLow};
+  this.storage?.setLimits(this.limits);
  }
 
  get(key:string):ProviderEntry|undefined{
@@ -71,13 +77,18 @@ export class PlayerArtworkCache {
   return this.remember(providerKey(key),{...artwork,sha256,fetchedAt:now,lastAccessedAt:now}).blob;
  }
 
- async saveProvider(key:string,album:string,image:ValidatedArtwork):Promise<Blob|null>{
+ async saveProvider(key:string,album:string,image:ValidatedArtwork,aliases:readonly string[]=[]):Promise<Blob|null>{
   const thumbnail=await artworkThumbnail(image);
   if(this.signal.aborted)return null;
   const now=Date.now(),blob=thumbnail?.blob??image.blob;
-  if(thumbnail)await this.storage?.put(providerKey(key),thumbnail,now,{key,album});
-  if(this.signal.aborted)return null;
-  return this.set(key,{blob,album},now,(thumbnail??image).sha256);
+  const keys=[key,...new Set(aliases)].filter((value,index)=>index===0||value!==key);
+  for(const value of keys){
+   if(this.signal.aborted)return null;
+   if(thumbnail)await this.storage?.put(providerKey(value),thumbnail,now,{key:value,album});
+   if(this.signal.aborted)return null;
+   this.set(value,{blob,album},now,(thumbnail??image).sha256);
+  }
+  return this.get(key)?.blob??null;
  }
 
  async loadCatalog(key:string,fetchImage:()=>Promise<ValidatedArtwork|null>,onRefresh?:(blob:Blob)=>void):Promise<Blob|null>{

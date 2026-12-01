@@ -35,7 +35,7 @@ export function PlayerArtwork({provider,activity,trackId,title,artist,album,dura
   let ended=false;
   const end=()=>{if(operation&&!ended){ended=true;operation.end();}};
   const localWins=async()=>{
-   const local=await readArtwork(trackId,!!catalogCover);
+   const local=await readArtwork(trackId,true);
    if(!active())return true;
    const priority=artworkPriority(local);
    if(local.state==='ready')publish(local.blob);

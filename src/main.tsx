@@ -98,6 +98,8 @@ import {PlayerArtworkCache,albumArtworkKey} from './library/player-artwork-cache
 import {catalogArtworkKey} from './library/catalog-artwork';
 import {purgeArtworkAccount,retainArtworkAccount} from './cache/persistent-artwork';
 import {PlayerArtworkProvider} from './library/player-artwork-provider';
+import {ArtworkPrefetcher} from './library/artwork-prefetch';
+import {buildArtworkPrefetchJobs,type PrefetchCard} from './library/artwork-prefetch-jobs';
 import {emptyShellView,matchesShellTrack,recentTracks,homePlaylists,trackAvailability,availabilityText,type ShellView} from './library/shell-selectors';
 import './ui/shell.css';
 import './style.css';
@@ -1296,6 +1298,8 @@ registerDatabaseRealmHost({
 attachDatabaseTransportLifecycle(applyDatabaseLifecycle);
 let activeAccount:string|null=null,accountQueue:Snapshot|undefined,accountQueueOwner:string|null=null;
 let artworkAccount:string|null=null,artworkCache=new PlayerArtworkCache();
+let artworkPrefetcher:ArtworkPrefetcher|null=null;
+function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),idle:()=>!busy});}return artworkPrefetcher;}
 function artworkAccountBoundary(next:string|null,status:ReturnType<typeof accountController.getSnapshot>['status']){
  if(next===artworkAccount&&!artworkCache.signal.aborted)return;
  artworkCache.retire();
@@ -1718,6 +1722,28 @@ function App(){
   if((page!=='inicio'&&page!=='biblioteca')||settingsOpen||!account.user?.id)return;
   void artworkCache.preload(JSON.parse(preloadSignature) as string[]);
  },[page,settingsOpen,account.user?.id,preloadSignature,artworkCache]);
+ const prefetchJobs=React.useMemo(()=>{
+  const cardKey=(card:PrefetchCard)=>albumArtworkKey({editionId:card.editionId,album:card.label,artist:card.artist});
+  const visibleCards=libraryDetail&&activeGroup?.kind==='album'?libraryAlbums.filter(group=>group.key===activeGroup.key):preloadAlbums;
+  const visibleCardKeys=new Set(visibleCards.flatMap(card=>{const key=cardKey(card);return key?[key]:[];}));
+  const looseTrackIds=[...new Set([
+   ...pageRows.map(row=>row.track.id),
+   ...homeLists.flatMap(list=>list.entries.slice(0,4).map(entry=>entry.trackId)),
+   ...playlists.flatMap(list=>list.entries.map(entry=>entry.trackId)),
+   ...tracks.filter(track=>track.favorite).map(track=>track.id),
+   ...libraryTracks.map(track=>track.id),
+  ])];
+  const visibleTrackIds=new Set([
+   ...(libraryDetail?pageRows.map(row=>row.track.id):[]),
+   ...homeLists.slice(0,12).flatMap(list=>list.entries.slice(0,4).map(entry=>entry.trackId)),
+  ]);
+  return buildArtworkPrefetchJobs({cards:libraryAlbums,cardKey,rowKeys:artworkKeys,catalogCovers,tracks:trackIndex,
+   looseTrackIds,visibleCardKeys,visibleTrackIds});
+ },[libraryAlbums,artworkKeys,catalogCovers,trackIndex,pageRows,homeLists,playlists,tracks,libraryTracks,preloadAlbums,libraryDetail,activeGroup]);
+ React.useEffect(()=>{
+  if(!account.user?.id||account.status!=='signed-in'||databaseState!=='ready')return;
+  currentArtworkPrefetcher()?.schedule(prefetchJobs);
+ },[account.user?.id,account.status,databaseState,prefetchJobs,artworkCache]);
  const filteredPlaylist=!!query||!!groupKey||favorites||present||groupMode!=='tracks';
  type MoveFocus={viewScope:string;page:number;scope:number;proof:string;source:HTMLButtonElement;entryId:string;delta:-1|1;listId:string;revision:number;entries:Playlist['entries'];verified:boolean};
  const moveFocus=React.useRef<MoveFocus|null>(null);

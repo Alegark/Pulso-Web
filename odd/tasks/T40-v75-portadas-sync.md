@@ -1,0 +1,195 @@
+# T40 · Precarga de portadas sincronizadas sin alterar la Biblioteca
+
+- **Método:** ODD + Engram local.
+- **Estado:** En implementación; la matriz de aceptación queda pendiente de registrar.
+- **Fecha:** 2026-12-01.
+- **Línea base:** v74, `6e1bd02`.
+- **Origen:** diseño cerrado [diseno-final.md](/data/home/Proyectos/Pulso-Web/.local/research/v75-portadas/diseno-final.md), Claude Opus, 2026-12-01. Este documento traslada sus invariantes, cambios y pruebas para v75.
+- **Incidente de origen:** `8eeb081`, T23.
+
+## Causas raíz
+
+1. Las importaciones de Spotify creaban canciones sin registro de pertenencia. Sin ese registro, la canción cuenta como si estuviera en Biblioteca (`library-membership.ts:39`, `library-local.ts:128`).
+2. El botón «Actualizar álbumes y portadas de Spotify» (`main.tsx:1348-1372,1947`; también se lanza tras importar, en `:1894`) llama a `enrichSpotifyPlaylist` (`spotify-catalog.ts:153-185`), que a su vez llama a `saveRelease` (`:115-139`). Así se escribe `settings['spotify-catalog-release',…]`, que se proyecta como `track.catalogRelease` (`spotify-catalog.ts:59-72`, `main.tsx:809`).
+3. `catalogRelease` sirve para agrupar:
+   - `albumKeys` (`groups.ts:49-69`);
+   - `displayTrackAlbum` (`catalog-release.ts:39-43`), que saca la canción de «Sin álbum».
+
+El resultado eran N tarjetas de una sola canción. `enrichSpotifyPlaylist` sigue escribiendo a la vez portadas y datos de álbum, así que v75 no debe llamarlo ni imitarlo.
+
+## Datos que deciden el agrupado
+
+- `artist`, `album`, `manualOverrides`, `localAlbum` (`tracks`).
+- `catalogChoice` (`albumEditionId`).
+- `catalogRelease` (Spotify, local).
+- La pertenencia (`library-membership`).
+- Los álbumes guardados.
+- Los alias.
+
+La disponibilidad no agrupa.
+
+## Invariantes bloqueantes
+
+- **I1 · Solo lectura sobre `pulso-web-local-v1`.** Ni `tracks`, ni `playlists`, ni ningún `settings` (pertenencia, alias, `spotify-catalog-release`, `saved-catalog-album`, `artwork:v1:*`). Está prohibido llamar a `rememberSongAlias`, `enrichSpotifyPlaylist`, `saveRelease`, `saveAlbumRecord`, `addTrackToLibrary`, `changePlaylist`, `applyAccountLibrary`, `librarySync.changed` o `refresh()`. Está prohibido incrementar `artworkRefreshToken`. Solo se escribe en `pulso-web-cache-v1` (T26), vía `PlayerArtworkCache`.
+- **I2 · Solo claves existentes.** La clave de tarjeta es `albumArtworkKey({editionId, album: label, artist})`, como en `main.tsx:1912,1916`; la clave de fila es `artworkKeys.get(id)`, de `main.tsx:1608` y `:1330-1333`. Una consulta por tarjeta, con un representante determinista. El resultado se guarda como alias en las filas de esa tarjeta, sin sobrescribir.
+- **I3 · El agrupado no cambia.** `libraryAlbumCards` (clave, si está guardada, pistas), «Tus álbumes» y los grupos de álbum de `groupStorageDownloads` tienen que ser idénticos antes y después de la precarga. Las pistas que solo están en playlists o en Favoritos nunca crean tarjetas ni se unen a ellas.
+- **I4 · Prioridad de portadas:** manual u oculta > local o incrustada > catálogo > proveedor. Nunca se sobrescribe una de mayor prioridad.
+- **I5 · Aislamiento por cuenta.** `retire()` aborta y no deja escrituras posteriores.
+- **I6 · Sin conexión, sin red.** Pausa cuando la app está en segundo plano o la pestaña no es visible.
+- **I7 · Límites:** una tarea de red a la vez; 3,1 s entre consultas de metadatos; 2 imágenes como máximo a la vez; un 429 o 503 pausa al menos 60 s; como máximo 3 reintentos tras el intento inicial, a los 30 s, 2 min y 10 min (4 intentos en total; después del cuarto fallo transitorio, `exhausted`). No hay topes de escrituras ni de búsquedas aproximadas. Las búsquedas aproximadas tienen prioridad baja y solo corresponden a pistas sin catálogo exacto.
+- **I7 · Límites y capacidad proporcional de T26:** por cuenta, `needed` es el número de claves únicas de trabajo y alias. `high.count` y `providerHigh` son `max(800, ceil(needed*1.25)+50)`; `high.bytes` es `max(30 MiB, high.count*96 KiB)`; cada límite `low` es el 80 % de su `high`. Guardas superiores: 10.000 entradas y 600 MiB. Estas guardas solo limitan errores y no deben alcanzarse con bibliotecas reales. La precarga fija estos límites en memoria y en `PersistentArtwork` antes de guardar, para conservar todas las portadas de la biblioteca. Las búsquedas aproximadas solo corresponden a pistas sin catálogo exacto.
+- **I8 · Spotify excluido.** Una pista con `catalogChoice.source==='spotify'` no genera ninguna petición de red de precarga; también se excluyen registros heredados cuyo `catalogRelease.source==='spotify'` aunque no tengan `catalogChoice`.
+- **I9 · Sin interfaz nueva.**
+
+## Requisitos
+
+| ID | Requisito | Criterio de aceptación |
+|---|---|---|
+| **C-V75-01** | `catalogChoiceArtworkQuery` y respaldo en `readSongArtworkIdentity` | Se derivan consultas seguras desde `catalogChoice` de iTunes/MusicBrainz y se usa el respaldo descrito en el diseño sin escribir en la base local. |
+| **C-V75-02** | `PlayerArtwork` con `readArtwork(id,true)` | Una pista restaurada sin audio puede resolver su portada desde la identidad de catálogo; la prioridad manual/local se conserva. |
+| **C-V75-03** | `loadDetailed` | El proveedor distingue `hit`, `miss` y `transient` según los estados del diseño, mantiene el espaciador de 3.100 ms y conserva el contrato de `load()`. |
+| **C-V75-04** | `saveProvider` con alias | Una miniatura se genera una vez y se guarda bajo clave y alias válidos, con notificación a suscriptores y sin sobrescritura. |
+| **C-V75-05** | `buildArtworkPrefetchJobs` | Las tareas salen únicamente de claves de tarjeta/fila existentes, con representante determinista, Spotify y claves `[` excluidos, prioridad visible y sin mutar entradas ni cambiar el agrupado. |
+| **C-V75-06** | `ArtworkPrefetcher` | Precarga en serie desde cualquier pantalla con pausa por conectividad/visibilidad/actividad, lectura de portada local, caché de catálogo/proveedor, reintentos acotados y cancelación por `retire()`. No impone topes de escrituras ni de búsquedas aproximadas. No importa ni accede a los módulos de agrupado/descargas prohibidos en el diseño. |
+| **C-V75-07** | Concurrencia de 2 | `catalog-artwork.ts` no supera dos imágenes en vuelo. |
+| **C-V75-08** | Portadas sin abrir canciones, caché T26 y modo sin conexión | Las portadas elegibles aparecen en tarjetas y filas sin abrir canciones, quedan guardadas en `pulso-web-cache-v1` y siguen visibles sin conexión sin peticiones de red. |
+| **C-V75-09** | Capacidad T26 proporcional por cuenta | La precarga calcula los límites a partir de las claves únicas de trabajo y alias; 1.000 claves caben sin expulsiones. `artworkOverHighWater` y `selectArtworkEvictions` respetan límites explícitos. |
+
+**Criterio que sustituye C09 de T26:** Esta tarea sustituye para v75 el criterio T26 C09 "sin invocar PlayerArtworkProvider por fila": se permite una consulta en serie por cada clave visible existente, nunca por cada fila renderizada.
+
+## Matriz de aceptación
+
+Los resultados se deben registrar por separado para `6e1bd02` y el head de v75. Los casos de comportamiento deben fallar en la base y pasar en el head.
+
+### V75-U1 — `tests/unit/catalog-release.test.ts`
+
+`catalogChoiceArtworkQuery` devuelve consulta para iTunes (edición, `trackId`, `album:null`) y MusicBrainz; devuelve `null` con Spotify, lrclib, sin catálogo, `manualOverrides`, `duration` 0 o `null`, y `artist` `null`.
+
+### V75-U2 — `tests/unit/selected-song-artwork.test.ts`
+
+Una pista sin huella de audio y con `catalogChoice` devuelve la consulta sin abrir IndexedDB.
+
+### V75-U3 — `player-artwork-provider.test.ts`
+
+`loadDetailed` clasifica `hit`, `miss` y `transient` (404, 429, 503, red, JSON, MIME); `load` mantiene su contrato.
+
+### V75-U4 — `player-artwork-cache.test.ts`
+
+`saveProvider` con alias deja una entrada en memoria por clave, genera un solo thumbnail y avisa a los suscriptores.
+
+### V75-U5 — `tests/unit/artwork-prefetch-jobs.test.ts`
+
+- Una tarea por tarjeta, con representante determinista.
+- Las claves son subconjunto de las claves de tarjeta y fila, y los alias cumplen la regla.
+- Las pistas solo de playlist usan su propia clave de fila.
+- Spotify y claves que empiezan por `[` quedan excluidas; también las pistas heredadas que solo conservan `catalogRelease.source==='spotify'`.
+- Las visibles van primero.
+- Oráculo I3: la huella de `libraryAlbumCards` y de `groupStorageDownloads` es igual antes y después.
+- Control negativo: con las mismas 20 pistas de playlist y pertenencia `true` salen 20 tarjetas de una canción; con pertenencia `false` y la precarga, exactamente 2 tarjetas.
+
+### V75-U6 — `tests/unit/artwork-prefetch.test.ts`
+
+Con `PlayerArtworkCache` sin cuenta, el `PlayerArtworkProvider` real y un `fetcher` falso; los temporizadores de pausa y reintento se controlan con `mock.timers`:
+
+- 30 pistas en 6 ediciones dan 6 consultas y 6 imágenes.
+- Con portada en caché, portada local lista u oculta, hay 0 peticiones de red.
+- Sin conexión, hay 0 `fetch`; al volver `online`, se reanuda.
+- La pestaña oculta y la actividad ocupada pausan la cola; al volver a estar visible o inactiva, se reanuda.
+- Un 429 pausa al menos 60 s.
+- Hay un intento inicial y como máximo 3 reintentos transitorios, a los 30 s, 2 min y 10 min (4 intentos en total); un `miss` no se reintenta.
+- Tras `retire()`, no hay escrituras.
+- Con 1.000 claves, los límites calculados son al menos 1.000, `selectArtworkEvictions` no expulsa ninguna y las 1.000 tareas terminan; 61 búsquedas aproximadas también terminan. Solo hay una tarea a la vez.
+- La guarda de imports lee `artwork-prefetch*.ts` y comprueba ausencia de imports prohibidos, `indexedDB` y `objectStore(`.
+
+### V75-U7 — `catalog-artwork.test.ts`
+
+Nunca hay más de 2 imágenes en vuelo.
+
+### V75-U8 — `tests/unit/persistent-artwork-cache.test.ts`
+
+`artworkOverHighWater` y `selectArtworkEvictions` respetan el objeto `ArtworkLimits` recibido, incluidos sus watermarks `high` y `low`.
+
+### V75-B1 — `check-persistent-cache-main.mjs` (Chromium y WebKit)
+
+- Hay filas `[accountId,'provider:<clave>']` y sus alias; otra cuenta no ve nada.
+- Un `retire()` a mitad de la precarga deja 0 escrituras posteriores.
+- I1: el volcado de `tracks`, `playlists` y `settings` de `pulso-web-local-v1` antes y después (Blob comparados por tamaño y SHA-256) es idéntico.
+
+### V75-B2 — `tests/browser/artwork.ts`
+
+`PlayerArtwork` con una pista restaurada sin audio y `catalogChoice` de iTunes solicita `lookup?id=E`, muestra la portada y la guarda en T26. Con una ocultación manual, hace 0 consultas.
+
+### V75-R1 — `tests/integration/check-v75-covers-main.mjs` (Chromium y WebKit)
+
+Ejecuta sobre la app compilada con `installRequiredAccountFixture`, el SDK sintético de `playlist-full-download-*` y un catálogo en loopback.
+
+**Datos de la nube:**
+
+- Biblioteca: 10 pistas con `inLibrary:true`, 6 de la edición iTunes 9001 y 4 de la 9002.
+- Playlist «Mezcla»: 20 pistas con `inLibrary:false` (12 ediciones iTunes distintas, 3 de MusicBrainz, 2 de Spotify con `album:null` y 3 sin catálogo pero con etiqueta de álbum), más 2 entradas que apuntan a pistas de la 9001.
+- Un favorito fuera de Biblioteca, de la edición 9201.
+
+**Pasos:**
+
+1. Contexto vacío: iniciar sesión y sincronizar. Guardar S0 (tarjetas de Biblioteca → Álbumes con clave visible, título y número de canciones, y recuento de «Tus álbumes») y H0 (volcado de datos de agrupado).
+2. Descargar la playlist con el bot sintético; 5 audios llevan un ID3 `album` distinto del catálogo. Guardar S1 y H1; comprobar S1 = S0.
+3. Precargar sin abrir canciones. Las tarjetas y filas muestran imagen, salvo las 2 de Spotify, que siguen con `♪`; hay 15 consultas `lookup`, 3 búsquedas aproximadas para las 3 pistas sin catálogo exacto y como máximo 2 imágenes a la vez.
+4. Guardar S2 y H2. Comprobar S2 = S0: 2 tarjetas con las mismas claves y pistas, 0 tarjetas de una sola canción y el mismo recuento en Inicio; H2 = H1. En Gestionar descargas, comparar con S1 los grupos por clave y pistas: deben ser idénticos después de precargar, y ningún grupo de álbum puede contener solo pistas que pertenezcan a playlists o a Favoritos. Comprobar la fotografía obtenida; es esperable que aparezca el álbum 9001 con las pistas descargadas desde la playlist, además de la playlist y Favoritos si aplican. No se exige un número fijo de grupos porque `groupStorageDownloads` solo incluye álbumes cuyas pistas tienen audio local; el escenario no descarga pistas de la edición 9002.
+5. Todas las claves de portada esperadas por los trabajos y alias de la biblioteca de prueba están en `pulso-web-cache-v1` para esa cuenta; no queda ninguna portada elegible fuera de T26.
+6. Contexto sin conexión y recarga: las portadas siguen visibles con 0 peticiones.
+7. Con la cuenta B no se ven portadas de A.
+
+La prueba debe guardar evidencia en `.local/tmp/v75-covers-<id>/` y limpiar sus artefactos en `finally`.
+
+## Fuera de alcance y pendientes
+
+- Las portadas de Spotify en la precarga.
+- Sincronizar álbumes guardados o releases de Spotify; requiere esquema v2.
+- **Prueba física en iPhone: NO EJECUTADA.** Solo el propietario puede completar las 16 pruebas indicadas en `docs/guides/IPHONE-ACEPTACION.md`.
+
+## Registro de validación — 2026-12-01
+
+Registros y reportes resumidos: `.local/tmp/v75-20261201-01/`. Base exacta: `6e1bd028c989353a37b00de983d1c2b0afdc575e`.
+
+| Requisito | Base | Head |
+|---|---|---|
+| C-V75-01 · consulta de catálogo y respaldo | FAIL · U1/U2 | PASS · U1/U2 |
+| C-V75-02 · `PlayerArtwork` sin audio | FAIL · U2/B2 | PASS · U2/B2 |
+| C-V75-03 · resultados del proveedor | FAIL · U3 | PASS · U3 |
+| C-V75-04 · persistencia y alias | FAIL · U4 | PASS · U4 |
+| C-V75-05 · trabajos e invariantes de agrupado | FAIL · U5 | PASS · U5 |
+| C-V75-06 · precarga, pausas, reintentos y retiro | FAIL · U6/R1 | PASS · U6/R1 |
+| C-V75-07 · máximo 2 imágenes | FAIL · U7 | PASS · U7 |
+| C-V75-08 · caché T26 y uso offline | FAIL · B1/B2/R1 | PASS · B1/B2/R1 |
+| C-V75-09 · límites explícitos y capacidad proporcional | FAIL · U6/U8 | PASS · U6/U8 |
+
+| Prueba | Base | Head |
+|---|---|---|
+| U1 | FAIL · falta `catalogChoiceArtworkQuery` | PASS |
+| U2 | FAIL · identidad `null` | PASS |
+| U3 | FAIL · falta `loadDetailed` | PASS |
+| U4 | FAIL · alias no guardado | PASS |
+| U5 | FAIL · falta módulo `artwork-prefetch-jobs` | PASS · claves limitadas a las existentes, Spotify excluido y visibles primero |
+| U6 | FAIL · falta módulo `artwork-prefetch` | PASS |
+| U7 | FAIL · concurrencia 4 | PASS · concurrencia máxima 2 |
+| U8 | FAIL · no respeta límites explícitos | PASS |
+| B1 · `check-persistent-cache-main.mjs` | FAIL · build: módulo `artwork-prefetch` ausente | PASS · 28/28, ambos motores; I1 idéntico, cuenta B aislada, 0 escrituras tras `retire()` |
+| B2 · `tests/browser/artwork.ts` | FAIL · no muestra la portada, ambos motores | PASS · ambos motores |
+| R1 · `check-v75-covers-main.mjs` | FAIL · 0/2; falta `ArtworkPrefetcher`, tras S1 | PASS · 2/2, ambos motores |
+
+U1–U8 en conjunto: base 22/30 (8 fallos), head 37/37. El conjunto completo `artwork.ts` tuvo en base 26/33 Chromium y 21/33 WebKit; en head, 27/33 Chromium y 22/33 WebKit. B2 pasa en ambos motores en head. Los fallos restantes, ya presentes en base, fueron en Chromium `corrección manual + portada manual sobreviven dedup y reparación de audio`, `revisión stale rechazada y eliminación manual persiste en reimportación`, `reopen independiente conserva Blob/hash y detección de corrupción de settings`, `conflicto de relación al guardar resultado embedded no toca track`, `reparación explícita reemplaza/oculta registro dañado sin confiar versión/procedencia/revisión` y `acuse de commit de portada perdido: reopen confirma y retry stale conserva resultado`; en WebKit fueron `worker real importa ID3 Unicode y APIC PNG después del audio`, `corrupción de contenido con estructura válida falla decodificación real`, `corrección manual + portada manual sobreviven dedup y reparación de audio`, `revisión stale rechazada y eliminación manual persiste en reimportación`, `portada manual gana frente a extracción embedded concurrente`, `reopen independiente conserva Blob/hash y detección de corrupción de settings`, `reparación explícita reemplaza/oculta registro dañado sin confiar versión/procedencia/revisión`, `token reparador stale y cambio durante decode se rechazan incluso con misma revisión`, `reparación: hash/Blob/decode fuera de tx y CAS breve sin keepAlive`, `snapshot enorme/cíclico/profundo no obtiene token ni lee Blob gigante` y `acuse de commit de portada perdido: reopen confirma y retry stale conserva resultado`. Estos casos no los introduce v75.
+
+R1 en Chromium y WebKit: S0, S1 y S2 tienen las mismas 2 tarjetas, `Edición 9001` (6 pistas) y `Edición 9002` (4); ninguna tiene una sola canción. H1=H2: playlist `Mezcla` (22 pistas) y álbum local `Edición 9001` (2 pistas); sin cambios en datos de Biblioteca ni en Inicio. Las 21 claves de portada esperadas están en T26 (faltantes 0); hubo 15 `lookup`, 3 búsquedas aproximadas, máximo 1 imagen en vuelo, 21 filas de proveedor, 0 solicitudes offline y 0 portadas visibles de A en la cuenta B; las 2 pistas Spotify conservan `♪` y no generan consulta.
+
+| Verificación head | Resultado |
+|---|---|
+| `npm run check` | PASS · unitarias 1135/1135, servidor 88/88, Python 10/10 |
+| `npm run typecheck:tests` | PASS |
+| `npm run build` | PASS |
+| `check-persistent-cache-main.mjs` | PASS · 28/28 entre Chromium y WebKit |
+| `check-artwork-rows-dock.mjs` | PASS · 12/12 entre Chromium y WebKit |
+| `check-account-library-main.mjs` | PASS · 12/12 entre Chromium y WebKit, 0 peticiones externas |
+| `git diff --check` | PASS |
+| Engram `sync_odd_memory.py` y `--read-only` | PASS · 35 tareas, `FullContentVerified: true` |
+
+El fixture de `check-account-library-main.mjs` responde en loopback a las consultas iTunes de la nueva precarga; conserva bloqueadas las demás solicitudes externas. No hay desviaciones del diseño ni cambios en T26. La aceptación física en iPhone sigue **NO EJECUTADA**.
