@@ -62,3 +62,76 @@ test('clearMediaSessionState elimina metadata, playback, posición y las siete a
  assert.ok(calls.every(([,handler])=>handler===null));
  clearMediaSessionState(undefined);
 });
+
+test('artwork window bounds URLs and ignores stale resolutions',async()=>{
+ const {MediaSessionArtworkWindow}=await import('../../src/playback/media-session-artwork.ts');
+ const create=URL.createObjectURL,revoke=URL.revokeObjectURL,revoked:string[]=[];let count=0;
+ URL.createObjectURL=()=>`blob:test-${++count}`;URL.revokeObjectURL=url=>{revoked.push(url);};
+ try{
+  const window=new MediaSessionArtworkWindow(),blob=new Blob(['cover'],{type:'image/png'});
+  await window.retain(['a','b','c','d'],async()=>blob);
+  assert.ok(window.get('a'));assert.ok(window.get('c'));assert.equal(window.get('d'),undefined);
+  let resolve!:(blob:Blob|null)=>void;const pending=window.retain(['b','c','d'],id=>id==='d'?new Promise(done=>{resolve=done;}):Promise.resolve(blob));
+  assert.ok(revoked.includes('blob:test-1'));
+  window.clear();resolve(blob);await pending;
+  assert.equal(window.get('d'),undefined);assert.equal(revoked.length,3);
+ }finally{URL.createObjectURL=create;URL.revokeObjectURL=revoke;}
+});
+
+test('artwork window conserva portada precalentada y respeta ocultación hasta retirar la cuenta',async()=>{
+ const {MediaSessionArtworkWindow}=await import('../../src/playback/media-session-artwork.ts');
+ const create=URL.createObjectURL,revoke=URL.revokeObjectURL,revoked:string[]=[];let count=0;
+ URL.createObjectURL=()=>`blob:window-${++count}`;URL.revokeObjectURL=url=>{revoked.push(url);};
+ try{
+  const window=new MediaSessionArtworkWindow(),a=new Blob(['a']),b=new Blob(['b']);
+  await window.retain(['a','b'],async id=>id==='a'?a:b);
+  const next=window.get('b');assert.ok(next&&'image' in next);assert.equal(next.image.src,'blob:window-2');
+  await window.retain(['b','c','d'],async id=>id==='b'?b:'hidden');
+  assert.ok(revoked.includes('blob:window-1'));assert.deepEqual(window.get('c'),{hidden:true});
+  assert.deepEqual(window.fallback('c',a),{hidden:true},'la portada oculta bloquea la caché síncrona');
+  window.clear();assert.ok(revoked.includes('blob:window-2'));assert.equal(window.get('c'),undefined);
+ }finally{URL.createObjectURL=create;URL.revokeObjectURL=revoke;}
+});
+
+test('el pre-calentamiento respeta portada manual y usa caché antes de incrustada',async()=>{
+ const {resolveWindowArtwork}=await import('../../src/playback/media-session-artwork.ts');
+ type Read=Awaited<ReturnType<typeof import('../../src/library/artwork.ts').readArtwork>>;
+ const manual=new Blob(['manual']),embedded=new Blob(['embedded']),official=new Blob(['official']);let calls=0;
+ const ready=(blob:Blob,isManual:boolean)=>({state:'ready',manual:isManual,blob} as Read);
+ const readOfficial=async()=>{calls++;return official;},signal=new AbortController().signal;
+ assert.equal(await resolveWindowArtwork(async()=>ready(manual,true),readOfficial,signal),manual);assert.equal(calls,0);
+ assert.equal(await resolveWindowArtwork(async()=>({state:'omitted',manual:true} as Read),readOfficial,signal),'hidden');assert.equal(calls,0);
+ assert.equal(await resolveWindowArtwork(async()=>({state:'unavailable',revision:0,failureCode:'storage-failed'}),readOfficial,signal),'hidden');assert.equal(calls,0);
+ assert.equal(await resolveWindowArtwork(async()=>ready(embedded,false),readOfficial,signal),official);assert.equal(calls,1);
+ assert.equal(await resolveWindowArtwork(async()=>ready(embedded,false),async()=>undefined,signal),embedded);
+ assert.equal(await resolveWindowArtwork(async()=>ready(embedded,false),async()=>{throw Error('cache unavailable');},signal),embedded);
+});
+
+
+test('un fallback síncrono invalida resoluciones antiguas y mantiene el máximo de tres URL',async()=>{
+ const {MediaSessionArtworkWindow}=await import('../../src/playback/media-session-artwork.ts');
+ const create=URL.createObjectURL,revoke=URL.revokeObjectURL;let count=0;
+ URL.createObjectURL=()=>`blob:bounded-${++count}`;URL.revokeObjectURL=()=>{};
+ try{
+  const window=new MediaSessionArtworkWindow(),blob=new Blob(['x']);let resolve!:(value:Blob)=>void;
+  const pending=window.retain(['a','b','c'],id=>id==='c'?new Promise(done=>{resolve=done;}):Promise.resolve(blob));
+  await new Promise(done=>setTimeout(done,0));window.fallback('d',blob);resolve(blob);await pending;
+  assert.equal(window.get('c'),undefined);assert.ok(window.get('d'));assert.equal(['a','b','c','d'].filter(id=>window.get(id)).length,3);window.clear();
+ }finally{URL.createObjectURL=create;URL.revokeObjectURL=revoke;}
+});
+
+
+test('un fallback para la pista actual no cancela la ocultación manual pendiente',async()=>{
+ const {MediaSessionArtworkWindow}=await import('../../src/playback/media-session-artwork.ts');
+ const create=URL.createObjectURL,revoke=URL.revokeObjectURL;URL.createObjectURL=()=> 'blob:pending';URL.revokeObjectURL=()=>{};
+ try{const window=new MediaSessionArtworkWindow();let resolve!:(value:'hidden')=>void;const pending=window.retain(['a'],()=>new Promise(done=>{resolve=done;}));window.fallback('a',new Blob(['x']));resolve('hidden');await pending;assert.deepEqual(window.get('a'),{hidden:true});window.clear();}
+ finally{URL.createObjectURL=create;URL.revokeObjectURL=revoke;}
+});
+
+
+test('la primera metadata de B usa portada precalentada y una ocultación no consulta caché',async()=>{
+ const {MediaSessionArtworkWindow,mediaSessionImages}=await import('../../src/playback/media-session-artwork.ts');
+ const create=URL.createObjectURL,revoke=URL.revokeObjectURL;let count=0,reads=0;URL.createObjectURL=()=>`blob:metadata-${++count}`;URL.revokeObjectURL=()=>{};
+ try{const window=new MediaSessionArtworkWindow(),a=new Blob(['a']),b=new Blob(['b']);await window.retain(['a','b','hidden'],async id=>id==='hidden'?'hidden':id==='a'?a:b);const cached=()=>{reads++;return b;};const writes=[{title:'A',artwork:mediaSessionImages(window,'a',undefined,cached)},{title:'B',artwork:mediaSessionImages(window,'b',undefined,cached)}];assert.equal(writes[1].artwork.length,1);assert.equal(writes[1].artwork[0].src,'blob:metadata-2');assert.deepEqual(mediaSessionImages(window,'hidden',undefined,cached),[]);assert.equal(reads,0);window.clear();}
+ finally{URL.createObjectURL=create;URL.revokeObjectURL=revoke;}
+});

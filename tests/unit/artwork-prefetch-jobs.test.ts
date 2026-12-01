@@ -62,8 +62,8 @@ test('V75-U5 · trabajos deterministas, claves permitidas y precedencia visible 
  assert.equal(first.catalogUrl,catalogCovers.get(library[0].id));
  assert.deepEqual(first.aliasKeys,library.slice(0,6).map(row=>rowKeys.get(row.id)).filter((key):key is string=>!!key&&key!==cardKey(cards[0])));
  assert.ok(first.aliasKeys.includes('[legacy-key]'));
- assert.ok(!jobs.some(job=>job.trackIds.some(id=>trackIndex.get(id)?.catalogChoice?.source==='spotify')),'Spotify excluido de tareas y alias');
- assert.ok(!jobs.some(job=>job.trackIds.includes(spotifyReleaseOnly.id)),'Spotify antiguo excluido aunque solo tenga catalogRelease');
+ assert.ok(jobs.some(job=>job.trackIds.some(id=>trackIndex.get(id)?.catalogChoice?.source==='spotify')),'Spotify sin portada se precarga');
+ assert.ok(jobs.some(job=>job.trackIds.includes(spotifyReleaseOnly.id)),'Spotify antiguo se precarga');
  assert.ok(jobs.some(job=>job.trackIds.includes(playlistTracks[0].id)&&job.key===rowKeys.get(playlistTracks[0].id)),'pista solo de playlist usa su propia clave de fila');
  assert.equal(jobs.find(job=>job.key===rowKeys.get(playlistTracks[17].id))?.tier,'visible');
  assert.ok(jobs.some(job=>job.query?.musicbrainzReleaseId),'MusicBrainz mantiene su consulta exacta');
@@ -85,13 +85,13 @@ test('T41 · YouTube y restauración sin álbum usan su identidad de pista',()=>
   catalogCovers:new Map(),tracks:new Map(tracks.map(track=>[track.id,track])),
   looseTrackIds:tracks.map(track=>track.id),visibleCardKeys:new Set(),visibleTrackIds:new Set(),
  });
- assert.deepEqual(jobs.map(job=>job.key),[youtube,restored,anonymous].map(track=>sharedArtworkKey(track)));
+ assert.deepEqual(jobs.map(job=>job.key),[youtube,restored,spotify,anonymous].map(track=>sharedArtworkKey(track)));
  assert.ok(jobs.every(job=>job.key.startsWith('[')&&job.aliasKeys.length===0));
  for(const [index,track] of [youtube,restored].entries()){
   assert.equal(jobs[index].fuzzy,true);
   assert.deepEqual(jobs[index].query,{title:track.title,artist:track.artist,album:null,durationSeconds:track.duration||null});
  }
- assert.equal(jobs[2].query,null);
+ assert.equal(jobs[3].query,null);
 });
 
 test('T42 precarga pista Spotify sin publicación sin alterar sus metadatos',()=>{

@@ -348,7 +348,7 @@ try{
     assert.equal(await page.locator(rowFor('Portada oculta')).count(),0);
     assert.ok((await inspect(page))?.artwork.some(x=>x.artworkKey.includes('/catalog/')));
    });
-   await check('C04 · la portada incrustada gana incluso en una vista de edición',async()=>{
+   await check('C04 · catálogo gana a incrustada y manual oculta se respeta',async()=>{
     const cover=await newPage();
     try{
      await cover.goto(origin+'/'+fixture);
@@ -356,9 +356,10 @@ try{
      await cover.evaluate(([visible,hidden])=>window.showEmbedded(visible,hidden),[ids['Portada manual'],ids['Portada oculta']]);
      await cover.locator('.embedded img').waitFor();
      await cover.locator('.hidden').waitFor({state:'attached'});
-     assert.deepEqual(await color(cover,'.embedded img'),[20,60,230]);
+     await cover.waitForFunction(()=>{const img=document.querySelector('.embedded img');if(!(img instanceof HTMLImageElement)||!img.complete||!img.naturalWidth)return false;const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3).join(',')==='20,200,70';});
+     assert.deepEqual(await color(cover,'.embedded img'),[20,200,70]);
      assert.equal(await cover.locator('.hidden img').count(),0);
-     assert.equal(requests.length,from);
+     assert.ok(requests.length>from);
     }finally{await cover.close();}
    });
    await check('V64-07 · precarga en una transacción',async()=>{

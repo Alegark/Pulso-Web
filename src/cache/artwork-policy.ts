@@ -14,9 +14,10 @@ export function artworkFreshness(fetchedAt:number,now:number,online:boolean):'fr
  return age<90*day?'stale':'expired';
 }
 
-export function artworkPriority(local:{state:string;manual?:boolean}):'local'|'hidden'|'remote'{
- if(local.state==='ready')return 'local';
- return local.state==='unavailable'||local.manual?'hidden':'remote';
+export function artworkPriority(local:{state:string;manual?:boolean}):'local'|'hidden'|'fallback'|'remote'{
+ if(local.manual)return local.state==='ready'?'local':'hidden';
+ if(local.state==='unavailable')return 'hidden';
+ return local.state==='ready'?'fallback':'remote';
 }
 
 export function artworkAccountBounds(accountId:string):[IDBValidKey[],IDBValidKey[]]{

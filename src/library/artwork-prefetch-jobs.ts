@@ -42,7 +42,7 @@ export function buildArtworkPrefetchJobs(i:ArtworkPrefetchInputs):PrefetchJob[]{
  const loose=new Map<string,PrefetchJob>();
  for(const id of [...new Set(i.looseTrackIds)]){
   const track=i.tracks.get(id),key=i.rowKeys.get(id);
-  if(!track||!key||claimed.has(id)||cardKeys.has(key)||isSpotifyTrack(track)&&!!track.catalogRelease)continue;
+  if(!track||!key||claimed.has(id)||cardKeys.has(key))continue;
   let job=loose.get(key);
   const exact=isSpotifyTrack(track)?null:catalogChoiceArtworkQuery(track);
   const album=isSpotifyTrack(track)?null:displayTrackAlbum(track);

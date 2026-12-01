@@ -48,13 +48,13 @@ export function CatalogArtwork({url,trackId,className,fallback='♪',enabled=tru
    if(trackId){
     const local=await readArtwork(trackId,!!(imageUrl||identity));
     if(!active())return true;
-    if(local.state==='ready'){publish(local.blob);return true;}
+    if(local.state==='ready'){if(local.manual){publish(local.blob);return true;}if(!published)publish(local.blob);}
     if(artworkPriority(local)==='hidden'&&!(allowFallbackOnUnavailable&&!('manual' in local&&local.manual)&&local.state==='unavailable')){revokeAll();setView(null);return true;}
    }
    for(const candidateId of [...new Set(fallbackTrackIds??[])].filter(id=>id!==trackId).slice(0,6)){
     const candidate=await readArtwork(candidateId,true);
     if(!active())return true;
-    if(candidate.state==='ready'){publish(candidate.blob);return true;}
+    if(candidate.state==='ready'){if(candidate.manual){publish(candidate.blob);return true;}if(!published)publish(candidate.blob);}
    }
    return false;
   };

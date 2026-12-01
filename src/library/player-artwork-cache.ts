@@ -95,6 +95,11 @@ export class PlayerArtworkCache {
   for(const [key,entry] of stored)if(!this.entries.has(key))this.remember(key,entry,false);
  }
 
+ async readCatalog(key:string):Promise<Blob|undefined>{
+  const entry=await this.read(key);
+  return !this.signal.aborted&&entry&&artworkFreshness(entry.fetchedAt,Date.now(),online())!=='expired'?entry.blob:undefined;
+ }
+
  async readProvider(key:string):Promise<ProviderEntry|undefined>{
   const entry=await this.read(providerKey(key),key);
   if(!this.signal.aborted&&entry?.album&&artworkFreshness(entry.fetchedAt,Date.now(),online())!=='expired')return entry as ProviderEntry;

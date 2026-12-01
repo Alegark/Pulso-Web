@@ -9,6 +9,17 @@ export type ProviderOutcome={state:'hit';album:string;image:ValidatedArtwork}|{s
 const clean = (s:string) => s.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('en-US');
 const youtubeTitle=(s:string)=>{for(let i=0;i<20;i++){const next=s.replace(/\s*[\[(]\s*(?:official (?:music )?video|official audio|official lyric video|lyric video|lyrics|visualizer|audio|hd|4k)\s*[\])]\s*$/iu,'').trim();if(next===s)return next;s=next;}return s;};
 const youtubeArtist=(s:string)=>s.replace(/\s+-\s*topic\s*$/iu,'').trim();
+const remaster=/(?:\s*[\[(]\s*(?:(?:\d{4}\s+)?(?:[\p{L}\d]+\s+){0,3}remaster(?:ed)?(?:\s+\d{4})?)\s*[\])]\s*|\s+-\s+(?:(?:\d{4}\s+)?(?:[\p{L}\d]+\s+){0,3}remaster(?:ed)?(?:\s+\d{4})?)\s*)$/iu;
+const collaboration=/\s*[\[(]\s*(?:feat\.?|ft\.?|with)\s+[^\])]+[\])]\s*$/iu;
+const musicalVersion=/\b(?:live|remix|acoustic|demo|instrumental|alternate|backing|unplugged|cover|radio|single|edit|version|mix|take|rehearsal|karaoke)\b/iu;
+function studioTitle(value:string){
+ let result=youtubeTitle(value);
+ while(true){const match=result.match(remaster);if(!match||musicalVersion.test(match[0]))return clean(result);result=result.slice(0,match.index).trim();}
+}
+export function isCompilationAlbumName(album:string):boolean{
+ return /\b(?:greatest hits|(?:the )?(?:very )?best of|the hits|hits\/the b-sides|the classics|the essentials?|essentials|anthology|(?:ultimate |platinum |gold |singles |complete )?collection|the highlights|number ones|masterpieces|19\d\d to 19\d\d|\d{4}\s*[-–]\s*\d{4})\b|(?:^|\s)#1s?\b/iu.test(album);
+}
+export const isCompilationAlbum=isCompilationAlbumName;
 const validText = (s:unknown):s is string => typeof s==='string' && s.trim().length>0 && s.length<=300;
 const hosts = new Set(['is1-ssl.mzstatic.com','is2-ssl.mzstatic.com','is3-ssl.mzstatic.com','is4-ssl.mzstatic.com','is5-ssl.mzstatic.com']);
 export function artworkUrl(value:unknown):string|null {
@@ -51,16 +62,19 @@ function findPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit:number):Playe
  if(!data||typeof data!=='object'||Array.isArray(data))return invalid;
  const d=data as Record<string,unknown>;
  if(!Array.isArray(d.results)||d.results.length>limit||d.resultCount!==d.results.length)return invalid;
- const matches: {id:number;album:string;url:string;released:number;duration:number;compilation:boolean}[]=[];
- for(const item of d.results){
+ const matches: {id:number;album:string;url:string;released:number;duration:number;compilation:boolean;featured:boolean;index:number}[]=[];
+ for(const [index,item] of d.results.entries()){
   if(!item||typeof item!=='object'||Array.isArray(item))return invalid;
   const r=item as Record<string,unknown>;
   if(r.wrapperType!=='track'||r.kind!=='song'||!validText(r.trackName)||!validText(r.artistName))continue;
   if(q.editionId!==undefined&&(r.collectionId!==q.editionId||r.trackId!==q.trackId))continue;
   const artist=(v:string)=>clean(q.editionId===undefined?youtubeArtist(v):v);
-  const title=(v:string)=>clean(q.editionId===undefined?youtubeTitle(v):v);
-  const creditMatches=artist(r.artistName)===artist(q.artist)||q.editionId===undefined&&q.album!==null&&validText(r.collectionArtistName)&&artist(r.collectionArtistName)===artist(q.artist);
-  if(title(r.trackName)!==title(q.title)||!creditMatches)continue;
+  const queryArtist=artist(q.artist),resultArtist=artist(r.artistName);
+  const creditMatches=resultArtist===queryArtist||q.editionId===undefined&&(!/\s(?:&|and)\s/u.test(queryArtist)&&(resultArtist.startsWith(queryArtist+' & ')||resultArtist.startsWith(queryArtist+' and '))||q.album!==null&&validText(r.collectionArtistName)&&artist(r.collectionArtistName)===queryArtist);
+  const queryTitle=q.editionId===undefined?studioTitle(q.title):clean(q.title);
+  let resultTitle=q.editionId===undefined?studioTitle(r.trackName):clean(r.trackName);
+  if(q.editionId===undefined&&!collaboration.test(queryTitle))resultTitle=studioTitle(resultTitle.replace(collaboration,''));
+  if(resultTitle!==queryTitle||!creditMatches)continue;
   if(q.durationSeconds!==null&&(typeof r.trackTimeMillis!=='number'||!Number.isFinite(r.trackTimeMillis)||Math.abs(r.trackTimeMillis/1000-q.durationSeconds)>5))continue;
   if(!validText(r.collectionName)||q.album!==null&&clean(r.collectionName)!==clean(q.album))continue;
   const url=artworkImageUrl(r.artworkUrl100);
@@ -68,14 +82,24 @@ function findPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit:number):Playe
   const date=typeof r.releaseDate==='string'?Date.parse(r.releaseDate):NaN;
   matches.push({id:r.collectionId as number,album:r.collectionName,url,released:Number.isFinite(date)?date:Infinity,
    duration:typeof r.trackTimeMillis==='number'?r.trackTimeMillis:NaN,
-   compilation:typeof r.collectionArtistName==='string'&&!!r.collectionArtistName.trim()&&artist(r.collectionArtistName)!==artist(q.artist)});
+   compilation:isCompilationAlbum(r.collectionName)||typeof r.collectionArtistName==='string'&&!!r.collectionArtistName.trim()&&artist(r.collectionArtistName)!==artist(q.artist)&&artist(r.collectionArtistName)!==artist(r.artistName),featured:collaboration.test(r.trackName),index});
  }
  if(!matches.length)return undefined;
  const chooseEdition=q.album===null&&q.editionId===undefined;
  const multipleCollections=matches.some(match=>match.id!==matches[0].id);
- const candidates=chooseEdition&&multipleCollections?matches.filter(match=>!match.compilation):matches;
- if(!candidates.length)return null;
- if(chooseEdition)candidates.sort((a,b)=>(a.released-b.released)||a.id-b.id);
+ const shortRelease=(album:string)=>/\s-\s(?:single|ep)\s*$/iu.test(album);
+ const special=(album:string)=>/[\[(](?:super deluxe|deluxe|expanded|anniversary)\b/iu.test(album);
+ const base=(album:string)=>clean(album.replace(/\s*[\[(](?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|super deluxe.*|deluxe.*|expanded.*|anniversary.*)[\])]\s*$/iu,''));
+ let candidates=matches;
+ if(chooseEdition){
+  const plain=candidates.filter(m=>!m.featured);if(plain.length)candidates=plain;
+  const nonCompilations=candidates.filter(m=>!m.compilation);if(multipleCollections&&nonCompilations.length)candidates=nonCompilations;
+  const hasNamedAlbum=candidates.some(m=>!shortRelease(m.album)&&base(m.album)!==clean(youtubeArtist(q.artist)));
+  candidates.sort((a,b)=>Number(shortRelease(a.album))-Number(shortRelease(b.album))||
+   (hasNamedAlbum?Number(base(a.album)===clean(youtubeArtist(q.artist)))-Number(base(b.album)===clean(youtubeArtist(q.artist))):0)||
+   (base(a.album)===base(b.album)?Number(special(a.album))-Number(special(b.album)):0)||
+   (a.released-b.released)||Number(special(a.album))-Number(special(b.album))||a.index-b.index);
+ }
  const first=candidates[0];
  if(q.durationSeconds===null&&candidates.some(match=>match.id!==first.id)&&
   candidates.some(match=>!Number.isFinite(match.duration)||Math.abs(match.duration-first.duration)>5000))return null;

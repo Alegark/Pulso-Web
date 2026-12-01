@@ -1,4 +1,6 @@
 import {clearCatalogArtworkCaches} from './library/catalog-artwork';
+import {readArtwork} from './library/artwork';
+import {MediaSessionArtworkWindow,mediaSessionImages,resolveWindowArtwork} from './playback/media-session-artwork';
 import {clearSearchCaches} from './library/search-caches';
 import type {TrackMenuHost} from './ui/track-menu-host';
 import {albumCoordinator} from './library/album-download';
@@ -1111,6 +1113,8 @@ function schedulePositionSave(change:'state'|'progress'){
 }
 let mediaSessionIdentity:string|null=null;
 let mediaSessionArtwork:{trackId:string;image:MediaImage}|null=null;
+const mediaSessionArtworkWindow=new MediaSessionArtworkWindow();
+let mediaSessionArtworkKeys:ReadonlyMap<string,string>=new Map();
 let mediaSessionEntryId:string|null=null;
 let mediaSessionPositionSyncAt=0;
 let mediaSessionPositionDuration:number|null=null;
@@ -1140,7 +1144,7 @@ function updateMediaSessionPosition(track:Track|undefined,force=false):boolean{
 function syncMediaSession(force=false,rebind=false){
  if(!('mediaSession'in navigator)||!owner)return;
  const track=tracks.find(t=>t.id===player.current?.trackId);
- const metadata=player.current?{title:player.current.title,artist:track?.artist??'Artista desconocido',album:track?displayTrackAlbum(track)??'':'',artwork:mediaSessionArtwork?.trackId===player.current.trackId?[mediaSessionArtwork.image]:[]}:null,key=JSON.stringify(metadata);
+ const metadata=player.current?{title:player.current.title,artist:track?.artist??'Artista desconocido',album:track?displayTrackAlbum(track)??'':'',artwork:mediaSessionImages(mediaSessionArtworkWindow,player.current.trackId,mediaSessionArtwork?.trackId===player.current.trackId?mediaSessionArtwork.image:undefined,()=>{if(!track)return undefined;const key=mediaSessionArtworkKeys.get(track.id)??sharedArtworkKey(track);return artworkCache.get(key)?.blob;})}:null,key=JSON.stringify(metadata);
  const metadataChanged=key!==mediaSessionIdentity;
  if(metadataChanged){navigator.mediaSession.metadata=metadata?new MediaMetadata(metadata):null;mediaSessionIdentity=key;}
  const state=mediaSessionPlaybackState(player.state,player.activeIntent,!!player.current);if(navigator.mediaSession.playbackState!==state)navigator.mediaSession.playbackState=state;
@@ -1310,6 +1314,9 @@ let artworkPrefetcher:ArtworkPrefetcher|null=null;
 function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),idle:()=>!busy&&!prefetchPausedBySettings&&!collectionGate&&!botImportActive&&!albumCoordinator.running&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}
 function artworkAccountBoundary(next:string|null,status:ReturnType<typeof accountController.getSnapshot>['status']){
  if(next===artworkAccount&&!artworkCache.signal.aborted)return;
+ mediaSessionArtworkWindow.clear();
+ mediaSessionArtworkKeys=new Map();
+ mediaSessionArtwork=null;
  artworkCache.retire();
  // Cross-tab notifications temporarily clear the principal while rechecking it.
  if(!next&&status==='checking')return;
@@ -1462,7 +1469,7 @@ function App(){
  const collectionController=React.useMemo(()=>{const reason=`collection-removal:${collectionKey}:${crypto.randomUUID()}`;return createCollectionRemovalController({activity:control.activity,
   canStart:()=>collectionKey===removalScopeKey()&&owner&&!busy&&!copyRemovalBlocked()&&!queueForeignBlocked()&&!botImportActive&&!deferredQueueRestore&&sourceReview.canPrepare()&&control.activity.idle,
   captureRaw:captureRemovalRaw,evictFromQueue,
-  clearExtraCaches:async()=>{const id=accountController.getSnapshot().user?.id;if(!id)return false;const ok=await purgeArtworkAccount(id);if(accountController.getSnapshot().user?.id!==id)return false;artworkCache.retire();artworkCache=new PlayerArtworkCache(id);artworkRefreshToken++;clearCatalogArtworkCaches();clearSearchCaches();emit();return ok;},
+  clearExtraCaches:async()=>{const id=accountController.getSnapshot().user?.id;if(!id)return false;const ok=await purgeArtworkAccount(id);if(accountController.getSnapshot().user?.id!==id)return false;mediaSessionArtworkWindow.clear();artworkCache.retire();artworkCache=new PlayerArtworkCache(id);artworkRefreshToken++;clearCatalogArtworkCaches();clearSearchCaches();emit();return ok;},
   gate:active=>{if(active){if(collectionKey!==removalScopeKey())return;collectionGate=collectionKey;control.activity.block(reason,true);}else{control.activity.block(reason,false);if(collectionGate===collectionKey)collectionGate=null;}emit();},
   reserve:target=>{control.activity.block(reason,false);try{return sourceReview.reserve(target);}finally{control.activity.block(reason,true);}},refresh:()=>refresh(true,false,null),
   adopt:snapshot=>{if(collectionKey!==removalScopeKey())return;copyRemovalStartup={key:collectionKey,snapshot};++removalRecoveryEpoch;setCopyRemovalBlocking(collectionKey,snapshot.unknown||snapshot.pending.length>0,true);},
@@ -1617,10 +1624,26 @@ function App(){
  const catalogCovers=albumArtwork.covers;
  const artworkKeys=React.useMemo(()=>new Map(tracks.map(track=>[track.id,sharedArtworkKey(track,albumArtwork.editions.get(track.id))])),[tracks,albumArtwork]);
  const artworkIdentity=React.useMemo(()=>({keys:artworkKeys,revision:artworkRefreshToken}),[artworkKeys,artworkRefreshToken]);
+ React.useEffect(()=>{mediaSessionArtworkKeys=artworkKeys;},[artworkKeys]);
  const artworkProvider=React.useMemo(()=>new PlayerArtworkProvider((...args)=>fetch(...args)),[accountEpoch,account.user?.id]);
  const trackIndex=React.useMemo(()=>new Map(tracks.map(t=>[t.id,t])),[tracks]);
  const currentEntryId=player.current?.id,currentTrack=player.current?trackIndex.get(player.current.trackId):undefined;
  const currentArtworkKey=currentTrack?artworkKeys.get(currentTrack.id):undefined;
+ React.useEffect(()=>{
+  if(!owner||!player.current){mediaSessionArtworkWindow.clear();return;}
+  const cache=artworkCache,order=player.shuffleOrder??player.entries.map(entry=>entry.id);
+  const position=order.indexOf(player.current.id),previous=player.entries.find(entry=>entry.id===order[position-1]);
+  const ids=[player.current.trackId,player.entries[player.following()]?.trackId,previous?.trackId].filter((id):id is string=>!!id);
+  const retire=()=>mediaSessionArtworkWindow.clear();cache.signal.addEventListener('abort',retire,{once:true});
+  void mediaSessionArtworkWindow.retain(ids,async id=>{
+   return resolveWindowArtwork(()=>readArtwork(id,true),async()=>{
+    const url=catalogCovers.get(id),key=artworkKeys.get(id),catalogKey=url?catalogArtworkKey(url):null;
+    let catalog:Blob|undefined;try{if(catalogKey)catalog=await cache.readCatalog(catalogKey);}catch{/* Try provider cache if catalog storage is unavailable. */}
+    return catalog??(key?(await cache.readProvider(key))?.blob:undefined);
+   },cache.signal);
+  },()=>{if(!cache.signal.aborted)syncMediaSession();});
+  return()=>cache.signal.removeEventListener('abort',retire);
+ },[currentEntryId,owner,player.queueEpoch,player.shuffleOrder,player.repeat,artworkCache,artworkKeys,catalogCovers,artworkRefreshToken]);
  React.useEffect(()=>{syncMediaSession();},[currentEntryId,currentTrack,owner,player.state]);
  const [playerOrganization,setPlayerOrganization]=React.useState<{entryId:string;pending:boolean;message:string}|null>(null);
  const playerOrganizationFlight=React.useRef(false);

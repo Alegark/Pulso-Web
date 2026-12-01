@@ -38,9 +38,9 @@ export function PlayerArtwork({provider,activity,trackId,title,artist,album,dura
    const local=await readArtwork(trackId,true);
    if(!active())return true;
    const priority=artworkPriority(local);
-   if(local.state==='ready')publish(local.blob);
+   if(local.state==='ready'&&(priority==='local'||!displayed))publish(local.blob);
    if(priority==='hidden'){revoke();setView(null);}
-   return priority!=='remote';
+   return priority==='local'||priority==='hidden';
   };
   const publishRemote=async(blob:Blob,album?:string)=>{
    if(!active()||await localWins())return;

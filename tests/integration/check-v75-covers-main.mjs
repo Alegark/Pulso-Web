@@ -124,7 +124,7 @@ async function runEngine(engine,launcher,origin){
     const term=(url.searchParams.get('term')??'').toLocaleLowerCase();
     const track=cloudA.document.tracks.find(row=>row.title.toLocaleLowerCase()===term.split(' ').slice(0,-1).join(' ')||`${row.title} ${row.artist}`.toLocaleLowerCase()===term);
     const rows=track?[result(track)]:[];
-    if(track?.id===cloudA.noAlbum[6].id)rows.unshift({...rows[0],collectionId:99999,
+    if(track?.id===cloudA.noAlbum[6].id)rows.unshift({...rows[0],collectionId:99999,collectionName:'Greatest Hits',
      artworkUrl100:'https://is1-ssl.mzstatic.com/image/thumb/Music/v75/99999/100x100bb.png'});
     return route.fulfill({json:{resultCount:rows.length,results:rows}});
    }
@@ -209,7 +209,7 @@ async function runEngine(engine,launcher,origin){
   engineReport.maxImages=maxImages;assert.ok(engineReport.fuzzyCount===12);assert.ok(engineReport.maxImages<=2);
   const images=queries.filter(row=>row.kind==='image').map(row=>row.url);
   assert.equal(images.length,30);assert.equal(new Set(images).size,30,'cada imagen se solicita una sola vez');
-  assert.ok(!images.some(url=>url.includes('99999')),'el empate elige la colección menor');
+  assert.ok(!images.some(url=>url.includes('99999')),'descarta el recopilatorio y elige el álbum de estudio');
   assert.ok(images.some(url=>decodeURIComponent(url).includes('/9606/')));
   assert.deepEqual(queries.filter(row=>row.kind==='fuzzy').map(row=>row.term).sort(),[
    'Playlist 16 Intérprete 16','Playlist 17 Intérprete 17','Playlist 18 Intérprete 18','Playlist 19 Intérprete 19','Playlist 20 Intérprete 20',

@@ -64,7 +64,7 @@ test('V75-U6 · caché existente y portada local lista u oculta evitan red',asyn
   const localCache=new PlayerArtworkCache(),localProvider=fakeProvider(()=>({state:'miss'}));
   const readLocal=async()=>state==='ready'?{state:'ready',revision:1,manual:false,provenance:'embedded-id3',blob:image.blob}:{state:'absent',revision:1,manual:true};
   const prefetcher=new ArtworkPrefetcher({cache:localCache,provider:localProvider,readLocal,fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
-  prefetcher.schedule([job(state==='ready'?2:3,{trackIds:['local-a','local-b']})]);await prefetcher.resume();assert.equal(localProvider.calls,0);
+  prefetcher.schedule([job(state==='ready'?2:3,{trackIds:['local-a','local-b']})]);await prefetcher.resume();assert.equal(localProvider.calls,state==='ready'?1:0);
   prefetcher.dispose();localCache.retire();
  }
  }finally{globalThis.createImageBitmap=originalBitmap;}
@@ -173,7 +173,7 @@ test('M2 · primary y alias completos en T26 evitan readLocal, validación, SHA,
  try{
   prefetcher.schedule([job(8801,{aliasKeys:['row:8801']}),{...job(8802),catalogUrl}]);await prefetcher.resume();
   assert.deepEqual({diskReads,localReads,providerCalls,writes,touches,digestCalls,notifications},
-   {diskReads:3,localReads:0,providerCalls:0,writes:0,touches:0,digestCalls:0,notifications:0});
+   {diskReads:4,localReads:0,providerCalls:0,writes:0,touches:0,digestCalls:0,notifications:0});
  }finally{
   globalThis.crypto.subtle.digest=originalDigest;globalThis.createImageBitmap=originalBitmap;prefetcher.dispose();cache.retire();
  }
@@ -213,7 +213,7 @@ test('T40 R3 · las pistas locales se leen en serie hasta la primera sin portada
   const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:async id=>{
    reads.push(id);peak=Math.max(peak,++active);
    await Promise.resolve();active--;
-   return {state:!allReady&&id==='2'?'unrecorded':'ready'};
+   return !allReady&&id==='2'?{state:'unrecorded'}:{state:'ready',manual:true};
   }});
   try{
    prefetcher.schedule([job(8830,{trackIds:['1','2','3','4','5']})]);await prefetcher.resume();
@@ -279,7 +279,7 @@ test('T41 · los misses sobreviven otra cola y otra sesión hasta los siete día
  let session=open();
  try{
   session.prefetcher.schedule(jobs);await session.prefetcher.resume();
-  assert.deepEqual([...stored],[[key,{until:now+ttl,signature:JSON.stringify(jobs[0].query)}]]);
+  assert.deepEqual([...stored],[[key,{until:now+ttl,signature:'v2:'+JSON.stringify(jobs[0].query)}]]);
   assert.equal(writes,1);
   session.prefetcher.schedule([...jobs].reverse());await session.prefetcher.resume();
   assert.equal(provider.calls,2);
@@ -291,7 +291,7 @@ test('T41 · los misses sobreviven otra cola y otra sesión hasta los siete día
   session.close();session=open();now++;
   session.prefetcher.schedule(jobs);await session.prefetcher.resume();
   assert.equal(provider.calls,5);
-  assert.deepEqual([...stored],[[key,{until:now+ttl,signature:JSON.stringify(jobs[0].query)}]]);
+  assert.deepEqual([...stored],[[key,{until:now+ttl,signature:'v2:'+JSON.stringify(jobs[0].query)}]]);
   session.prefetcher.schedule([]);await session.prefetcher.resume();
   assert.equal(stored.size,1);
  }finally{session.close();}
@@ -317,9 +317,9 @@ test('T41 · descargar cambia la protección y consulta la duración solo sin po
    downloaded=true;
    const updated={...track,assetId:'asset:4',duration:215};
    prefetcher.schedule(build(updated));await prefetcher.resume();
-   assert.deepEqual(durations,embedded?[]:[215]);
+   assert.deepEqual(durations,[215]);
    assert.deepEqual(protectedKeys,[[sharedArtworkKey(track)],[sharedArtworkKey(updated)]]);
-   assert.equal(prefetcher.stats.outcomes[sharedArtworkKey(updated)],embedded?'skipped':'miss');
+   assert.equal(prefetcher.stats.outcomes[sharedArtworkKey(updated)],'miss');
   }finally{prefetcher.dispose();cache.retire();}
  }
 });
@@ -398,7 +398,7 @@ test('T41-B3 · la cola vacía no lee ni poda el miss vigente',async()=>{
  const pending=job(1),cachedUntil=Date.now()+60_000;
  let reads=0;
  const cache=new PlayerArtworkCache(),provider=fakeProvider(()=>({state:'hit',album:'Disco',image}));
- const misses=new Map([[pending.key,{until:cachedUntil,signature:JSON.stringify(pending.query)}]]);
+ const misses=new Map([[pending.key,{until:cachedUntil,signature:'v2:'+JSON.stringify(pending.query)}]]);
  cache.providerMisses=async keys=>{
   reads++;
   if(!keys.size)misses.clear();

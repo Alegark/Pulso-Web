@@ -39,7 +39,7 @@ test('C03/C05 · persistent covers remain usable offline after expiry and fresh 
 });
 test('C04 · local art and manual absence take priority over both remote sources',async()=>{
  const {artworkPriority}=await policy();
- assert.equal(artworkPriority({state:'ready',manual:false}),'local');
+ assert.equal(artworkPriority({state:'ready',manual:false}),'fallback');
  assert.equal(artworkPriority({state:'absent',manual:true}),'hidden');
  assert.equal(artworkPriority({state:'unavailable'}),'hidden');
  assert.equal(artworkPriority({state:'absent',manual:false}),'remote');
