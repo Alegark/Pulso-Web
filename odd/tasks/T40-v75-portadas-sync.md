@@ -246,3 +246,17 @@ La batería local pasó `check` (1.142/1.142 unitarias, 88/88 servidor, 10/10 Py
 El readback MCP confirmó el módulo de 340.080 bytes, SHA-256 `1b7db4b24a78e86b1efbe37b66a8e4144cf4aabd6447f619813a9d91f9589ba8`, 14 bindings, 15 reglas `run_worker_first` y configuración preservada. HTTPS confirmó latest, 307/200 y meta, 52/52 rutas estáticas por bytes y SHA-256, CSP y Turnstile, y 401 anónimo en perfil y biblioteca. `sw.js`: 56.846 bytes, SHA-256 `0d992f5be2c7565f7dc256bd55b577d1dfecb9df1ba0748901053876c1046f5a`. Chromium publicado en 1280×800 y 390×844 verificó meta v75 y cero errores de consola o página.
 
 Manifiesto promovido `.local/test-evidence/publish-v75/site-manifest.json`: 9.901 bytes, SHA-256 `ae12951554ed7d4c7824774f41f1fa867503f7319b2f182aff73c269e6ef6612`; recibos en el mismo directorio. Prueba autenticada de portadas en Cloudflare: la ejecuta el orquestador. Las 16 pruebas físicas en iPhone siguen **NO EJECUTADAS**.
+
+## 2026-12-01 · Prueba autenticada de portadas en Cloudflare (orquestador)
+
+Se probó la v75 publicada, `/releases/438824f0c15f9319.html`; la raíz sirve el meta `438824f0c15f9319`. Se usó Chromium con una copia temporal del perfil de prueba autenticado: `/api/account-library` respondió 200. En la copia se borró `pulso-web-cache-v1` para simular un dispositivo nuevo.
+
+- **Portadas sin abrir canciones.** La Biblioteca de la cuenta de prueba tiene Favoritos, 1 playlist y 1 álbum de 9 pistas. Mostró las 3 portadas sin abrir canciones.
+- **Repoblado de T26.** Ya en la primera muestra había 2 entradas: 1 de proveedor y 38.614 bytes en total, con límite alto de 800. Hizo falta 1 consulta de metadatos y 2 imágenes. No hubo más crecimiento en los 100 s siguientes.
+- **Agrupación intacta.** Se contaron 3 tarjetas al inicio, 3 al final y 3 sin conexión, con 1 álbum y 0 álbumes de una sola canción en los tres momentos.
+- **Sin conexión.** Tras recargar, las portadas siguen visibles y no hay ninguna petición de metadatos ni de imágenes.
+- **Consola.**
+  - Un 404 aislado que no se reprodujo: una repetición de 25 s dio 0 respuestas ≥400.
+  - 3 `ERR_INTERNET_DISCONNECTED`, esperados durante la fase sin conexión.
+- **Limitación.** La biblioteca de prueba es pequeña. La escala de cientos de álbumes solo la cubren las pruebas locales (120 y 300 tarjetas). La aceptación física en iPhone sigue **NO EJECUTADA**.
+- La copia del perfil y las capturas se eliminaron al terminar. Solo se conservan los recuentos, en `.local/tmp/v75-live-0719/result.json`.
