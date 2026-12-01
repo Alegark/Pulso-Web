@@ -96,3 +96,20 @@ La batería local pasó `check` (1.156/1.156 unitarias, 88/88 servidor, 10/10 Py
 El readback MCP confirmó el módulo de 340.080 bytes, SHA-256 `1b7db4b24a78e86b1efbe37b66a8e4144cf4aabd6447f619813a9d91f9589ba8`, 14 bindings, 15 reglas `run_worker_first` y configuración preservada. HTTPS confirmó latest, 307/200 y meta, 52/52 rutas estáticas por bytes y SHA-256, CSP y Turnstile, y 401 anónimo en perfil y biblioteca. `sw.js`: 56.846 bytes, SHA-256 `98ccd3c759454cad6ac9b4be2d35b92b235d0c15c2add16b7ee5bc8247794548`. Chromium publicado en 1280×800 y 390×844 verificó meta v76 y cero errores de consola o página. La primera lectura HTTPS tras el PUT devolvió v75; la repetición de lectura verificó v76 sin otro PUT.
 
 Manifiesto promovido `.local/test-evidence/publish-v76/site-manifest.json`: 9.901 bytes, SHA-256 `e5e55276213e6b04256eb8785d4f5e63c03e279acb806d882ba632bdfd8a0e68`; recibos en el mismo directorio. Prueba autenticada de portadas en Cloudflare: la ejecuta el orquestador. Las 16 pruebas físicas en iPhone siguen **NO EJECUTADAS**.
+
+## 2026-12-01 · Prueba autenticada en Cloudflare (orquestador)
+
+Se probó la v76 publicada, en `/releases/7494f1be749fbffa.html`. La raíz sirve el meta `7494f1be749fbffa`. La prueba usó Chromium con una copia temporal del perfil de prueba autenticado (`/api/account-library` 200). En esa copia se borró `pulso-web-cache-v1` antes de empezar.
+
+**Comparación de la batería.** No aparece ningún caso fallido nuevo frente a v75 en ninguno de los dos motores. El orquestador comparó los nombres de los casos uno por uno.
+
+**Resultado.**
+- **Portadas sin abrir canciones:** las 3 tarjetas (Favoritos, 1 playlist y 1 álbum de 9 pistas) muestran portada.
+- **T26:** se repobló en 20 s con 2 entradas, 1 de ellas de proveedor (38.614 bytes). Hubo 1 lookup y 2 imágenes.
+- **Tarjetas:** 3 al inicio, 3 al final y 3 sin conexión. Hay 1 álbum y 0 álbumes de una sola canción.
+- **Sin conexión:** las portadas siguen visibles y no hay ninguna petición.
+- **Consola:** aparecen un 404 aislado, como en v75, y los `ERR_INTERNET_DISCONNECTED` esperados en la fase sin conexión.
+
+**Limitación.** La biblioteca de la cuenta de prueba no tiene pistas sin álbum, así que hay 0 filas `provider:[`. La parte nueva de v76 (mosaicos de playlists con pistas sin álbum) queda cubierta solo por las pruebas locales en Chromium y WebKit. Su aceptación real es la del propietario en iPhone: playlists importadas de YouTube y restauradas. Sigue **NO EJECUTADA**.
+
+Se eliminaron la copia del perfil y las capturas. Los recuentos se guardan en `.local/tmp/v76-live-1029/result.json`.
