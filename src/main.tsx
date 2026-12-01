@@ -1307,7 +1307,7 @@ attachDatabaseTransportLifecycle(applyDatabaseLifecycle);
 let activeAccount:string|null=null,accountQueue:Snapshot|undefined,accountQueueOwner:string|null=null;
 let artworkAccount:string|null=null,artworkCache=new PlayerArtworkCache();
 let artworkPrefetcher:ArtworkPrefetcher|null=null;
-function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),idle:()=>!busy&&!prefetchPausedBySettings&&!collectionGate&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}
+function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),idle:()=>!busy&&!prefetchPausedBySettings&&!collectionGate&&!botImportActive&&!albumCoordinator.running&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}
 function artworkAccountBoundary(next:string|null,status:ReturnType<typeof accountController.getSnapshot>['status']){
  if(next===artworkAccount&&!artworkCache.signal.aborted)return;
  artworkCache.retire();
@@ -1757,8 +1757,10 @@ function App(){
   currentArtworkPrefetcher()?.schedule(prefetchJobs);
  },[account.user?.id,account.status,databaseState,prefetchJobs,artworkCache,libraryLoadedFor,settingsOpen,collectionGate]);
  React.useEffect(()=>{
-  if(!settingsOpen&&!collectionGate&&account.user?.id&&account.status==='signed-in'&&databaseState==='ready'&&libraryLoadedFor===account.user.id&&!busy&&librarySyncState!=='syncing')void currentArtworkPrefetcher()?.resume();
- },[account.user?.id,account.status,databaseState,libraryLoadedFor,busy,librarySyncState,artworkCache,settingsOpen,collectionGate]);
+  const resume=()=>{if(!settingsOpen&&!collectionGate&&account.user?.id&&account.status==='signed-in'&&databaseState==='ready'&&libraryLoadedFor===account.user.id&&!busy&&!botImportActive&&!albumCoordinator.running&&librarySync.getSnapshot()!=='syncing')void currentArtworkPrefetcher()?.resume();};
+  albumCoordinator.listeners.add(resume);resume();
+  return()=>{albumCoordinator.listeners.delete(resume);};
+ },[account.user?.id,account.status,databaseState,libraryLoadedFor,busy,botImportActive,librarySyncState,artworkCache,settingsOpen,collectionGate]);
  const filteredPlaylist=!!query||!!groupKey||favorites||present||groupMode!=='tracks';
  type MoveFocus={viewScope:string;page:number;scope:number;proof:string;source:HTMLButtonElement;entryId:string;delta:-1|1;listId:string;revision:number;entries:Playlist['entries'];verified:boolean};
  const moveFocus=React.useRef<MoveFocus|null>(null);

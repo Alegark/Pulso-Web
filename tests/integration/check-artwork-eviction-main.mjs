@@ -42,7 +42,7 @@ const mainProbe=()=>({name:'artwork-eviction-main-probe',enforce:'pre',transform
  if(!id.endsWith('/src/main.tsx'))return;
  const boundary="let activeAccount:string|null=null,accountQueue:Snapshot|undefined,accountQueueOwner:string|null=null;";
  const jobs="const prefetchJobs=React.useMemo(()=>buildArtworkPrefetchJobs(prefetchInputs),[prefetchInputSignature]);";
- const prefetcher="function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),idle:()=>!busy&&!prefetchPausedBySettings&&!collectionGate&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}";
+ const prefetcher="function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),idle:()=>!busy&&!prefetchPausedBySettings&&!collectionGate&&!botImportActive&&!albumCoordinator.running&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}";
  assert.ok(code.includes(boundary),'main cache instrumentation boundary');
  assert.ok(code.includes(prefetcher),'prefetcher instrumentation boundary');
  let out="import * as testV75Artwork from './library/artwork';\nimport {PersistentArtwork as TestV75PersistentArtwork} from './cache/persistent-artwork';\n"+code;

@@ -105,3 +105,13 @@ Resultados locales de esta ronda: `npm run check` PASS (1167 unitarias, 88 adici
 `check-v75-covers-main` **NO PASS**: en ambas corridas Chromium pasó y WebKit falló en V75-R1 porque observó 14 búsquedas difusas y 32 imágenes frente a 12 y 30 esperadas. No se ha establecido la causa ni se debe considerar validada esta entrega hasta resolverlo y repetir la batería aplicable. Los otros tres fallos registrados en Ronda 2 (`check-account-context-main`, `check-pulso-accounts`, `check-update-settings`) corresponden a arneses históricos previos a v64/T18; según el resultado previo de Ronda 2, `test:browser:run` reproduce 11/16 en Chromium y 4/16 en WebKit como v75/v76, no se volvió a ejecutar en esta ronda.
 
 Las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**; no se declara completo P0-W ni se autoriza publicación por esta batería incompleta.
+
+## Corrección de carrera de precarga durante descargas (Ronda 3c)
+
+En WebKit, la descarga de las 22 pistas de «Mezcla» permitía que `ArtworkPrefetcher` consultara antes de guardar los archivos locales las pistas Spotify sin álbum Playlist 16 y 17. Al añadirse `assetId` y `audioSha256`, cambiaba su clave y se repetían dos búsquedas difusas y dos descargas de imágenes.
+
+El prefetcher solo considera disponible el periodo de precarga cuando tampoco hay importación de audio ni descarga de colección; el efecto de reanudación respeta ambas condiciones y escucha al coordinador para reanudar inmediatamente al finalizar la colección. Se actualizó la instrumentación literal de la prueba de expulsión; `sharedArtworkKey` permanece intacta.
+
+Validación local, en serie: `npm run check` PASS (1167/1167 y 88/88 en Node, 10/10 en Python); `npm run typecheck:tests`, `npm run build` y `git diff --check` PASS. `check-v75-covers-main.mjs` pasó dos corridas consecutivas R1 2/2; en cada corrida, Chromium y WebKit registraron cada uno `lookupCount: 15`, `fuzzyCount: 12` y 30 imágenes. `check-artwork-eviction-main.mjs` PASS en ambos motores (U y 8 comprobaciones B por motor); `check-v67-storage-removal.mjs` PASS 10/10; `check-v77-account-and-artwork.mjs` PASS 8/8; `check-persistent-cache-main.mjs` PASS 28/28; `check-account-library-main.mjs dist` PASS 12/12.
+
+Las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**. No se ejecutó la sincronización de memoria por instrucción expresa de esta ronda; estos resultados no completan P0-W ni sustituyen la revisión independiente o la aceptación física.
