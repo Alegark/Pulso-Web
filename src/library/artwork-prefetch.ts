@@ -40,6 +40,7 @@ export class ArtworkPrefetcher {
  private readonly idle:()=>boolean;
  private readonly now:()=>number;
  private jobs:PrefetchJob[]=[];
+ private jobSignatures=new Map<string,string>();
  private done=new Map<string,Done>();
  private attempts=new Map<string,number>();
  private retryAt=new Map<string,number>();
@@ -72,8 +73,11 @@ export class ArtworkPrefetcher {
  schedule(jobs:readonly PrefetchJob[]){
   if(this.disposed)return;
   const byKey=new Map<string,PrefetchJob>();for(const job of jobs)if(!byKey.has(job.key))byKey.set(job.key,job);
-  this.jobs=[...byKey.values()];
-  this.cache.setLimits(artworkLimitsForJobs(this.jobs));
+  const nextJobs=[...byKey.values()],nextSignatures=new Map(nextJobs.map(job=>[job.key,JSON.stringify(job)]));
+  if(this.jobs.length===nextJobs.length&&this.jobs.every((job,index)=>job.key===nextJobs[index]?.key&&this.jobSignatures.get(job.key)===nextSignatures.get(job.key)))return;
+  this.jobs=nextJobs;this.jobSignatures=nextSignatures;
+  if(!this.jobs.length)return;
+  void Promise.resolve(this.cache.setLimits(artworkLimitsForJobs(this.jobs))).catch(()=>{});
   void this.resume();
  }
 
@@ -123,6 +127,21 @@ export class ArtworkPrefetcher {
      if(next!==undefined)this.scheduleWake(next);
      return;
     }
+    let existing;
+    let missingAliases:string[]=[];
+    try{
+     if(job.catalogUrl){
+      if(await this.cache.hasFreshCatalog(job.catalogUrl)){
+       if(!this.current())return;
+       this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;
+      }
+     }else existing=await this.cache.readProvider(job.key);
+     if(existing){
+      for(const alias of job.aliasKeys){if(!this.current())return;if(!await this.cache.readProvider(alias))missingAliases.push(alias);}
+      if(!missingAliases.length){this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;}
+     }
+    }catch{/* The provider may still recover a transient cache read. */}
+    if(!this.current())return;
     let local:LocalArtwork[]=[];
     try{local=await Promise.all(job.trackIds.map(id=>this.readLocal(id,true)));}catch{/* A local read failure must not prevent optional artwork. */}
     if(!this.current())return;
@@ -135,17 +154,11 @@ export class ArtworkPrefetcher {
      if(blob){this.done.set(job.key,'hit');this.retryAt.delete(job.key);continue;}
      this.transient(job);continue;
     }
-    let existing;
-    try{existing=await this.cache.readProvider(job.key);}catch{/* The provider may still recover a transient cache read. */}
-    if(!this.current())return;
     if(existing){
      try{
       const validated:ValidatedArtwork=await validateArtwork(existing.blob);
       if(!this.current())return;
-      const aliases:string[]=[];
-      for(const alias of job.aliasKeys){if(!this.current())return;if(!await this.cache.readProvider(alias))aliases.push(alias);}
-      if(!this.current())return;
-      if(aliases.length){const saved=await this.cache.saveProvider(job.key,existing.album,validated,aliases);if(!saved)return;this.written+=1+aliases.length;}
+      if(missingAliases.length){await this.cache.saveProviderAliases(existing.album??'',validated,missingAliases);if(!this.current())return;this.written+=missingAliases.length;}
       this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;
      }catch{/* Invalid cache data does not block a fresh provider result. */}
     }

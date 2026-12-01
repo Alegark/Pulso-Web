@@ -193,3 +193,23 @@ R1 en Chromium y WebKit: S0, S1 y S2 tienen las mismas 2 tarjetas, `Edición 900
 | Engram `sync_odd_memory.py` y `--read-only` | PASS · 35 tareas, `FullContentVerified: true` |
 
 El fixture de `check-account-library-main.mjs` responde en loopback a las consultas iTunes de la nueva precarga; conserva bloqueadas las demás solicitudes externas. No hay desviaciones del diseño ni cambios en T26. La aceptación física en iPhone sigue **NO EJECUTADA**.
+
+## Segunda ronda
+
+Se separó la hidratación silenciosa desde T26 de la publicación de una portada nueva. La caché de RAM admite 256 entradas y la vista conserva la portada publicada si se expulsa su clave. La precarga usa una firma de sus entradas y omite el trabajo si los trabajos son equivalentes. Una portada de proveedor con todos sus alias, o una portada de catálogo vigente, evita leer pistas locales y volver a validar. Si faltan alias de proveedor, se guardan solo los faltantes. Los límites se guardan por cuenta en T26 y se aplican antes de la primera escritura tras reabrir. Una cola vacía conserva los límites.
+
+| Caso | Base `4c8fb25` | Segunda ronda |
+|---|---|---|
+| ALTO-1 · U, 300 claves y suscriptores | FAIL · 836 llamadas a `readProvider` y 90.000 avisos en la primera muestra simulada | PASS · 300 llamadas, 300 lecturas de disco y 0 avisos en ambas muestras hasta 2 s |
+| ALTO-1 · B, 120 tarjetas en Chromium y WebKit | FAIL · Chromium 2.510 → 2.769 → 2.926, WebKit 1.767 → 2.031 → 2.133 lecturas tras recorrer la cuadrícula | PASS · 120/120 portadas decodificadas por motor. Chromium 344 → 344 → 344, WebKit 349 → 349 → 349 |
+| M1 · cálculo y límites en render sin cambios | FAIL · cuatro recálculos y cuatro llamadas a `setLimits` adicionales por motor | PASS · 2 cálculos y 1 llamada a `setLimits` se mantienen en ambos motores |
+| M2 · arranque con portadas completas | FAIL · 2 lecturas locales, 1 SHA y 2 avisos en U | PASS · 0 lecturas locales, SHA, escrituras y avisos en U. La precarga real de las 120 tarjetas hace 0 lecturas locales en ambos motores |
+| M3 · límites tras cola vacía, reapertura y primera escritura | FAIL · 1.000 → 800 → 800, primera escritura deja 640 filas en ambos motores | PASS · 1.000 → 1.000 → 1.000, primera escritura conserva las 901 filas en ambos motores |
+
+Las muestras de navegador comprueban estabilidad de lecturas durante los 5 s posteriores al recorrido. Los recuentos se tomaron sin medición de tiempo de CPU. El fixture adicional con 300 componentes decodificó todas las portadas y se mantuvo en 556 llamadas por motor.
+
+- R1 PASS en ambos motores. Las tarjetas de Biblioteca conservan sus 6 y 4 pistas, las 21 claves esperadas están en T26 y se registran 15 lookups. La matriz de caché persistente (28/28) confirma el aislamiento y la igualdad de las instantáneas de `pulso-web-local-v1` en K05. La matriz de filas y reproductor pasó 12/12.
+- U5/U6 y unitarias focales 17/17, `npm run typecheck:tests`, `npm run build` y `git diff --check` PASS. La repetición de `npm run check` pasó con 1.140 unitarias, 88 de servidor y 10 de Python. La ejecución inicial registró un timeout del navegador en la prueba de autorización ajena a portadas.
+- La primera ejecución concurrente de R1 registró un timeout en Chromium. Otra ejecución de Chromium registró un lookup adicional y el reintento aislado pasó. El fixture de 300 componentes registró un timeout de decodificación en WebKit que pasó al repetirlo. Se conservan los resultados en `.local/tmp/v75-r2-validation/` y los recibos de navegador en `.local/test-evidence/`.
+
+La aceptación física en iPhone sigue **NO EJECUTADA**. Esta ronda no publica en Cloudflare.

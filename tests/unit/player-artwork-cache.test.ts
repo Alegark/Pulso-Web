@@ -10,15 +10,46 @@ test('la caché comparte un Blob y avisa también al retirar una entrada',()=>{
  const observed:(Blob|undefined)[]=[];
  const unsubscribe=cache.subscribe(()=>observed.push(cache.get('primera')?.blob));
  cache.set('primera',first);
- for(let i=0;i<64;i++)cache.set(String(i),cover(1));
+ for(let i=0;i<256;i++)cache.set(String(i),cover(1));
  assert.equal(observed.at(0),first.blob);
  assert.equal(observed.at(-1),undefined);
  assert.equal(cache.get('primera'),undefined);
  assert.ok(cache.get('0'));
- assert.ok(cache.get('63'));
+ assert.ok(cache.get('255'));
  unsubscribe();
  cache.set('fin',cover(1));
- assert.equal(observed.length,65);
+ assert.equal(observed.length,257);
+});
+
+test('U nueva · hidratar 300 claves T26 no avisa ni inicia lecturas repetidas',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+ const cache=new PlayerArtworkCache(),now=Date.now(),keys=Array.from({length:300},(_,i)=>`edition:${i}`);
+ let diskReads=0,notifications=0,providerReads=0;
+ const stored=new Map(keys.map(key=>[`provider:${key}`,{album:key,blob:new Blob([new Uint8Array([1])],{type:'image/png'}),sha256:'a'.repeat(64),fetchedAt:now,lastAccessedAt:now}]));
+ (cache as unknown as {storage:{get:(key:string)=>Promise<unknown>}}).storage={get:async key=>{diskReads++;return stored.get(key)??null;}};
+ const read=(key:string)=>{providerReads++;return cache.readProvider(key);};
+ const subscriptions=keys.map(key=>{
+  let last=cache.get(key)?.blob;
+  return cache.subscribe(()=>{
+   notifications++;
+   const next=cache.get(key)?.blob;
+   if(next===last)return;
+   last=next;
+   // Bound the control run so the old implementation cannot starve the test.
+   if(providerReads<6_000)void read(key);
+  });
+ });
+ const sample=async()=>{
+  t.mock.timers.tick(1000);
+  await new Promise(resolve=>setImmediate(resolve));
+  return {providerReads,diskReads,notifications};
+ };
+ try{
+  const hydrated=await Promise.all(keys.map(read));
+  assert.deepEqual(await sample(),{providerReads:300,diskReads:300,notifications:0});
+  assert.deepEqual(await sample(),{providerReads:300,diskReads:300,notifications:0});
+  assert.equal(hydrated.filter(Boolean).length,300);
+ }finally{subscriptions.forEach(unsubscribe=>unsubscribe());cache.retire();}
 });
 
 test('el presupuesto de bytes se aplica también al reemplazar una carátula',()=>{

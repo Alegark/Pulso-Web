@@ -16,7 +16,7 @@ export interface CachedPlayerArtwork {
 }
 type Entry=StoredArtwork & {readonly stamp:symbol};
 type ProviderEntry=Entry & CachedPlayerArtwork;
-const maxEntries=64;
+const maxEntries=256;
 const maxBytes=8*1024*1024;
 const providerKey=(key:string)=>'provider:'+key;
 const online=()=>globalThis.navigator?.onLine!==false;
@@ -32,14 +32,24 @@ export class PlayerArtworkCache {
  private reads=new Map<string,Promise<Entry|undefined>>();
  private flights=new Map<string,Promise<Blob|null>>();
  private limits:ArtworkLimits={high:{...DEFAULT_ARTWORK_LIMITS.high},low:{...DEFAULT_ARTWORK_LIMITS.low},providerHigh:DEFAULT_ARTWORK_LIMITS.providerHigh,providerLow:DEFAULT_ARTWORK_LIMITS.providerLow};
+ private limitsChanged=false;
 
  constructor(accountId?:string){
   if(accountId)this.storage=new PersistentArtwork(accountId,this.signal);
  }
 
- setLimits(limits:ArtworkLimits){
+ setLimits(limits:ArtworkLimits):Promise<void>{
+  this.limitsChanged=true;
   this.limits={high:{...limits.high},low:{...limits.low},providerHigh:limits.providerHigh,providerLow:limits.providerLow};
-  this.storage?.setLimits(this.limits);
+  return this.storage?.setLimits(this.limits)??Promise.resolve();
+ }
+
+ async getLimits():Promise<ArtworkLimits>{
+  if(this.storage&&!this.limitsChanged){
+   const saved=await this.storage.getLimits();
+   if(!this.limitsChanged&&!this.signal.aborted)this.limits={high:{...saved.high},low:{...saved.low},providerHigh:saved.providerHigh,providerLow:saved.providerLow};
+  }
+  return {high:{...this.limits.high},low:{...this.limits.low},providerHigh:this.limits.providerHigh,providerLow:this.limits.providerLow};
  }
 
  get(key:string):ProviderEntry|undefined{
@@ -69,8 +79,8 @@ export class PlayerArtworkCache {
  }
 
  async readProvider(key:string):Promise<ProviderEntry|undefined>{
-  await this.read(providerKey(key),key);
-  return this.get(key);
+  const entry=await this.read(providerKey(key),key);
+  if(!this.signal.aborted&&entry?.album&&artworkFreshness(entry.fetchedAt,Date.now(),online())!=='expired')return entry as ProviderEntry;
  }
 
  set(key:string,artwork:CachedPlayerArtwork,now=Date.now(),sha256?:string){
@@ -78,17 +88,30 @@ export class PlayerArtworkCache {
  }
 
  async saveProvider(key:string,album:string,image:ValidatedArtwork,aliases:readonly string[]=[]):Promise<Blob|null>{
+  return this.saveProviderKeys(key,album,image,aliases);
+ }
+
+ async saveProviderAliases(album:string,image:ValidatedArtwork,aliases:readonly string[]):Promise<void>{
+  await this.saveProviderKeys(undefined,album,image,aliases);
+ }
+
+ private async saveProviderKeys(key:string|undefined,album:string,image:ValidatedArtwork,aliases:readonly string[]):Promise<Blob|null>{
   const thumbnail=await artworkThumbnail(image);
   if(this.signal.aborted)return null;
   const now=Date.now(),blob=thumbnail?.blob??image.blob;
-  const keys=[key,...new Set(aliases)].filter((value,index)=>index===0||value!==key);
+  const keys=[...(key?[key]:[]),...new Set(aliases)].filter((value,index)=>index===0||value!==key);
   for(const value of keys){
    if(this.signal.aborted)return null;
    if(thumbnail)await this.storage?.put(providerKey(value),thumbnail,now,{key:value,album});
    if(this.signal.aborted)return null;
    this.set(value,{blob,album},now,(thumbnail??image).sha256);
   }
-  return this.get(key)?.blob??null;
+  return key?this.get(key)?.blob??null:null;
+ }
+
+ async hasFreshCatalog(key:string):Promise<boolean>{
+  const entry=await this.read(key);
+  return !!entry&&!this.signal.aborted&&artworkFreshness(entry.fetchedAt,Date.now(),online())==='fresh';
  }
 
  async loadCatalog(key:string,fetchImage:()=>Promise<ValidatedArtwork|null>,onRefresh?:(blob:Blob)=>void):Promise<Blob|null>{
@@ -133,7 +156,7 @@ export class PlayerArtworkCache {
   if(!this.storage)return undefined;
   const hydration=this.storage.get(key,provider).then(stored=>{
    if(!stored||this.signal.aborted)return undefined;
-   const entry=this.entries.get(key)??this.remember(key,stored);
+   const entry=this.entries.get(key)??this.remember(key,stored,false);
    this.access(key,entry);
    return entry;
   }).finally(()=>{this.reads.delete(key);});
