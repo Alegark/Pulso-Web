@@ -2,14 +2,14 @@ import {readLrclib,type LrclibOptions} from '../../src/library/lrclib';
 declare global {
  interface Window {
   lrclibFixture:(mode:string)=>Promise<{requests:number;blocked:number;unsafeHeaders:number;redirectTargets:number}>;
-  pulsoLrclib?:{passed:boolean;results:{name:string;passed:boolean}[]};
+  pulsoLrclib?:{passed:boolean;results:{name:string;passed:boolean;error?:string}[]};
  }
 }
 const input=Object.freeze({title:'Órbita (Live)',artist:'Taller Δ',album:'Luz',durationSeconds:120});
 const options:LrclibOptions={enabled:true,current:()=>true};
-const results:{name:string;passed:boolean}[]=[];
-function check(ok:unknown):asserts ok {if(!ok)throw new Error('assertion');}
-async function group(name:string,work:()=>Promise<void>){try{await work();results.push({name,passed:true});}catch{results.push({name,passed:false});}}
+const results:{name:string;passed:boolean;error?:string}[]=[];
+function check(ok:unknown,message='assertion'):asserts ok {if(!ok)throw new Error(message);}
+async function group(name:string,work:()=>Promise<void>){try{await work();results.push({name,passed:true});}catch(e){results.push({name,passed:false,error:String(e)});}}
 async function read(mode:string,extra:Partial<LrclibOptions>={}){await window.lrclibFixture(mode);return readLrclib(input,{...options,...extra});}
 async function main(){
  await group('B01 disabled/missing-input, zero fetch and immutable Track canary',async()=>{
@@ -40,10 +40,11 @@ async function main(){
   check((await read('instrumental')).state==='instrumental');check((await read('not-found')).state==='not-found');
  });
  await group('B04 MIME/JSON/stream byte bound, native network and redirect deny',async()=>{
-  for(const mode of ['bad-mime','bad-json','oversize']){const r=await read(mode);check(r.state==='unavailable'&&r.reason==='protocol-invalid');}
-  const network=await read('network');check(network.state==='unavailable'&&network.reason==='network');
-  const redirect=await read('redirect');check(redirect.state==='unavailable'&&redirect.reason==='network');
-  const stats=await window.lrclibFixture('normal');check(stats.redirectTargets===0&&stats.blocked===0&&stats.unsafeHeaders===0);
+  for(const mode of ['bad-mime','bad-json','oversize']){const r=await read(mode);check(r.state==='unavailable'&&r.reason==='protocol-invalid',mode+' '+JSON.stringify(r));}
+  const network=await read('network');check(network.state==='unavailable'&&network.reason==='network','network '+JSON.stringify(network));
+  // WebKit's intercepted 302 can hang; a real loopback 302 exercises native fetch.
+  const redirect=await read('redirect',{fetch:async(_url,init)=>{try{return await fetch('/__lrclib-redirect',init);}catch(error){throw error;}}});check(redirect.state==='unavailable'&&redirect.reason==='network','redirect '+JSON.stringify(redirect));
+  const stats=await window.lrclibFixture('normal');check(stats.redirectTargets===0&&stats.blocked===0&&stats.unsafeHeaders===0,'stats '+JSON.stringify(stats));
  });
  await group('B05 cancellation/current/timeout with real pending fetch and no late success',async()=>{
   const signal=new AbortController();signal.abort();check((await read('normal',{signal:signal.signal})).state==='cancelled');

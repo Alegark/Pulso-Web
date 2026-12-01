@@ -115,3 +115,15 @@ El prefetcher solo considera disponible el periodo de precarga cuando tampoco ha
 Validación local, en serie: `npm run check` PASS (1167/1167 y 88/88 en Node, 10/10 en Python); `npm run typecheck:tests`, `npm run build` y `git diff --check` PASS. `check-v75-covers-main.mjs` pasó dos corridas consecutivas R1 2/2; en cada corrida, Chromium y WebKit registraron cada uno `lookupCount: 15`, `fuzzyCount: 12` y 30 imágenes. `check-artwork-eviction-main.mjs` PASS en ambos motores (U y 8 comprobaciones B por motor); `check-v67-storage-removal.mjs` PASS 10/10; `check-v77-account-and-artwork.mjs` PASS 8/8; `check-persistent-cache-main.mjs` PASS 28/28; `check-account-library-main.mjs dist` PASS 12/12.
 
 Las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**. No se ejecutó la sincronización de memoria por instrucción expresa de esta ronda; estos resultados no completan P0-W ni sustituyen la revisión independiente o la aceptación física.
+
+## Corrección de fallos heredados de test:browser:run (Ronda 5)
+
+El runner usa perfiles persistentes aislados en WebKit; library, OPFS y portadas distinguen reparaciones de generaciones ausentes y corruptas. Metadata-rescan instrumenta getAll y verifica una pasada OPFS por bytes.
+
+En WebKit el bootstrap de módulo desde Blob no arrancaba: ahora se sirve por loopback e importa el worker de producción sin alterarlo. La intercepción global también interfería con la lectura de Blob en workers: se limita a HTTP(S), conservando el bloqueo de solicitudes externas; así pasan metadata-rescan y album-source. LRCLIB prueba redirect:error contra un 302 HTTP real en loopback y comprueba reason=network y cero accesos al destino; WebKit informa además el rechazo nativo esperado como error de página y el runner lo identifica específicamente.
+
+validateArtwork verifica CRC-32 de chunks PNG después del preflight estructural y de dimensiones, y rechaza corrupción con decode-failed. Los PNG sintéticos con CRC inválido se sustituyeron por muestras válidas. El caso de procedencia histórica materializa el Blob antes de reescribirlo en IDB; en el AAC de 44000 chunks la duración de película se calcula desde la escala y duración del medio, evitando multiplicar un redondeo previo. Se conserva la verificación nativa de duración, codec, reproducción y seek.
+
+Validación local en serie: npm run check PASS (1167 unitarias, 88 servidor, 10 Python); typecheck:tests, build y test:browser PASS; Chromium **16/16 PASS** y WebKit **16/16 PASS**. Las regresiones check-account-library-main, check-v77-account-and-artwork, check-v75-covers-main (2/2), check-v67-storage-removal (10 PASS) y check-persistent-cache-main pasaron. git diff --check PASS. El harness heredado check-account-library.mjs no se ejecutó.
+
+Las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**. No se sincronizó Engram por instrucción expresa de esta ronda; quedan pendientes la revisión independiente, la publicación y la aceptación física. Estos resultados no completan P0-W.

@@ -68,7 +68,7 @@ test('V75-U3 · loadDetailed clasifica hits, misses y fallos transitorios, y loa
  const originalNow=Date.now,originalBitmap=globalThis.createImageBitmap,originalNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator');
  let now=1_000_000;Date.now=()=>{now+=100_000;return now;};
  globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
- const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l0sAAAAASUVORK5CYII=','base64');
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64');
  const exact={...row,trackId:9};const identity={...q,editionId:7,trackId:9};
  const response=(status=200,headers:Record<string,string>={},body?:BodyInit)=>new Response(body??null,{status,headers});
  const providerFor=(lookup:()=>Promise<Response>,image:()=>Promise<Response>)=>new PlayerArtworkProvider(async input=>
@@ -145,7 +145,7 @@ test('T41-B5 · el proveedor acepta un recopilatorio como única colección',asy
  const originalNow=Date.now,bitmap=globalThis.createImageBitmap;
  let now=originalNow();Date.now=()=>now+=100_000;
  globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
- const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l0sAAAAASUVORK5CYII=','base64');
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64');
  try{
   const provider=new PlayerArtworkProvider(async input=>new URL(String(input)).hostname==='itunes.apple.com'
    ?Response.json(data([{...row,collectionArtistName:'Various Artists'}]))

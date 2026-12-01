@@ -4,7 +4,7 @@ import {PlayerArtworkCache} from '../../src/library/player-artwork-cache';
 import {CatalogArtwork,PlayerArtworkCacheContext} from '../../src/ui/CatalogArtwork';
 
 const owner='33333333-3333-4333-8333-333333333333';
-const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l0sAAAAASUVORK5CYII='),c=>c.charCodeAt(0));
+const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0));
 let root:Root|undefined,cache:PlayerArtworkCache|undefined,reads=0;
 
 async function seed(){

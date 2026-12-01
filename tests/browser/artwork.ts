@@ -1,3 +1,4 @@
+import {checkCorruptReplacement} from './corrupt-replacement-fixture';
 import {authorizeRealmFixture,initializeRealmFixture} from './realm-fixture';
 import {beginWorkerAttempt} from '../../src/storage/database-realms';
 import {createElement} from 'react';
@@ -9,7 +10,8 @@ import {importFile} from '../../src/imports/import-file';
 import {ArtworkError,inspectEmbeddedArtwork,validateArtwork,MAX_ARTWORK_BYTES,MAX_ID3_BYTES} from '../../src/imports/artwork';
 import {readArtwork,setManualArtwork,storeEmbeddedArtwork,type Artwork} from '../../src/library/artwork';
 import {editTrack,verifiedAsset,type Track,type LocalAsset} from '../../src/library/library';
-import {readRecord,writeRecord} from '../../src/storage/database';
+import {readRecord,writeRecord,openDatabase} from '../../src/storage/database';
+import {transactionDone} from '../../src/storage/transaction-done';
 import {PlayerArtwork} from '../../src/ui/PlayerArtwork';
 import {PlayerArtworkCacheContext} from '../../src/ui/CatalogArtwork';
 import {PlayerArtworkProvider} from '../../src/library/player-artwork-provider';
@@ -123,10 +125,11 @@ await check('corrección manual + portada manual sobreviven dedup y reparación 
  const now=await readRecord<Track>('tracks',track.id);assert(now,'track');await editTrack(now.id,now.revision,{title:'Corrección manual ñ',artist:'Mi artista',favorite:true});
  assert((await importLocal(original)).duplicate,'dedup');let a=await readArtwork(track.id);assert(a.state==='ready'&&a.manual&&a.mime==='image/jpeg'&&a.revision===manual.revision,'manual sobreescrita');
  const asset=await readRecord<LocalAsset>('assets',track.assetId);assert(asset,'asset');
- if(asset.backend==='idb'){const key=[asset.storageKey,0];const chunk=await readRecord<Uint8Array>('chunks',key);assert(chunk,'chunk');const corrupt=chunk.slice();corrupt[0]^=255;await writeRecord('chunks',key,corrupt);}
- else{const handle=await(await assetDirectory()).getFileHandle(asset.storageKey);const file=await handle.getFile();const bytes=new Uint8Array(await file.arrayBuffer());bytes[0]^=255;const writer=await handle.createWritable();await writer.write(bytes);await writer.close();}
- await importLocal(original);assert(await verifiedAsset(track.assetId,true),'reparación');a=await readArtwork(track.id);assert(a.state==='ready'&&a.manual&&a.revision===manual.revision,'manual perdida');const after=await readRecord<Track>('tracks',track.id);assert(after?.title==='Corrección manual ñ'&&after.favorite&&after.manualOverrides.artist==='Mi artista','edición perdida');cover=a;
+ if(asset.backend==='idb'){const db=await openDatabase();try{const tx=db.transaction('chunks','readwrite'),done=transactionDone(tx);tx.objectStore('chunks').delete([asset.storageKey,0]);await done;}finally{db.close();}}
+ else await(await assetDirectory()).removeEntry(asset.storageKey);
+ await importLocal(original);assert((await verifiedAsset(track.assetId,true))?.revision===asset.revision+1,'reparación');a=await readArtwork(track.id);assert(a.state==='ready'&&a.manual&&a.revision===manual.revision,'manual perdida');const after=await readRecord<Track>('tracks',track.id);assert(after?.title==='Corrección manual ñ'&&after.favorite&&after.manualOverrides.artist==='Mi artista','edición perdida');cover=a;
 });
+await check('corrupción conserva generación anterior y publica reemplazo distinto',async()=>{await checkCorruptReplacement(tagged(pngBytes,'image/png','Corrupción aislada'),importLocal);});
 await check('revisión stale rechazada y eliminación manual persiste en reimportación',async()=>{
  let rejected=false;try{await setManualArtwork(track.id,png,0);}catch(e){rejected=e instanceof ArtworkError&&e.code==='conflict';}assert(rejected,'stale');
  const removed=await setManualArtwork(track.id,null,cover.revision);await importLocal(original);const a=await readArtwork(track.id);assert(a.state==='absent'&&a.manual&&a.revision===removed.revision,'tombstone');

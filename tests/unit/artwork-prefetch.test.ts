@@ -11,7 +11,7 @@ import type {ProviderMiss} from '../../src/cache/persistent-artwork';
 import type {ValidatedArtwork} from '../../src/cache/thumbnail';
 import type {Track} from '../../src/library/library';
 
-const image:ValidatedArtwork={state:'ready',blob:new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l0sAAAAASUVORK5CYII=','base64')],{type:'image/png'}),mime:'image/png',width:1,height:1,sha256:'a'.repeat(64)};
+const image:ValidatedArtwork={state:'ready',blob:new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64')],{type:'image/png'}),mime:'image/png',width:1,height:1,sha256:'a'.repeat(64)};
 const query=(editionId:number,trackId:number,title=`Tema ${trackId}`):PlayerArtworkQuery=>({title,artist:'Artista',album:null,durationSeconds:215,editionId,trackId});
 const job=(n:number,overrides:Partial<ReturnType<typeof makeJob>>={})=>({...makeJob(n),...overrides});
 function makeJob(n:number){return {key:`edition:${n}`,aliasKeys:[] as string[],trackIds:[`track:${n}`],query:query(n,n+10000),fuzzy:false,tier:'rest' as const};}
