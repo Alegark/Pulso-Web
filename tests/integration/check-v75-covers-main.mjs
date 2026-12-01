@@ -54,8 +54,9 @@ const queries=[],errors=[],runs=[];
 let activeImages=0,maxImages=0,activeUser=accountA;
 const external=[];
 function result(track){
- const id=track.catalog?.id??'';const edition=Number(/^itunes:([1-9][0-9]*)/.exec(id)?.[1]??9300);
- const trackId=Number(id.split(':').at(-1))||9300;
+ const id=track.catalog?.id??'',fixtureId=Number(track.id.split('-')[0]);
+ const edition=Number(/^itunes:([1-9][0-9]*)/.exec(id)?.[1]??(9300+fixtureId));
+ const trackId=Number(id.split(':').at(-1))||9300+fixtureId;
  return {wrapperType:'track',kind:'song',trackName:track.title,artistName:track.artist,collectionArtistName:track.artist,collectionName:track.catalog?.album??track.album??'Álbum fixture',collectionId:edition,trackId,trackTimeMillis:4000,artworkUrl100:`https://is1-ssl.mzstatic.com/image/thumb/Music/v75/${edition}/100x100bb.png`};
 }
 const testWorkspace=await createTestWorkspace('v75-covers');
@@ -115,10 +116,10 @@ async function runEngine(engine,launcher,origin){
     return route.fulfill({json:{resultCount:rows.length,results:rows}});
    }
    if(url.pathname==='/catalog/artwork'){
-    queries.push({kind:'image',url:url.pathname});activeImages++;maxImages=Math.max(maxImages,activeImages);await new Promise(resolve=>setTimeout(resolve,80));activeImages--;return route.fulfill({body:png,headers:{'content-type':'image/png'}});
+    queries.push({kind:'image',url:url.pathname+url.search});activeImages++;maxImages=Math.max(maxImages,activeImages);await new Promise(resolve=>setTimeout(resolve,80));activeImages--;return route.fulfill({body:png,headers:{'content-type':'image/png'}});
    }
    if(url.pathname==='/catalog/musicbrainz/artwork'){
-    queries.push({kind:'image',url:url.pathname});activeImages++;maxImages=Math.max(maxImages,activeImages);await new Promise(resolve=>setTimeout(resolve,80));activeImages--;return route.fulfill({body:png,headers:{'content-type':'image/png'}});
+    queries.push({kind:'image',url:url.pathname+url.search});activeImages++;maxImages=Math.max(maxImages,activeImages);await new Promise(resolve=>setTimeout(resolve,80));activeImages--;return route.fulfill({body:png,headers:{'content-type':'image/png'}});
    }
    if(url.pathname==='/__playlist-full-rpc'){
     const {kind,query,key,offset,limit}=route.request().postDataJSON();
@@ -177,7 +178,13 @@ async function runEngine(engine,launcher,origin){
   const prefetchState=await prefetch.jsonValue();
   engineReport.lookupCount=queries.filter(row=>row.kind==='lookup').length;
   engineReport.fuzzyCount=queries.filter(row=>row.kind==='fuzzy').length;
-  engineReport.maxImages=maxImages;assert.equal(engineReport.lookupCount,15);assert.ok(engineReport.fuzzyCount<=3);assert.ok(engineReport.maxImages<=2);
+  const {attempts,lookupAttempts}=prefetchState.stats;
+  assert.ok(attempts&&lookupAttempts,'la precarga registra intentos por clave');
+  assert.equal(engineReport.lookupCount,Object.values(lookupAttempts).reduce((sum,count)=>sum+count,0));
+  assert.ok(Object.values(attempts).every(count=>count<=4),'hasta cuatro intentos por clave');
+  engineReport.maxImages=maxImages;assert.ok(engineReport.fuzzyCount<=3);assert.ok(engineReport.maxImages<=2);
+  const images=queries.filter(row=>row.kind==='image').map(row=>row.url);
+  assert.equal(images.length,21);assert.equal(new Set(images).size,21,'cada imagen se solicita una sola vez');
   assert.deepEqual(queries.filter(row=>row.kind==='fuzzy').map(row=>row.term).sort(),['Playlist 18 Intérprete 18','Playlist 19 Intérprete 19','Playlist 20 Intérprete 20'].sort());
   await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();
   await page.waitForFunction(()=>{

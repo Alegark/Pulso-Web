@@ -213,3 +213,25 @@ Las muestras de navegador comprueban estabilidad de lecturas durante los 5 s pos
 - La primera ejecución concurrente de R1 registró un timeout en Chromium. Otra ejecución de Chromium registró un lookup adicional y el reintento aislado pasó. El fixture de 300 componentes registró un timeout de decodificación en WebKit que pasó al repetirlo. Se conservan los resultados en `.local/tmp/v75-r2-validation/` y los recibos de navegador en `.local/test-evidence/`.
 
 La aceptación física en iPhone sigue **NO EJECUTADA**. Esta ronda no publica en Cloudflare.
+
+## Tercera ronda
+
+La precarga comprueba la vigencia de las portadas y sus alias en T26 mediante lecturas agrupadas. Solo solicita la portada de proveedor para completar alias faltantes cuando las pistas locales no cubren el trabajo. Las claves de Biblioteca quedan protegidas por cuenta. La expulsión aplica LRU a las demás filas y solo recorta las protegidas si sigue excedido el techo de 10.000 filas o 600 MiB.
+
+La cola se calcula a partir de las identidades de los datos de Biblioteca. El cambio de página actualiza la prioridad con los identificadores visibles. T26 compara los límites con los guardados antes de abrir una transacción de escritura. La comprobación de portadas locales consulta el estado registrado en serie y se detiene en la primera pista sin cobertura. El visor conserva su validación de imagen.
+
+| Arreglo y prueba | Base `a72a899` | Tercera ronda |
+|---|---|---|
+| MEDIO-1 · U y B, proveedor, alias y catálogo con último acceso de hace 2 h | FAIL · 3 `touch` en U. Chromium registró 3 `touch`, 5 `put` y 5 transacciones `readwrite`, incluida la reafirmación de límites del fixture | PASS · 0 `touch`, `put`, `readwrite`, lecturas locales y avisos en Chromium y WebKit |
+| MEDIO-1 · U de expulsión LRU con claves protegidas y techo de seguridad | FAIL · elige las tres filas protegidas más antiguas | PASS · expulsa las dos filas sin protección. Con todas las filas protegidas solo recorta el exceso del techo por cantidad o por bytes |
+| MEDIO-2 · U de orden y B de 10 `emit()` más paginación | FAIL · sin actualización independiente de prioridad. La página suma 1 cálculo, 1 `setLimits` y 1 transacción de escritura en Chromium | PASS · tanto los `emit()` como la paginación suman 0 cálculos y 0 `setLimits`. La página cambia la prioridad y suma 0 transacciones de escritura en Chromium y WebKit |
+| MEDIO-3 · U, segunda pista sin portada y cinco pistas listas | FAIL · 5 lecturas y 5 simultáneas antes de consultar al proveedor | PASS · 2 lecturas y concurrencia máxima de 1. Cinco portadas listas dan `skipped` con 5 lecturas en serie |
+| BAJO-1 · U6 y R1 con intentos por clave | FAIL · la precarga carece de contadores. El nuevo R1 falla en Chromium con 15 lookups observados | PASS · R1 2/2, cada motor registra 15 lookups que coinciden con los despachados, un máximo de 4 intentos por clave y 21 imágenes con URL única |
+
+- U5/U6 y las pruebas focales pasaron 40/40. En Chromium y WebKit se renderizaron las 120 portadas y las lecturas de proveedor quedaron estables en 234 y 236, respectivamente. La prueba U del bucle se mantuvo en 556 lecturas con 300 portadas por motor. M3 conservó el límite de 1.000 y dejó 901 filas tras reabrir y escribir.
+- R1 conservó los dos álbumes de 6 y 4 pistas. La matriz de filas y reproductor pasó 12/12. K05 confirmó en ambos motores que las portadas externas dejan iguales las instantáneas de `pulso-web-local-v1`.
+- La matriz de caché persistente pasó 14/14 en Chromium y 14/14 en la repetición aislada de WebKit. La primera ejecución WebKit agotó el tiempo de espera de C06 al abrir el minirreproductor tras cambiar de cuenta.
+- El primer recorrido de B en la base llegó a 115 de 120 portadas decodificadas. El segundo recorrido visitó las tarjetas pendientes y permitió registrar las regresiones de la base. R1 corrigió tres respuestas sintéticas que compartían URL antes de comprobar la unicidad.
+- Pasaron `npm run check` (1.142 unitarias, 88 de servidor y 10 de Python), `npm run typecheck:tests`, `npm run build` y `git diff --check`. Los registros están en `.local/tmp/v75-r3/` y los recibos de los navegadores en `.local/test-evidence/`.
+
+La aceptación física en iPhone sigue **NO EJECUTADA**. Esta ronda termina con la subida de la rama y sin publicación en Cloudflare.

@@ -4,7 +4,7 @@ import {catalogArtwork} from './catalog-artwork';
 import type {ValidatedArtwork} from '../cache/thumbnail';
 import type {PlayerArtworkProvider,ProviderOutcome} from './player-artwork-provider';
 import {PlayerArtworkCache} from './player-artwork-cache';
-import {readArtwork} from './artwork';
+import {readArtworkState} from './artwork';
 import type {PrefetchJob} from './artwork-prefetch-jobs';
 import {MAX_ARTWORK_CACHE_BYTES,MAX_ARTWORK_CACHE_ENTRIES,DEFAULT_ARTWORK_LIMITS,type ArtworkLimits} from '../cache/artwork-policy';
 
@@ -13,7 +13,7 @@ type Done='hit'|'miss'|'cached'|'skipped'|'exhausted';
 interface PrefetchDependencies {
  cache:PlayerArtworkCache;
  provider:Pick<PlayerArtworkProvider,'loadDetailed'>;
- readLocal?:(trackId:string,allowMetadataOnly?:boolean)=>Promise<LocalArtwork>;
+ readLocal?:(trackId:string)=>Promise<LocalArtwork>;
  fetchCatalog?:(url:string,cache:PlayerArtworkCache)=>Promise<Blob|null>;
  online?:()=>boolean;
  visible?:()=>boolean;
@@ -43,6 +43,10 @@ export class ArtworkPrefetcher {
  private jobSignatures=new Map<string,string>();
  private done=new Map<string,Done>();
  private attempts=new Map<string,number>();
+ private lookupAttempts=new Map<string,number>();
+ private priorityCards=new Set<string>();
+ private priorityTracks=new Set<string>();
+ private priorityJobs:PrefetchJob[]=[];
  private retryAt=new Map<string,number>();
  private pausedUntil=0;
  private written=0;
@@ -55,7 +59,7 @@ export class ArtworkPrefetcher {
  private readonly onAbort=()=>this.dispose();
 
  constructor(deps:PrefetchDependencies){
-  this.cache=deps.cache;this.provider=deps.provider;this.readLocal=deps.readLocal??readArtwork;
+  this.cache=deps.cache;this.provider=deps.provider;this.readLocal=deps.readLocal??readArtworkState;
   this.fetchCatalog=deps.fetchCatalog??catalogArtwork;this.online=deps.online??(()=>globalThis.navigator?.onLine!==false);
   this.visible=deps.visible??(()=>globalThis.document?.visibilityState!=='hidden');this.idle=deps.idle??(()=>true);
   this.now=deps.now??Date.now;
@@ -67,7 +71,7 @@ export class ArtworkPrefetcher {
 
  get stats(){
   return {written:this.written,fuzzy:this.fuzzy,pausedUntil:this.pausedUntil,running:this.active,
-   outcomes:Object.fromEntries(this.done),retryAt:Object.fromEntries(this.retryAt)};
+   outcomes:Object.fromEntries(this.done),attempts:Object.fromEntries(this.attempts),lookupAttempts:Object.fromEntries(this.lookupAttempts),retryAt:Object.fromEntries(this.retryAt)};
  }
 
  schedule(jobs:readonly PrefetchJob[]){
@@ -76,9 +80,25 @@ export class ArtworkPrefetcher {
   const nextJobs=[...byKey.values()],nextSignatures=new Map(nextJobs.map(job=>[job.key,JSON.stringify(job)]));
   if(this.jobs.length===nextJobs.length&&this.jobs.every((job,index)=>job.key===nextJobs[index]?.key&&this.jobSignatures.get(job.key)===nextSignatures.get(job.key)))return;
   this.jobs=nextJobs;this.jobSignatures=nextSignatures;
+  this.updatePriorityJobs();
+  this.cache.setProtectedKeys(
+   this.jobs.flatMap(job=>[job.key,...job.aliasKeys]),
+   this.jobs.flatMap(job=>job.catalogUrl?[job.catalogUrl]:[]),
+  );
   if(!this.jobs.length)return;
   void Promise.resolve(this.cache.setLimits(artworkLimitsForJobs(this.jobs))).catch(()=>{});
   void this.resume();
+ }
+
+ setPriority(cardKeys:readonly string[],trackIds:readonly string[]){
+  this.priorityCards=new Set(cardKeys);
+  this.priorityTracks=new Set(trackIds);
+  this.updatePriorityJobs();
+ }
+
+ private updatePriorityJobs(){
+  this.priorityJobs=this.jobs.filter(job=>job.tier==='visible'||this.priorityCards.has(job.key)||
+   job.trackIds.some(id=>this.priorityTracks.has(id)));
  }
 
  resume():Promise<void>{
@@ -107,7 +127,7 @@ export class ArtworkPrefetcher {
  }
  private transient(job:PrefetchJob,retryAfterMs?:number){
   if(!this.current())return;
-  const attempt=(this.attempts.get(job.key)??0)+1;this.attempts.set(job.key,attempt);
+  const attempt=this.attempts.get(job.key)??1;
   if(retryAfterMs!==undefined)this.pausedUntil=Math.max(this.pausedUntil,this.now()+Math.max(60_000,retryAfterMs));
   if(attempt>=retries.length+1){this.done.set(job.key,'exhausted');this.retryAt.delete(job.key);return;}
   this.retryAt.set(job.key,this.now()+retries[attempt-1]);
@@ -121,13 +141,13 @@ export class ArtworkPrefetcher {
     if(this.now()<this.pausedUntil){this.scheduleWake(this.pausedUntil);return;}
     let isIdle=false;try{isIdle=this.idle();}catch{/* A failed idle probe pauses this pass. */}
     if(!isIdle){this.scheduleWake(this.now()+5000);return;}
-    const job=this.jobs.find(item=>!this.done.has(item.key)&&(this.retryAt.get(item.key)??0)<=this.now());
+    const pending=(item:PrefetchJob)=>!this.done.has(item.key)&&(this.retryAt.get(item.key)??0)<=this.now();
+    const job=this.priorityJobs.find(pending)??this.jobs.find(pending);
     if(!job){
      const next=this.jobs.filter(item=>!this.done.has(item.key)).map(item=>Math.max(this.retryAt.get(item.key)??0,this.pausedUntil)).filter(value=>value>this.now()).sort((a,b)=>a-b)[0];
      if(next!==undefined)this.scheduleWake(next);
      return;
     }
-    let existing;
     let missingAliases:string[]=[];
     try{
      if(job.catalogUrl){
@@ -135,42 +155,62 @@ export class ArtworkPrefetcher {
        if(!this.current())return;
        this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;
       }
-     }else existing=await this.cache.readProvider(job.key);
-     if(existing){
-      for(const alias of job.aliasKeys){if(!this.current())return;if(!await this.cache.readProvider(alias))missingAliases.push(alias);}
-      if(!missingAliases.length){this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;}
+     }else{
+      const keys=await this.cache.hasProviderKeys([job.key,...job.aliasKeys]);
+      if(!this.current())return;
+      if(keys.has(job.key)){
+       missingAliases=job.aliasKeys.filter(alias=>!keys.has(alias));
+       if(!missingAliases.length){this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;}
+      }
      }
     }catch{/* The provider may still recover a transient cache read. */}
     if(!this.current())return;
-    let local:LocalArtwork[]=[];
-    try{local=await Promise.all(job.trackIds.map(id=>this.readLocal(id,true)));}catch{/* A local read failure must not prevent optional artwork. */}
+    let covered=job.trackIds.length>0;
+    try{
+     for(const id of job.trackIds){
+      const row=await this.readLocal(id);
+      if(!this.current())return;
+      if(row.state!=='ready'&&artworkPriority(row)!=='hidden'){covered=false;break;}
+     }
+    }catch{covered=false;}
     if(!this.current())return;
-    if(local.length===job.trackIds.length&&local.length>0&&local.every(row=>row.state==='ready'||artworkPriority(row)==='hidden')){
+    if(covered){
      this.done.set(job.key,'skipped');this.retryAt.delete(job.key);continue;
     }
     if(job.catalogUrl){
+     this.attempts.set(job.key,(this.attempts.get(job.key)??0)+1);
      let blob:Blob|null=null;try{blob=await this.fetchCatalog(job.catalogUrl,this.cache);}catch{/* A catalog miss is transient for this pass. */}
      if(!this.current())return;
      if(blob){this.done.set(job.key,'hit');this.retryAt.delete(job.key);continue;}
      this.transient(job);continue;
     }
-    if(existing){
+    if(missingAliases.length){
      try{
-      const validated:ValidatedArtwork=await validateArtwork(existing.blob);
+      const existing=await this.cache.readProvider(job.key);
       if(!this.current())return;
-      if(missingAliases.length){await this.cache.saveProviderAliases(existing.album??'',validated,missingAliases);if(!this.current())return;this.written+=missingAliases.length;}
-      this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;
+      if(existing){
+       const validated:ValidatedArtwork=await validateArtwork(existing.blob);
+       if(!this.current())return;
+       await this.cache.saveProviderAliases(existing.album,validated,missingAliases);
+       if(!this.current())return;
+       this.written+=missingAliases.length;
+       this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;
+      }
      }catch{/* Invalid cache data does not block a fresh provider result. */}
     }
     if(!job.query){this.done.set(job.key,'miss');this.retryAt.delete(job.key);continue;}
     if(job.fuzzy)this.fuzzy++;
     let outcome:ProviderOutcome;
-    try{outcome=await this.provider.loadDetailed(job.query,{signal:this.cache.signal,current:()=>this.current()});}
+    this.attempts.set(job.key,(this.attempts.get(job.key)??0)+1);
+    try{outcome=await this.provider.loadDetailed(job.query,{
+     signal:this.cache.signal,current:()=>this.current(),
+     onLookup:()=>this.lookupAttempts.set(job.key,(this.lookupAttempts.get(job.key)??0)+1),
+    });}
     catch{outcome={state:'transient'};}
     if(!this.current())return;
     if(outcome.state==='hit'){
-     const aliases:string[]=[];
-     for(const alias of job.aliasKeys){if(!this.current())return;if(!await this.cache.readProvider(alias))aliases.push(alias);}
+     const present=await this.cache.hasProviderKeys(job.aliasKeys);
+     const aliases=job.aliasKeys.filter(alias=>!present.has(alias));
      if(!this.current())return;
      const saved=await this.cache.saveProvider(job.key,outcome.album,outcome.image,aliases);
      if(!saved)return;

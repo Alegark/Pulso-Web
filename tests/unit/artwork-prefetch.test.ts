@@ -5,7 +5,7 @@ import {ArtworkPrefetcher,artworkLimitsForJobs} from '../../src/library/artwork-
 import {buildArtworkPrefetchJobs} from '../../src/library/artwork-prefetch-jobs';
 import {PlayerArtworkCache} from '../../src/library/player-artwork-cache';
 import {PlayerArtworkProvider,type PlayerArtworkQuery,type ProviderOutcome} from '../../src/library/player-artwork-provider';
-import {selectArtworkEvictions} from '../../src/cache/artwork-policy';
+import {MAX_ARTWORK_CACHE_ENTRIES,MAX_ARTWORK_CACHE_BYTES,selectArtworkEvictions} from '../../src/cache/artwork-policy';
 import type {ValidatedArtwork} from '../../src/cache/thumbnail';
 import type {Track} from '../../src/library/library';
 
@@ -45,6 +45,8 @@ test('V75-U6 · 30 pistas en 6 ediciones hacen 6 lookups y guardan 6 imágenes c
   prefetcher.schedule(jobs);const completion=prefetcher.resume();
   await completion;
   assert.equal(lookup,6);assert.equal(images,6,'imágenes');assert.equal(prefetcher.stats.written,6,'claves escritas');
+  assert.deepEqual(Object.values(Reflect.get(prefetcher.stats,'attempts')??{}),Array(6).fill(1));
+  assert.deepEqual(Object.values(Reflect.get(prefetcher.stats,'lookupAttempts')??{}),Array(6).fill(1));
  }finally{prefetcher.dispose();cache.retire();globalThis.createImageBitmap=originalBitmap;Date.now=originalNow;}
 });
 
@@ -119,7 +121,7 @@ test('V75-U6 · 1.000 claves caben, no hay topes de escrituras ni fuzzy, serie, 
  fuzzy.schedule(Array.from({length:61},(_,i)=>job(2000+i,{fuzzy:true})));await fuzzy.resume();assert.equal(fuzzyProvider.calls,61);assert.equal(fuzzy.stats.fuzzy,61);assert.equal(fuzzy.stats.outcomes['edition:2060'],'miss');fuzzy.dispose();fuzzyCache.retire();
  const retiredCache=new PlayerArtworkCache();let release!:(value:ProviderOutcome)=>void,started!:()=>void;const entered=new Promise<void>(resolve=>{started=resolve;});
  const held=fakeProvider(()=>new Promise<ProviderOutcome>(resolve=>{release=resolve;started();}));let writes=0;
- (retiredCache as unknown as {storage:{put:()=>Promise<void>;setLimits:()=>void}}).storage={put:async()=>{writes++;},setLimits:()=>{}};
+ Object.assign(retiredCache,{storage:{put:async()=>{writes++;},setLimits:()=>{},setProtectedKeys:()=>{},matchingKeys:async()=>new Set()}});
  const retired=new ArtworkPrefetcher({cache:retiredCache,provider:held,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
  retired.schedule([job(3000)]);const running=retired.resume();await entered;retiredCache.retire();release({state:'hit',album:'Edición',image});await running;assert.equal(writes,0);assert.equal(retiredCache.get('edition:3000'),undefined);retired.dispose();
  const source=readFileSync('src/library/artwork-prefetch.ts','utf8')+'\n'+readFileSync('src/library/artwork-prefetch-jobs.ts','utf8');
@@ -130,20 +132,6 @@ test('V75-U6 · 1.000 claves caben, no hay topes de escrituras ni fuzzy, serie, 
  const scheduleEffect=main.slice(effect,end);
  assert.match(scheduleEffect,/account\.status!==?'signed-in'/);assert.match(scheduleEffect,/databaseState!==?'ready'/);
  assert.equal(/\bpage\b|settingsOpen/.test(scheduleEffect),false,'la precarga funciona desde cualquier pantalla');
-});
-
-test('M1 · la firma de trabajos es estable ante arrays recreados y cambia con las entradas reales',async()=>{
- const module=await import('../../src/library/artwork-prefetch-jobs') as typeof import('../../src/library/artwork-prefetch-jobs')&{artworkPrefetchInputSignature?:(input:Parameters<typeof buildArtworkPrefetchJobs>[0])=>string};
- assert.equal(typeof module.artworkPrefetchInputSignature,'function');
- const track={id:'track:1',assetId:null,title:'Tema',artist:'Artista',album:'Edición',duration:180,favorite:false,revision:1,createdAt:'2026-01-01T00:00:00Z',manualOverrides:{},
-  catalogChoice:{id:'itunes:91:1:1:191',source:'itunes',title:'Tema',artist:'Artista',album:'Edición',duration:180}} as unknown as Track;
- const input:Parameters<typeof buildArtworkPrefetchJobs>[0]={cards:[{key:'card:1',saved:false,label:'Edición',artist:'Artista',editionId:91,trackIds:['track:1']}],cardKey:(card)=>`edition:${card.editionId}`,
-  rowKeys:new Map([['track:1','edition:91']]),catalogCovers:new Map<string,string>(),tracks:new Map([['track:1',track]]),looseTrackIds:['track:1'],visibleCardKeys:new Set(['edition:91']),visibleTrackIds:new Set<string>()};
- const copy={...input,cards:input.cards.map(card=>({...card,trackIds:[...card.trackIds]})),rowKeys:new Map(input.rowKeys),catalogCovers:new Map(input.catalogCovers),
-  tracks:new Map(input.tracks),looseTrackIds:[...input.looseTrackIds],visibleCardKeys:new Set(input.visibleCardKeys),visibleTrackIds:new Set(input.visibleTrackIds)};
- assert.equal(module.artworkPrefetchInputSignature!(input),module.artworkPrefetchInputSignature!(copy));
- const changedTrack={...track,title:'Tema distinto'} as Track;
- assert.notEqual(module.artworkPrefetchInputSignature!(input),module.artworkPrefetchInputSignature!({...copy,tracks:new Map([['track:1',changedTrack]])}));
 });
 
 test('M1 · schedule idéntico no fija límites ni reabre trabajos',async()=>{
@@ -163,14 +151,18 @@ test('M2 · primary y alias completos en T26 evitan readLocal, validación, SHA,
  globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
  const catalogUrl='https://is1-ssl.mzstatic.com/image/thumb/Music/300x300bb.jpg';
  const disk=new Map([
-  [catalogUrl,{album:'',blob,sha256:'a'.repeat(64),fetchedAt:now,lastAccessedAt:now}],
-  ['provider:edition:8801',{album:'Edición',blob,sha256:'a'.repeat(64),fetchedAt:now,lastAccessedAt:now}],
-  ['provider:row:8801',{album:'Edición',blob,sha256:'a'.repeat(64),fetchedAt:now,lastAccessedAt:now}],
+  [catalogUrl,{album:'',blob,sha256:'a'.repeat(64),fetchedAt:now,lastAccessedAt:now-2*60*60*1000}],
+  ['provider:edition:8801',{album:'Edición',blob,sha256:'a'.repeat(64),fetchedAt:now,lastAccessedAt:now-2*60*60*1000}],
+  ['provider:row:8801',{album:'Edición',blob,sha256:'a'.repeat(64),fetchedAt:now,lastAccessedAt:now-2*60*60*1000}],
  ]);
- let diskReads=0,writes=0,localReads=0,providerCalls=0,notifications=0;
- (cache as unknown as {storage:{get:(key:string)=>Promise<unknown>;put:()=>Promise<void>;setLimits:()=>Promise<void>}}).storage={
-  get:async key=>{diskReads++;return disk.get(key)??null;},put:async()=>{writes++;},setLimits:async()=>{}
- };
+ let diskReads=0,writes=0,touches=0,localReads=0,providerCalls=0,notifications=0;
+ Object.assign(cache,{storage:{
+  get:async(key:string)=>{diskReads++;return disk.get(key)??null;},
+  matchingKeys:async(keys:readonly string[],matches:(row:NonNullable<ReturnType<typeof disk.get>>)=>boolean)=>new Set(keys.filter(key=>{
+   diskReads++;const row=disk.get(key);return row&&matches(row);
+  })),
+  touch:async()=>{touches++;},put:async()=>{writes++;},setLimits:async()=>{},setProtectedKeys:()=>{},
+ }});
  cache.subscribe(()=>notifications++);
  const originalDigest=globalThis.crypto.subtle.digest;let digestCalls=0;
  globalThis.crypto.subtle.digest=((...args:Parameters<SubtleCrypto['digest']>)=>{digestCalls++;return originalDigest.apply(globalThis.crypto.subtle,args);}) as SubtleCrypto['digest'];
@@ -178,8 +170,8 @@ test('M2 · primary y alias completos en T26 evitan readLocal, validación, SHA,
   readLocal:async()=>{localReads++;return {state:'unrecorded',revision:0};},fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
  try{
   prefetcher.schedule([job(8801,{aliasKeys:['row:8801']}),{...job(8802),catalogUrl}]);await prefetcher.resume();
-  assert.deepEqual({diskReads,localReads,providerCalls,writes,digestCalls,notifications},
-   {diskReads:3,localReads:0,providerCalls:0,writes:0,digestCalls:0,notifications:0});
+  assert.deepEqual({diskReads,localReads,providerCalls,writes,touches,digestCalls,notifications},
+   {diskReads:3,localReads:0,providerCalls:0,writes:0,touches:0,digestCalls:0,notifications:0});
  }finally{
   globalThis.crypto.subtle.digest=originalDigest;globalThis.createImageBitmap=originalBitmap;prefetcher.dispose();cache.retire();
  }
@@ -198,4 +190,50 @@ test('M3 · schedule([]) conserva límites altos y no llama a setLimits',async()
  const calls=limitCalls;prefetcher.schedule([]);
  const after=await limits();assert.equal(after.high.count,1000);assert.equal(after.providerHigh,1000);assert.equal(limitCalls,calls);
  prefetcher.dispose();cache.retire();
+});
+
+test('T40 R3 · la expulsión conserva claves protegidas hasta el techo de seguridad',()=>{
+ const limits={high:{count:3,bytes:300},low:{count:2,bytes:200},providerHigh:3,providerLow:2};
+ const row=(i:number,byteLength=1)=>({artworkKey:String(i),byteLength,lastAccessedAt:i,providerKey:String(i)});
+ const protectedKeys=new Set(['0','1','2']);
+ assert.deepEqual(Reflect.apply(selectArtworkEvictions,null,[[0,1,2,3,4].map(i=>row(i)),limits,protectedKeys]),['3','4']);
+ const overCount=Array.from({length:MAX_ARTWORK_CACHE_ENTRIES+1},(_,i)=>row(i));
+ assert.deepEqual(Reflect.apply(selectArtworkEvictions,null,[overCount,limits,new Set(overCount.map(entry=>entry.artworkKey))]),['0']);
+ const overBytes=[row(0,1),row(1,MAX_ARTWORK_CACHE_BYTES)];
+ assert.deepEqual(Reflect.apply(selectArtworkEvictions,null,[overBytes,limits,protectedKeys]),['0']);
+});
+
+test('T40 R3 · las pistas locales se leen en serie hasta la primera sin portada',async()=>{
+ for(const allReady of [false,true]){
+  const cache=new PlayerArtworkCache();let active=0,peak=0;
+  const reads:string[]=[];
+  const provider=fakeProvider(()=>({state:'miss'}));
+  const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:async id=>{
+   reads.push(id);peak=Math.max(peak,++active);
+   await Promise.resolve();active--;
+   return {state:!allReady&&id==='2'?'unrecorded':'ready'};
+  }});
+  try{
+   prefetcher.schedule([job(8830,{trackIds:['1','2','3','4','5']})]);await prefetcher.resume();
+   assert.deepEqual({reads,peak,outcome:prefetcher.stats.outcomes['edition:8830']},
+    {reads:allReady?['1','2','3','4','5']:['1','2'],peak:1,outcome:allReady?'skipped':'miss'});
+  }finally{prefetcher.dispose();cache.retire();}
+ }
+});
+
+test('T40 R3 · cambiar solo la prioridad adelanta la pista visible sin fijar límites',async()=>{
+ const cache=new PlayerArtworkCache(),setLimits=cache.setLimits.bind(cache);
+ const calls:number[]=[];let online=false,limitCalls=0;
+ cache.setLimits=limits=>{limitCalls++;return setLimits(limits);};
+ const provider=fakeProvider(q=>{calls.push(q.editionId!);return {state:'miss'};});
+ const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded(),online:()=>online});
+ try{
+  prefetcher.schedule([job(8840),job(8841)]);await prefetcher.resume();
+  const setPriority=Reflect.get(prefetcher,'setPriority');
+  assert.equal(typeof setPriority,'function');
+  setPriority.call(prefetcher,[],['track:8841']);
+  online=true;await prefetcher.resume();
+  assert.deepEqual(calls,[8841,8840]);
+  assert.equal(limitCalls,1);
+ }finally{prefetcher.dispose();cache.retire();}
 });

@@ -44,6 +44,10 @@ export class PlayerArtworkCache {
   return this.storage?.setLimits(this.limits)??Promise.resolve();
  }
 
+ setProtectedKeys(providerKeys:readonly string[],catalogKeys:readonly string[]){
+  this.storage?.setProtectedKeys(new Set([...providerKeys.map(providerKey),...catalogKeys]));
+ }
+
  async getLimits():Promise<ArtworkLimits>{
   if(this.storage&&!this.limitsChanged){
    const saved=await this.storage.getLimits();
@@ -83,6 +87,22 @@ export class PlayerArtworkCache {
   if(!this.signal.aborted&&entry?.album&&artworkFreshness(entry.fetchedAt,Date.now(),online())!=='expired')return entry as ProviderEntry;
  }
 
+ async hasProviderKeys(keys:readonly string[]):Promise<Set<string>>{
+  if(this.signal.aborted)return new Set();
+  const now=Date.now(),connected=online();
+  const matches=(row:Pick<StoredArtwork,'album'|'fetchedAt'>)=>!!row.album&&artworkFreshness(row.fetchedAt,now,connected)!=='expired';
+  const found=new Set<string>(),missing:string[]=[];
+  for(const key of new Set(keys)){
+   const storedKey=providerKey(key),entry=this.entries.get(storedKey);
+   if(!entry)missing.push(storedKey);
+   else if(matches(entry))found.add(key);
+  }
+  const stored=await this.storage?.matchingKeys(missing,matches,true);
+  if(this.signal.aborted)return new Set();
+  for(const key of stored??[])found.add(key.slice('provider:'.length));
+  return found;
+ }
+
  set(key:string,artwork:CachedPlayerArtwork,now=Date.now(),sha256?:string){
   return this.remember(providerKey(key),{...artwork,sha256,fetchedAt:now,lastAccessedAt:now}).blob;
  }
@@ -110,8 +130,13 @@ export class PlayerArtworkCache {
  }
 
  async hasFreshCatalog(key:string):Promise<boolean>{
-  const entry=await this.read(key);
-  return !!entry&&!this.signal.aborted&&artworkFreshness(entry.fetchedAt,Date.now(),online())==='fresh';
+  if(this.signal.aborted)return false;
+  const now=Date.now(),connected=online();
+  const fresh=(row:Pick<StoredArtwork,'fetchedAt'>)=>artworkFreshness(row.fetchedAt,now,connected)==='fresh';
+  const entry=this.entries.get(key);
+  if(entry)return fresh(entry);
+  const stored=await this.storage?.matchingKeys([key],fresh);
+  return !this.signal.aborted&&!!stored?.has(key);
  }
 
  async loadCatalog(key:string,fetchImage:()=>Promise<ValidatedArtwork|null>,onRefresh?:(blob:Blob)=>void):Promise<Blob|null>{

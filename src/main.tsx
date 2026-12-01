@@ -99,7 +99,7 @@ import {catalogArtworkKey} from './library/catalog-artwork';
 import {purgeArtworkAccount,retainArtworkAccount} from './cache/persistent-artwork';
 import {PlayerArtworkProvider} from './library/player-artwork-provider';
 import {ArtworkPrefetcher} from './library/artwork-prefetch';
-import {artworkPrefetchInputSignature,buildArtworkPrefetchJobs,type PrefetchCard} from './library/artwork-prefetch-jobs';
+import {buildArtworkPrefetchJobs,type PrefetchCard} from './library/artwork-prefetch-jobs';
 import {emptyShellView,matchesShellTrack,recentTracks,homePlaylists,trackAvailability,availabilityText,type ShellView} from './library/shell-selectors';
 import './ui/shell.css';
 import './style.css';
@@ -1704,7 +1704,7 @@ function App(){
   }finally{setCollectionPreparing(value=>value===preparing?null:value);}
  }
  const pageRows=visible.slice(pagination.start,pagination.end);
- const preloadAlbums=libraryAlbums.slice(0,24);
+ const preloadAlbums=React.useMemo(()=>libraryAlbums.slice(0,24),[libraryAlbums]);
  const artworkPreloadKeys=(ids:readonly string[])=>ids.flatMap(id=>{
   const shared=artworkKeys.get(id),url=catalogCovers.get(id),catalog=url?catalogArtworkKey(url):null;
   return [...(catalog?[catalog]:[]),...(shared?['provider:'+shared]:[])];
@@ -1723,21 +1723,28 @@ function App(){
   void artworkCache.preload(JSON.parse(preloadSignature) as string[]);
  },[page,settingsOpen,account.user?.id,preloadSignature,artworkCache]);
  const prefetchCardKey=(card:PrefetchCard)=>albumArtworkKey({editionId:card.editionId,album:card.label,artist:card.artist});
- const visiblePrefetchCards=libraryDetail&&activeGroup?.kind==='album'?libraryAlbums.filter(group=>group.key===activeGroup.key):preloadAlbums;
- const visibleCardKeys=new Set(visiblePrefetchCards.flatMap(card=>{const key=prefetchCardKey(card);return key?[key]:[];}));
- const looseTrackIds=[...new Set([
-   ...pageRows.map(row=>row.track.id),
+ const visiblePrefetchCards=React.useMemo(()=>libraryDetail&&activeGroup?.kind==='album'?libraryAlbums.filter(group=>group.key===activeGroup.key):preloadAlbums,
+  [libraryDetail,activeGroup?.kind,activeGroup?.key,libraryAlbums,preloadAlbums]);
+ const prefetchJobs=React.useMemo(()=>{
+  const looseTrackIds=[...new Set([
    ...homeLists.flatMap(list=>list.entries.slice(0,4).map(entry=>entry.trackId)),
    ...playlists.flatMap(list=>list.entries.map(entry=>entry.trackId)),
    ...tracks.filter(track=>track.favorite).map(track=>track.id),
    ...libraryTracks.map(track=>track.id),
   ])];
- const visibleTrackIds=new Set([...(libraryDetail?pageRows.map(row=>row.track.id):[]),
-  ...homeLists.slice(0,12).flatMap(list=>list.entries.slice(0,4).map(entry=>entry.trackId))]);
- const prefetchInputs={cards:libraryAlbums,cardKey:prefetchCardKey,rowKeys:artworkKeys,catalogCovers,tracks:trackIndex,
-  looseTrackIds,visibleCardKeys,visibleTrackIds};
- const prefetchInputSignature=artworkPrefetchInputSignature(prefetchInputs);
- const prefetchJobs=React.useMemo(()=>buildArtworkPrefetchJobs(prefetchInputs),[prefetchInputSignature]);
+  return buildArtworkPrefetchJobs({cards:libraryAlbums,cardKey:prefetchCardKey,rowKeys:artworkKeys,catalogCovers,tracks:trackIndex,
+   looseTrackIds,visibleCardKeys:new Set(),visibleTrackIds:new Set()});
+ },[tracks,trackIndex,libraryAlbums,artworkKeys,catalogCovers,playlists,homeLists,libraryTracks]);
+ const prefetchPrioritySignature=JSON.stringify([
+  visiblePrefetchCards.flatMap(card=>{const key=prefetchCardKey(card);return key?[key]:[];}),
+  [...(libraryDetail?pageRows.map(row=>row.track.id):[]),
+   ...homeLists.slice(0,12).flatMap(list=>list.entries.slice(0,4).map(entry=>entry.trackId))],
+ ]);
+ React.useEffect(()=>{
+  if(!account.user?.id||account.status!=='signed-in'||databaseState!=='ready')return;
+  const [cards,rows]=JSON.parse(prefetchPrioritySignature) as [string[],string[]];
+  currentArtworkPrefetcher()?.setPriority(cards,rows);
+ },[account.user?.id,account.status,databaseState,prefetchPrioritySignature,artworkCache]);
  React.useEffect(()=>{
   if(!account.user?.id||account.status!=='signed-in'||databaseState!=='ready')return;
   currentArtworkPrefetcher()?.schedule(prefetchJobs);

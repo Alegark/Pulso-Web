@@ -94,6 +94,8 @@ function validRow(row:ArtworkRow|undefined):row is ArtworkRow{
 export class PersistentArtwork {
  private limits:ArtworkLimits={high:{...DEFAULT_ARTWORK_LIMITS.high},low:{...DEFAULT_ARTWORK_LIMITS.low},providerHigh:DEFAULT_ARTWORK_LIMITS.providerHigh,providerLow:DEFAULT_ARTWORK_LIMITS.providerLow};
  private limitsWereSet=false;
+ private savedLimits?:ArtworkLimits;
+ private protectedKeys=new Set<string>();
  private limitsReady?:Promise<void>;
  private limitsWrite:Promise<void>=Promise.resolve();
  constructor(private accountId:string,private signal:AbortSignal){}
@@ -106,15 +108,28 @@ export class PersistentArtwork {
  }
 
  setLimits(limits:ArtworkLimits):Promise<void>{
-  this.limits={high:{...limits.high},low:{...limits.low},providerHigh:limits.providerHigh,providerLow:limits.providerLow};
+  this.limits=this.copyLimits(limits);
   this.limitsWereSet=true;
-  const saved=this.copyLimits(this.limits);
-  this.limitsWrite=this.limitsWrite.catch(()=>{}).then(()=>this.ensureLimitsReady()).then(()=>transact(artworkStores,'readwrite',async tx=>{
-   const store=tx.objectStore('meta'),current=await read<Stats|undefined>(store.get(this.accountId));
-   if(current)store.put({...current,artworkLimits:saved} satisfies Stats);
-   else this.stats(tx,await this.accountRows(tx),undefined,saved);
-  },this.signal)).catch(()=>{});
+  const saved=this.limits;
+  this.limitsWrite=this.limitsWrite.then(async()=>{
+   await this.ensureLimitsReady();
+   const previous=this.savedLimits;
+   if(previous&&previous.high.count===saved.high.count&&previous.high.bytes===saved.high.bytes&&
+    previous.low.count===saved.low.count&&previous.low.bytes===saved.low.bytes&&
+    previous.providerHigh===saved.providerHigh&&previous.providerLow===saved.providerLow)return;
+   await transact(artworkStores,'readwrite',async tx=>{
+    const store=tx.objectStore('meta'),current=await read<Stats|undefined>(store.get(this.accountId));
+    if(current)store.put({...current,artworkLimits:saved} satisfies Stats);
+    else this.stats(tx,await this.accountRows(tx),undefined,saved);
+   },this.signal);
+   this.savedLimits=saved;
+  }).catch(()=>{});
   return this.limitsWrite;
+ }
+
+ setProtectedKeys(keys:ReadonlySet<string>){
+  if(keys.size===this.protectedKeys.size&&[...keys].every(key=>this.protectedKeys.has(key)))return;
+  this.protectedKeys=new Set(keys);
  }
 
  private copyLimits(limits:ArtworkLimits):ArtworkLimits{
@@ -125,7 +140,8 @@ export class PersistentArtwork {
   try{
    const current=await transact(['meta'],'readonly',async tx=>read<Stats|undefined>(tx.objectStore('meta').get(this.accountId)),this.signal);
    const value=current?.artworkLimits;
-   if(!this.limitsWereSet&&validArtworkLimits(value))this.limits=this.copyLimits(value);
+   this.savedLimits=validArtworkLimits(value)?value:DEFAULT_ARTWORK_LIMITS;
+   if(!this.limitsWereSet)this.limits=this.copyLimits(this.savedLimits);
   }catch{/* Missing or unavailable T26 metadata keeps the conservative defaults. */}
  }
 
@@ -158,6 +174,24 @@ export class PersistentArtwork {
   }catch{return new Map();}
  }
 
+ async matchingKeys(keys:readonly string[],matches:(row:Pick<ArtworkRow,'album'|'fetchedAt'>)=>boolean,provider=false):Promise<Set<string>>{
+  if(!keys.length)return new Set();
+  try{
+   return await transact(provider?['artwork','catalog']:['artwork'],'readonly',async tx=>{
+    const artwork=tx.objectStore('artwork'),catalog=provider?tx.objectStore('catalog'):undefined;
+    const found=await Promise.all(keys.map(async key=>{
+     if(catalog){
+      const link=await read<ArtworkLink|undefined>(catalog.get([this.accountId,linkKind,key.slice('provider:'.length)]));
+      if(link?.artworkKey!==key)return undefined;
+     }
+     const row=await read<ArtworkRow|undefined>(artwork.get([this.accountId,key]));
+     return validRow(row)&&matches(row)?key:undefined;
+    }));
+    return new Set(found.filter((key):key is string=>key!==undefined));
+   },this.signal);
+  }catch{return new Set();}
+ }
+
  async touch(artworkKey:string,now:number){
   try{
    await transact(['artwork'],'readwrite',async tx=>{
@@ -182,9 +216,11 @@ export class PersistentArtwork {
     if(!(error instanceof DOMException)||error.name!=='QuotaExceededError')return;
     await transact(artworkStores,'readwrite',async tx=>{
      const old=await this.accountRows(tx);
-     this.remove(tx,old.slice(0,Math.ceil(old.length/2)));
+     const victims=new Set(old.filter(row=>!this.protectedKeys.has(row.artworkKey)).slice(0,Math.ceil(old.length/2)).map(row=>row.artworkKey));
+     if(!victims.size)return;
+     this.remove(tx,old.filter(row=>victims.has(row.artworkKey)));
      const stats=await read<Stats|undefined>(tx.objectStore('meta').get(this.accountId));
-     this.stats(tx,old.slice(Math.ceil(old.length/2)),stats);
+     this.stats(tx,old.filter(row=>!victims.has(row.artworkKey)),stats);
     },this.signal);
     await this.write(row);
    }
@@ -234,7 +270,7 @@ export class PersistentArtwork {
     if(!artworkOverHighWater(usage,limits)){this.recordUsage(tx,usage,stats);return;}
    }
    const entries=await this.accountRows(tx);
-   const victims=new Set(selectArtworkEvictions(entries,limits));
+   const victims=new Set(selectArtworkEvictions(entries,limits,this.protectedKeys));
    this.remove(tx,entries.filter(entry=>victims.has(entry.artworkKey)));
    this.stats(tx,entries.filter(entry=>!victims.has(entry.artworkKey)),stats);
   },this.signal);

@@ -30,7 +30,7 @@ for(let album=0;album<artworkCount;album++){
  const edition=12000+album,artist=`Artista ${album+1}`,title=`Álbum ${album+1}`;
  for(let position=1;position<=2;position++){
   const trackTitle=`Pista ${position} ${title}`,trackId=80000+album*2+position;
-  tracks.push({id:uuid(1000+album*2+position),title:trackTitle,artist,album:title,duration:180,favorite:false,inLibrary:true,
+  tracks.push({id:uuid(1000+album*2+position),title:trackTitle,artist,album:title,duration:180,favorite:true,inLibrary:true,
    createdAt:'2026-12-01T00:00:00Z',localAlbum:null,catalog:{id:`itunes:${edition}:1:${position}:${trackId}`,source:'itunes',title:trackTitle,artist,album:title,duration:180}});
  }
 }
@@ -45,12 +45,15 @@ const mainProbe=()=>({name:'artwork-eviction-main-probe',enforce:'pre',transform
  const prefetcher="function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),idle:()=>!busy});}return artworkPrefetcher;}";
  assert.ok(code.includes(boundary),'main cache instrumentation boundary');
  assert.ok(code.includes(prefetcher),'prefetcher instrumentation boundary');
- let out="import {readArtwork as testV75ReadArtwork} from './library/artwork';\n"+code;
- out=out.replace(boundary,`Object.assign(window,{testV75Counters:{readProvider:0,readLocal:0,setLimits:0,buildJobs:0}});
+ let out="import * as testV75Artwork from './library/artwork';\nimport {PersistentArtwork as TestV75PersistentArtwork} from './cache/persistent-artwork';\n"+code;
+ out=out.replace(boundary,`Object.assign(window,{testV75Counters:{readProvider:0,readLocal:0,setLimits:0,buildJobs:0,priority:null}});
  const testV75ReadProvider=PlayerArtworkCache.prototype.readProvider;
  PlayerArtworkCache.prototype.readProvider=async function(key){if(this.storage){window.testV75Counters.readProvider++;if(window.testV75Counters.readProvider>=10000&&!this.signal.aborted)this.retire();}return testV75ReadProvider.call(this,key);};
  const testV75SetLimits=PlayerArtworkCache.prototype.setLimits;
  PlayerArtworkCache.prototype.setLimits=function(limits){window.testV75Counters.setLimits++;return testV75SetLimits.call(this,limits);};
+ const testV75Priority=ArtworkPrefetcher.prototype.setPriority;
+ if(testV75Priority)ArtworkPrefetcher.prototype.setPriority=function(cards,rows){window.testV75Counters.priority=JSON.stringify([cards,rows]);return testV75Priority.call(this,cards,rows);};
+ window.testV75Emit=async()=>{for(let i=0;i<10;i++){emit();await new Promise(requestAnimationFrame);}};
  ${boundary}`);
  if(out.includes(jobs))out=out.replace(jobs,"const prefetchJobs=React.useMemo(()=>{window.testV75Counters.buildJobs++;return buildArtworkPrefetchJobs(prefetchInputs);},[prefetchInputSignature]);");
  else{
@@ -61,7 +64,46 @@ const mainProbe=()=>({name:'artwork-eviction-main-probe',enforce:'pre',transform
  const schedule="currentArtworkPrefetcher()?.schedule(prefetchJobs)",scheduleIndex=out.indexOf(schedule),effectIndex=out.lastIndexOf('React.useEffect(()=>{',scheduleIndex);
  assert.ok(scheduleIndex>0&&effectIndex>0,'prefetch schedule state boundary');
  out=out.slice(0,effectIndex)+"window.testV75State=()=>({count:prefetchJobs.length,stats:currentArtworkPrefetcher()?.stats,counters:{...window.testV75Counters}});\n "+out.slice(effectIndex);
- out=out.replace(prefetcher,prefetcher.replace('idle:()=>!busy','readLocal:async(...args)=>{window.testV75Counters.readLocal++;return testV75ReadArtwork(...args);},idle:()=>!busy')+`
+ out=out.replace(prefetcher,prefetcher.replace('idle:()=>!busy','readLocal:async id=>{window.testV75Counters.readLocal++;const readState=Reflect.get(testV75Artwork,"readArtworkState");return readState?readState(id):testV75Artwork.readArtwork(id,true);},idle:()=>!busy')+`
+ window.testV75CheckColdPrefetch=async()=>{
+  const counters={touch:0,put:0,readwrite:0,readLocal:0,notices:0,cached:0};
+  const accountId='fixture-cold-prefetch';
+  const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('pulso-web-cache-v1');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+  const now=Date.now(),bytes=Uint8Array.from(atob(${JSON.stringify(png.toString('base64'))}),c=>c.charCodeAt(0));
+  const catalogUrl='https://is1-ssl.mzstatic.com/image/thumb/Music/300x300bb.jpg';
+  try{
+   await new Promise((resolve,reject)=>{
+    const tx=db.transaction(['artwork','catalog','meta'],'readwrite');
+    for(const key of ['cold','alias',null]){
+     const artworkKey=key?'provider:'+key:catalogUrl;
+     tx.objectStore('artwork').put({version:1,accountId,artworkKey,providerKey:key??undefined,album:key?'Portada':undefined,
+      bytes:bytes.buffer,mime:'image/png',width:200,height:200,sha256:'a'.repeat(64),byteLength:bytes.byteLength,fetchedAt:now,lastAccessedAt:now-7200000});
+     if(key)tx.objectStore('catalog').put({accountId,kind:'track-artwork-link',cacheKey:key,artworkKey});
+    }
+    const artworkLimits={high:{count:800,bytes:800*96*1024},low:{count:640,bytes:Math.floor(800*96*1024*.8)},providerHigh:800,providerLow:640};
+    tx.objectStore('meta').put({accountId,artworkCount:3,artworkBytes:3*bytes.byteLength,providerCount:2,artworkLimits});
+    tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+   });
+   const cache=new PlayerArtworkCache(accountId),originalTouch=TestV75PersistentArtwork.prototype.touch;
+   const originalTx=IDBDatabase.prototype.transaction,originalPut=IDBObjectStore.prototype.put;
+   const unsubscribe=cache.subscribe(()=>counters.notices++);
+   TestV75PersistentArtwork.prototype.touch=function(...args){if(this.accountId===accountId)counters.touch++;return originalTouch.apply(this,args);};
+   IDBDatabase.prototype.transaction=function(stores,mode,...args){if(this.name==='pulso-web-cache-v1'&&mode==='readwrite')counters.readwrite++;return originalTx.call(this,stores,mode,...args);};
+   IDBObjectStore.prototype.put=function(value,...args){if(value?.accountId===accountId)counters.put++;return originalPut.call(this,value,...args);};
+   const job={key:'cold',aliasKeys:['alias'],trackIds:['cold-track'],query:null,fuzzy:false,tier:'rest'};
+   const prefetcher=new ArtworkPrefetcher({cache,provider:{async loadDetailed(){return {state:'miss'};}},readLocal:async()=>{counters.readLocal++;return {state:'unrecorded'};}});
+   try{
+    prefetcher.schedule([job,{...job,key:'catalog',aliasKeys:[],catalogUrl}]);await prefetcher.resume();
+    await cache.setLimits(await cache.getLimits());
+    await new Promise((resolve,reject)=>{const tx=db.transaction('artwork','readonly');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+    counters.cached=Object.values(prefetcher.stats.outcomes).filter(outcome=>outcome==='cached').length;
+    return counters;
+   }finally{
+    prefetcher.dispose();unsubscribe();cache.retire();TestV75PersistentArtwork.prototype.touch=originalTouch;
+    IDBDatabase.prototype.transaction=originalTx;IDBObjectStore.prototype.put=originalPut;
+   }
+  }finally{db.close();}
+ };
  window.testV75CheckM3=async()=>{
   const cache=new PlayerArtworkCache(${JSON.stringify(account)}),original=cache.setLimits.bind(cache);let calls=0;
   cache.setLimits=limits=>{calls++;return original(limits);};
@@ -160,13 +202,19 @@ async function runB(engine,origin){
    const node=document.querySelector('.library-grid');if(node&&node.scrollHeight>node.clientHeight)node.scrollTop=Math.min(node.scrollHeight,node.scrollTop+window.innerHeight*.8);
    await new Promise(resolve=>setTimeout(resolve,25));
   }
+  for(const card of document.querySelectorAll('.library-grid .collection-card')){
+   if(!card.textContent?.includes('Álbum ·')||card.querySelector('.collection-cover__tile img'))continue;
+   card.scrollIntoView({block:'center'});
+   await new Promise(resolve=>setTimeout(resolve,60));
+  }
   window.scrollTo(0,document.documentElement.scrollHeight);
  });
+ let renderError;
  try{
   await page.waitForFunction(()=>[...document.querySelectorAll('.library-grid .collection-card')].filter(card=>card.textContent?.includes('Álbum ·')).every(card=>card.querySelector('.collection-cover__tile img')?.complete&&card.querySelector('.collection-cover__tile img')?.naturalWidth>0),{},{timeout:15000});
  }catch(error){
   const debug=await page.evaluate(()=>{const state=window.testV75State?.(),outcomes=Object.values(state?.stats?.outcomes??{});return {cards:[...document.querySelectorAll('.library-grid .collection-card')].slice(0,4).map(card=>({text:card.textContent?.slice(0,80),cover:card.querySelector('.collection-cover__tile')?.textContent?.trim(),image:card.querySelector('.collection-cover__tile img')?.getAttribute('src')})),counts:{images:document.querySelectorAll('.collection-cover__tile img').length,readProvider:state?.counters.readProvider},outcomes:outcomes.reduce((result,value)=>(result[value]=(result[value]??0)+1,result),{})};});
-  throw new Error(`120 portadas no se renderizan: ${JSON.stringify(debug)}; ${String(error)}`);
+  renderError=new Error(`120 portadas no se renderizan: ${JSON.stringify(debug)}; ${String(error)}`);
  }
  const visible=await cards.locator('.collection-cover__tile img').count();
  const start=await page.evaluate(()=>window.testV75State().counters.readProvider);
@@ -178,14 +226,41 @@ async function runB(engine,origin){
  await page.getByRole('button',{name:'Cerrar configuración',exact:true}).waitFor();
  await page.getByRole('button',{name:'Cerrar configuración',exact:true}).click();
  const after=await page.evaluate(()=>window.testV75State().counters);
+ await page.evaluate(()=>window.testV75Emit());
+ const afterEmits=await page.evaluate(()=>window.testV75State().counters);
+ await page.locator('.library-grid').getByRole('button',{name:/Favoritos/}).click();
+ const next=page.getByRole('button',{name:'Página siguiente',exact:true});
+ await next.waitFor();
+ const beforePage=await page.evaluate(()=>window.testV75State().counters);
+ await page.evaluate(()=>{
+  window.testV75PageWrites=0;
+  const transaction=IDBDatabase.prototype.transaction;
+  IDBDatabase.prototype.transaction=function(stores,mode,...args){
+   if((this.name==='pulso-web-cache-v1'||this.name==='pulso-web-local-v1')&&mode==='readwrite')window.testV75PageWrites++;
+   return transaction.call(this,stores,mode,...args);
+  };
+  window.testV75RestoreTransactions=()=>{IDBDatabase.prototype.transaction=transaction;};
+ });
+ await next.click();
+ await page.waitForFunction(()=>document.querySelector('#library-page-position')?.textContent?.includes('Página 2 de'));
+ await page.evaluate(()=>new Promise(requestAnimationFrame));
+ const afterPage=await page.evaluate(()=>{
+  window.testV75RestoreTransactions();
+  return {...window.testV75State().counters,readwrite:window.testV75PageWrites};
+ });
+ const cold=await page.evaluate(()=>window.testV75CheckColdPrefetch());
  const m3=await page.evaluate(()=>window.testV75CheckM3());
  const checks={
-  B:visible===120&&sample3<=480&&sample1===sample2&&sample2===sample3&&errors.length===0,
+  B:!renderError&&visible===120&&sample3<=480&&sample1===sample2&&sample2===sample3&&errors.length===0,
   M1:after.buildJobs===before.buildJobs&&after.setLimits===before.setLimits,
   M2:after.readLocal===0,
+  R3Cached:cold.cached===2&&cold.touch===0&&cold.put===0&&cold.readwrite===0&&cold.readLocal===0&&cold.notices===0,
+  R3Priority:afterEmits.buildJobs===after.buildJobs&&afterEmits.setLimits===after.setLimits&&
+   afterPage.buildJobs===beforePage.buildJobs&&afterPage.setLimits===beforePage.setLimits&&afterPage.readwrite===0&&
+   !!afterPage.priority&&afterPage.priority!==beforePage.priority,
   M3:m3.highBefore===1000&&m3.highAfterEmpty===1000&&m3.highRestored===1000&&m3.callsAfterEmpty===m3.callsBeforeEmpty&&m3.countAfterWrite===901,
  };
- const result={engine,status:Object.values(checks).every(Boolean)?'PASS':'FAIL',checks,cards:visible,readProvider:{start,sample1,sample2,sample3},m1:{buildJobsBefore:before.buildJobs,buildJobsAfter:after.buildJobs,setLimitsBefore:before.setLimits,setLimitsAfter:after.setLimits},m2:{readLocal:after.readLocal},m3,errors};
+ const result={engine,status:Object.values(checks).every(Boolean)?'PASS':'FAIL',checks,cards:visible,readProvider:{start,sample1,sample2,sample3},m1:{buildJobsBefore:before.buildJobs,buildJobsAfter:after.buildJobs,setLimitsBefore:before.setLimits,setLimitsAfter:after.setLimits},m2:{readLocal:after.readLocal},m3,cold,priority:{emits:[afterEmits.buildJobs-after.buildJobs,afterEmits.setLimits-after.setLimits],page:[afterPage.buildJobs-beforePage.buildJobs,afterPage.setLimits-beforePage.setLimits,afterPage.readwrite],changed:afterPage.priority!==beforePage.priority},error:renderError?.message,errors};
  await context.close();return result;
 }
 
@@ -209,6 +284,6 @@ finally{
  if(server)await new Promise(resolve=>server.httpServer.close(resolve));
  report.cleanup=await workspace.cleanup();
  await writeFile(resolve(evidenceRoot,'artwork-eviction-summary.json'),JSON.stringify(report,null,2)+'\n');
- console.log(JSON.stringify({passed:report.passed,engines:Object.fromEntries(Object.entries(report.engines).map(([name,value])=>[name,{U:value.U?{reads:value.U.second.readProvider}:null,B:value.B?{status:value.B.status,checks:value.B.checks,reads:value.B.readProvider,m1:value.B.m1,m2:value.B.m2,m3:value.B.m3,error:value.B.error?.split('\n')[0]}:null}])),cleanup:report.cleanup,error:report.error?report.error.split('\n')[0]:undefined}));
+ console.log(JSON.stringify({passed:report.passed,engines:Object.fromEntries(Object.entries(report.engines).map(([name,value])=>[name,{U:value.U?{reads:value.U.second.readProvider}:null,B:value.B?{status:value.B.status,checks:value.B.checks,reads:value.B.readProvider,m1:value.B.m1,m2:value.B.m2,m3:value.B.m3,cold:value.B.cold,priority:value.B.priority,error:value.B.error?.split('\n')[0]}:null}])),cleanup:report.cleanup,error:report.error?report.error.split('\n')[0]:undefined}));
  if(!report.passed)process.exitCode=1;
 }

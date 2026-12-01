@@ -69,7 +69,7 @@ async function bytes(response:Response,limit:number,signal:AbortSignal):Promise<
 }
 export class PlayerArtworkProvider {
  constructor(private fetcher:typeof fetch=fetch){}
- async loadDetailed(q:PlayerArtworkQuery,request:{signal:AbortSignal;current:()=>boolean}):Promise<ProviderOutcome>{
+ async loadDetailed(q:PlayerArtworkQuery,request:{signal:AbortSignal;current:()=>boolean;onLookup?:()=>void}):Promise<ProviderOutcome>{
   if(!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!Number.isFinite(q.durationSeconds)||q.durationSeconds<=0||q.durationSeconds>86400||q.album!==null&&!validText(q.album))return {state:'miss'};
   const active=()=>{try{return !request.signal.aborted&&request.current();}catch{return false;}};
   if(!active())return {state:'transient'};
@@ -91,7 +91,11 @@ export class PlayerArtworkProvider {
    if(!live()||!online())return {state:'transient'} as ProviderOutcome;nextRequest=Date.now()+3100;
    const exact=q.editionId!==undefined;
    const query=new URLSearchParams(exact?{id:String(q.editionId),country:'US',entity:'song',limit:'200'}:{term:`${q.title} ${q.artist}`,country:'US',media:'music',entity:'song',limit:'50'});
-   const response=await catalogFetch(`https://itunes.apple.com/${exact?'lookup':'search'}?${query}`,options,fetchOnline);
+   const fetchMetadata:typeof fetch=exact&&request.onLookup?(...args)=>{
+    if(online()&&!controller.signal.aborted)request.onLookup?.();
+    return fetchOnline(...args);
+   }:fetchOnline;
+   const response=await catalogFetch(`https://itunes.apple.com/${exact?'lookup':'search'}?${query}`,options,fetchMetadata);
    if(response.status===400||response.status===404){void response.body?.cancel().catch(()=>{});return {state:'miss'} as ProviderOutcome;}
    if(response.status===429||response.status===503){nextRequest=Math.max(nextRequest,Date.now()+60000);void response.body?.cancel().catch(()=>{});return {state:'transient',retryAfterMs:60000} as ProviderOutcome;}
    if(!response.ok){void response.body?.cancel().catch(()=>{});return {state:'transient'} as ProviderOutcome;}

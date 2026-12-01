@@ -7,17 +7,6 @@ export interface PrefetchJob {key:string;aliasKeys:string[];trackIds:string[];qu
 export interface PrefetchCard {key:string;saved:boolean;label:string;artist:string|null;editionId?:string|number;artworkUrl?:string;trackIds:readonly string[];coverTrackIds?:readonly string[]}
 export interface ArtworkPrefetchInputs {cards:readonly PrefetchCard[];cardKey:(c:PrefetchCard)=>string|undefined;rowKeys:ReadonlyMap<string,string>;catalogCovers:ReadonlyMap<string,string>;tracks:ReadonlyMap<string,Track>;looseTrackIds:readonly string[];visibleCardKeys:ReadonlySet<string>;visibleTrackIds:ReadonlySet<string>}
 const isSpotifyTrack=(track:Track|undefined)=>track?.catalogChoice?.source==='spotify'||track?.catalogRelease?.source==='spotify';
-export function artworkPrefetchInputSignature(i:ArtworkPrefetchInputs):string{
- const ids=[...new Set([...i.cards.flatMap(card=>[...card.trackIds,...(card.coverTrackIds??[])]),...i.looseTrackIds])];
- return JSON.stringify({
-  cards:i.cards.map(card=>[i.cardKey(card)??null,card.saved,card.label,card.artist,card.editionId??null,card.artworkUrl??null,[...card.trackIds],[...(card.coverTrackIds??[])]]),
-  looseTrackIds:[...i.looseTrackIds],visibleCardKeys:[...i.visibleCardKeys].sort(),visibleTrackIds:[...i.visibleTrackIds].sort(),
-  rows:ids.map(id=>{
-   const track=i.tracks.get(id);
-   return [id,i.rowKeys.get(id)??null,i.catalogCovers.get(id)??null,track?[track.title,track.artist,track.album,track.duration,track.manualOverrides,track.catalogChoice,track.catalogRelease]:null];
-  }),
- });
-}
 export function buildArtworkPrefetchJobs(i:ArtworkPrefetchInputs):PrefetchJob[]{
  const cardKeys=new Set(i.cards.flatMap(card=>{const key=i.cardKey(card);return key?[key]:[];}));
  const claimed=new Set(i.cards.flatMap(card=>[...card.trackIds,...(card.coverTrackIds??[])]));
