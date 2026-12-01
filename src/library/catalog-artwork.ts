@@ -52,7 +52,7 @@ async function limited(r:Response,max:number,signal:AbortSignal):Promise<Uint8Ar
 let transientArtwork=new PlayerArtworkCache();
 export function clearCatalogArtworkCaches(){searchCache.clear();transientArtwork.retire();transientArtwork=new PlayerArtworkCache();}
 let running=0;const queue:(()=>void)[]=[];
-async function acquire(){if(running>=4){await new Promise<void>(resolve=>queue.push(resolve));return;}running++;}
+async function acquire(){if(running>=2){await new Promise<void>(resolve=>queue.push(resolve));return;}running++;}
 function release(){const next=queue.shift();if(next)next();else running--;}
 /** Shared, bounded, anonymous image transport. Only decoded validated blobs leave it. */
 export function catalogArtworkKey(url:string):string|null{

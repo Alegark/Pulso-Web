@@ -2,7 +2,7 @@ import type {CollectionSlot} from '../playback/continuous-collection';
 import type {SongRejection} from '../diagnostics/contract';
 import {musicCatalogKey} from './music-search-catalog';
 import {projectSpotifyReleases} from '../playlists/spotify-catalog';
-import {catalogRecordingId} from './catalog-release';
+import {catalogChoiceArtworkQuery,catalogRecordingId} from './catalog-release';
 import {MB_UUID} from './catalog-id';
 import {LIBRARY_LIMITS} from '../accounts/library-document.mjs';
 import {activeLibraryAccount} from '../accounts/library-local';
@@ -99,7 +99,8 @@ export async function readSongDisplayArtist(track:Track,current:()=>boolean):Pro
 /** Catalogue identity is presentation-only, bound to the exact local audio bytes.
  * Manual metadata and ambiguous editions must not be silently overridden. */
 export async function readSongArtworkIdentity(track:Track,current:()=>boolean):Promise<PlayerArtworkQuery|null> {
- if(!current()||!validAudioFingerprint(track.audioFingerprint)||Object.keys(track.manualOverrides??{}).length)return null;
+ if(!current()||Object.keys(track.manualOverrides??{}).length)return null;
+ if(!validAudioFingerprint(track.audioFingerprint))return catalogChoiceArtworkQuery(track);
  const db=await openExistingDatabase();
  try{
   if(!current())return null;
@@ -121,7 +122,7 @@ export async function readSongArtworkIdentity(track:Track,current:()=>boolean):P
     matches.set(JSON.stringify([source,source==='musicbrainz'?q.musicbrainzReleaseId:editionId,trackId,q.title,q.artist,q.album]),q);
    }catch{/* Malformed aliases do not supply catalogue identity. */}
   }
-  return matches.size===1?[...matches.values()][0]:null;
+  return matches.size===1?[...matches.values()][0]:matches.size===0?catalogChoiceArtworkQuery(track):null;
  }finally{closeDatabase(db);}
 }
 /** Metadata compatibility only. Keep detached tracks so membership is not lost
