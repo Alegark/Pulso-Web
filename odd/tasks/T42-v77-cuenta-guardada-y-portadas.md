@@ -23,3 +23,70 @@ I1: la precarga solo lee `pulso-web-local-v1` y escribe sus resultados únicamen
 Pendientes: batería completa de publicación, revisión independiente y las 16 pruebas físicas de `docs/guides/IPHONE-ACEPTACION.md`, que siguen PENDIENTES / NO EJECUTADAS. Chromium y WebKit de escritorio no constituyen aceptación física. Engram no se sincronizó por instrucción expresa de esta ronda.
 
 Limpieza r1c: eliminados `dist/`, `.local/tmp/t42-v77-r1c/`, el reporte `R1-report.json` y la evidencia temporal creada en esta ronda (11.906.298 bytes inventariados). `/data` tenía 7.302.938.624 bytes libres al inicio y 7.312.805.888 después de limpiar; la diferencia incluye actividad concurrente. Se conserva este resumen verificable.
+
+## Batería completa pre-publicación (Ronda 2)
+
+Código probado: `3590473ec10ce247eb2535a612f736831404702e`; suites secuenciales en Chromium y WebKit de escritorio.
+
+| Comprobación | Resultado |
+|---|---|
+| `check` | PASS · 1.165/1.165 unitarias; 88/88 servidor; 10/10 Python |
+| `typecheck:tests` | PASS |
+| `build` | PASS |
+| `git diff --check` | PASS |
+| `test:browser` | PASS · compilación |
+| `test:browser:run` | FAIL · Chromium 11/16 módulos, WebKit 4/16; detalle abajo |
+| `check-v77-account-and-artwork` | PASS |
+| `check-v75-covers-main` | PASS |
+| `check-artwork-eviction-main` | PASS |
+| `check-persistent-cache-main` | PASS |
+| `check-account-library-main` | PASS |
+| `check-account-context-main` | FAIL inicial: rutas históricas ausentes; repetición con ACCOUNT_SITE=dist FAIL ambos motores, caso `actual SDK login cookie survives reload and seeds one device library`: `.pulso-header` oculto (timeout). |
+| `check-pulso-accounts` | FAIL inicial: rutas históricas ausentes; repetición con ACCOUNT_SITE=dist FAIL ambos motores, caso `initial session and one account dialog, usable with keyboard and focus return`: click en `.account-access-button` agotó timeout. |
+| `check-startup-splash` | PASS |
+| `check-v74-logo` | PASS |
+| `check-v72-lockscreen-track-controls` | PASS |
+| `check-v71-lockscreen-continuity` | PASS |
+| `check-youtube-import` | PASS |
+| `check-spotify-import` | PASS |
+| `check-v69-album-during-download` | PASS |
+| `check-v68-continuous-and-album` | PASS |
+| `check-v67-storage-removal` | FAIL: limpieza completa de caché, línea 31, esperado [0,0,0], obtenido [1,0,0]; el proceso quedó detenido tras el fallo y se terminó tras cinco minutos. |
+| `check-v66-polish` | PASS |
+| `check-ux-v65` | PASS |
+| `check-sw-media-ranges` | PASS |
+| `check-download-feedback` | PASS |
+| `check-update-settings` | FAIL inicial: falta INTERFACE_FREEZE; repetición con snapshot de 336 archivos actuales FAIL ambos motores, `execution`: timeout al pulsar Configuración. |
+
+Módulos de `test:browser:run` (P = PASS, F = FAIL):
+
+- **Chromium**: `metadata-rescan` F; `album-source` P; `lrclib` P; `organization` P; `restored-tracks` P; `lyrics` P; `embedded-lyrics` P; `local-batches` P; `artwork` F; `artwork-containers` F; `blob-opfs` P; `opfs` F; `library` F; `blob` P; `storage` P; `sdk` P.
+
+Casos fallidos de Chromium:
+- `metadata-rescan`: F04 exact 8MiB accepted; +1 before Worker/IO, no-local-copy; full Track fingerprint coherence; F05 IDB missing/extra/corrupt bytes and OPFS missing; no create, no Track/audio mutation.
+- `artwork`: corrección manual + portada manual sobreviven dedup y reparación de audio; revisión stale rechazada y eliminación manual persiste en reimportación; reopen independiente conserva Blob/hash y detección de corrupción de settings; conflicto de relación al guardar resultado embedded no toca track; reparación explícita reemplaza/oculta registro dañado sin confiar versión/procedencia/revisión; acuse de commit de portada perdido.
+- `artwork-containers`: manual/correcciones sobreviven dedup y repair de bytes en ambos contenedores.
+- `opfs`: IDB legacy sin migración; reparación OPFS missing/corrupt conserva organización y generaciones; cancelación y cuota durante copia limpian solo staging propio en ambos backends; cleanup revisado espera lectores, rechaza referencias kept e incertidumbre incompleta; resume duplicado reutiliza dedup, conserva revisión y limpia staging; jobs inválidos/legacy bloquean hasta retención expresa; snapshot y ownership protegen bytes.
+- `library`: reimportación repara bytes corruptos conservando identidad y corrección; reimportación idéntica elimina solo su staging no publicado; cancelación durante escritura no publica pista ni pierde original; cuota simulada en copia no publica pista ni elimina bytes conservados.
+
+- **WebKit**: `metadata-rescan` F; `album-source` F; `lrclib` F; `organization` F; `restored-tracks` F; `lyrics` F; `embedded-lyrics` P; `local-batches` F; `artwork` F; `artwork-containers` F; `blob-opfs` F; `opfs` F; `library` F; `blob` P; `storage` P; `sdk` P.
+
+Casos fallidos de WebKit:
+- `metadata-rescan`: timeout.
+- `album-source`: MP3; WAV-ID3; v2 opfs; recovery lost OPFS close ACK, dedup conservative and invalid DTO/job shape.
+- `lrclib`: B04 MIME/JSON/stream byte bound, native network and redirect deny.
+- `organization`: same origin; opfs; opfs; opfs; opfs; bounded settings snapshot never materializes artwork or unrelated settings.
+- `restored-tracks`: opfs; recovery close incierto enlaza placeholders sin publicación parcial; cancel en commit revierte enlaces, recovery dedup enlaza pendientes; dedup; recovery; shape inválido de ficha aborta antes de enlazar cualquier placeholder.
+- `lyrics`: corrupción no acotable/Blob rechazada sin lectura IO ni reparación.
+- `local-batches`: dos backends reales; snapshot congela orden/repeticiones/labels; rename/reorder/add/delete no lo reescribe; missing y corrupción reales conservan track/playlist/kept en ambos backends; asset repair durante lectura devuelve changed y libera generation lock; cancelación midverify conserva ready y counts/progreso de bytes reales; listado settings por prefijo evita materializar covers; manifiesto inválido se rechaza; cancelar primer chunk persiste 65536; reopen conserva y retry reinicia desde cero.
+- `artwork`: worker real importa ID3 Unicode y APIC PNG después del audio; corrupción de contenido con estructura válida falla decodificación real; corrección manual + portada manual sobreviven dedup y reparación de audio; revisión stale rechazada y eliminación manual persiste en reimportación; portada manual gana frente a extracción embedded concurrente; reopen independiente conserva Blob/hash y detección de corrupción de settings; reparación explícita reemplaza/oculta registro dañado sin confiar versión/procedencia/revisión; token reparador stale y cambio durante decode se rechazan incluso con misma revisión; reparación; snapshot enorme/cíclico/profundo no obtiene token ni lee Blob gigante; acuse de commit de portada perdido.
+- `artwork-containers`: M4A PNG; M4A JPEG; WAV ID3 APIC; manual/correcciones sobreviven dedup y repair de bytes en ambos contenedores; procedencias históricas ID3/manual y reparación explícita continúan válidas; 44000 chunks AAC propios.
+- `blob-opfs`: timeout.
+- `opfs`: OPFS real; IDB legacy sin migración; reparación OPFS missing/corrupt conserva organización y generaciones; cancelación y cuota durante copia limpian solo staging propio en ambos backends; close incierto conserva bytes, bloquea mutaciones y recupera tras doble reopen; cleanup revisado espera lectores, rechaza referencias kept e incertidumbre incompleta; resume duplicado reutiliza dedup, conserva revisión y limpia staging; fallos create/writable y segundo put IDB no dejan commit parcial ni complete; jobs inválidos/legacy bloquean hasta retención expresa; snapshot y ownership protegen bytes.
+- `library`: reimportación repara bytes corruptos conservando identidad y corrección; reimportación idéntica elimina solo su staging no publicado; cancelación durante escritura no publica pista ni pierde original; cuota simulada en copia no publica pista ni elimina bytes conservados; quitar y volver a importar borra portadas y letras incrustadas y conserva las manuales.
+
+Los fallos anteriores no se han comparado con la versión publicada: su condición de preexistentes o nuevos queda **sin determinar**. Los mensajes incluyen fallos de lectura/reparación y conservación de audio, errores de almacenamiento Blob en WebKit y timeouts; se requiere diagnóstico independiente antes de publicar.
+
+Las 16 pruebas físicas de `docs/guides/IPHONE-ACEPTACION.md` siguen **PENDIENTES / NO EJECUTADAS**; esta batería no acredita iPhone físico. No se sincronizó Engram por instrucción expresa.
+
+Resultado de las 21 integraciones: 17 PASS y 4 FAIL, contando la primera ejecución y manteniendo FAIL tras las repeticiones indicadas. Limpieza: eliminados `dist/`, `.local/browser-tests/`, `.local/tmp/v77-r2/`, los artefactos y perfiles sintéticos identificados de esta ronda (27.098.620 bytes inventariados, sin seguir enlaces ni cruzar montajes); se conserva este resumen. `/data` libre: 7.305.396.224 bytes antes y 7.302.819.840 después; la diferencia incluye actividad concurrente. La suite v67 requirió terminar su proceso tras el fallo, por lo que no se acredita su teardown normal completo.
