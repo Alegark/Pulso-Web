@@ -95,20 +95,26 @@ export class PlayerArtworkCache {
   if(!this.signal.aborted&&entry?.album&&artworkFreshness(entry.fetchedAt,Date.now(),online())!=='expired')return entry as ProviderEntry;
  }
 
- async hasProviderKeys(keys:readonly string[]):Promise<Set<string>>{
-  if(this.signal.aborted)return new Set();
+ async matchingProviderKeys(keys:readonly string[]):Promise<Map<string,string|undefined>>{
+  if(this.signal.aborted)return new Map();
   const now=Date.now(),connected=online();
   const matches=(row:Pick<StoredArtwork,'album'|'fetchedAt'>)=>!!row.album&&artworkFreshness(row.fetchedAt,now,connected)!=='expired';
-  const found=new Set<string>(),missing:string[]=[];
+  const found=new Map<string,string|undefined>(),missing:string[]=[];
   for(const key of new Set(keys)){
    const storedKey=providerKey(key),entry=this.entries.get(storedKey);
    if(!entry)missing.push(storedKey);
-   else if(matches(entry))found.add(key);
+   else if(matches(entry))found.set(key,entry.sha256);
   }
   const stored=await this.storage?.matchingKeys(missing,matches,true);
-  if(this.signal.aborted)return new Set();
-  for(const key of stored??[])found.add(key.slice('provider:'.length));
+  if(this.signal.aborted)return new Map();
+  for(const [key,sha256] of stored??[])found.set(key.slice('provider:'.length),sha256);
   return found;
+ }
+
+ async peekProvider(key:string):Promise<(StoredArtwork & CachedPlayerArtwork)|undefined>{
+  if(this.signal.aborted)return;
+  const entry=this.entries.get(providerKey(key))??await this.storage?.get(providerKey(key),key);
+  if(!this.signal.aborted&&entry?.album&&artworkFreshness(entry.fetchedAt,Date.now(),online())!=='expired')return {...entry,album:entry.album};
  }
 
  set(key:string,artwork:CachedPlayerArtwork,now=Date.now(),sha256?:string){

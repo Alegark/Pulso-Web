@@ -123,7 +123,7 @@ test('V75-U6 · 1.000 claves caben, no hay topes de escrituras ni fuzzy, serie, 
  fuzzy.schedule(Array.from({length:61},(_,i)=>job(2000+i,{fuzzy:true})));await fuzzy.resume();assert.equal(fuzzyProvider.calls,61);assert.equal(fuzzy.stats.fuzzy,61);assert.equal(fuzzy.stats.outcomes['edition:2060'],'miss');fuzzy.dispose();fuzzyCache.retire();
  const retiredCache=new PlayerArtworkCache();let release!:(value:ProviderOutcome)=>void,started!:()=>void;const entered=new Promise<void>(resolve=>{started=resolve;});
  const held=fakeProvider(()=>new Promise<ProviderOutcome>(resolve=>{release=resolve;started();}));let writes=0;
- Object.assign(retiredCache,{storage:{put:async()=>{writes++;},setLimits:()=>{},setProtectedKeys:()=>{},matchingKeys:async()=>new Set()}});
+ Object.assign(retiredCache,{storage:{put:async()=>{writes++;},setLimits:()=>{},setProtectedKeys:()=>{},matchingKeys:async()=>new Map()}});
  const retired=new ArtworkPrefetcher({cache:retiredCache,provider:held,readLocal:localUnrecorded(),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
  retired.schedule([job(3000)]);const running=retired.resume();await entered;retiredCache.retire();release({state:'hit',album:'Edición',image});await running;assert.equal(writes,0);assert.equal(retiredCache.get('edition:3000'),undefined);retired.dispose();
  const source=readFileSync('src/library/artwork-prefetch.ts','utf8')+'\n'+readFileSync('src/library/artwork-prefetch-jobs.ts','utf8');
@@ -160,8 +160,8 @@ test('M2 · primary y alias completos en T26 evitan readLocal, validación, SHA,
  let diskReads=0,writes=0,touches=0,localReads=0,providerCalls=0,notifications=0;
  Object.assign(cache,{storage:{
   get:async(key:string)=>{diskReads++;return disk.get(key)??null;},
-  matchingKeys:async(keys:readonly string[],matches:(row:NonNullable<ReturnType<typeof disk.get>>)=>boolean)=>new Set(keys.filter(key=>{
-   diskReads++;const row=disk.get(key);return row&&matches(row);
+  matchingKeys:async(keys:readonly string[],matches:(row:NonNullable<ReturnType<typeof disk.get>>)=>boolean)=>new Map(keys.flatMap(key=>{
+   diskReads++;const row=disk.get(key);return row&&matches(row)?[[key,row.sha256]]:[];
   })),
   touch:async()=>{touches++;},put:async()=>{writes++;},setLimits:async()=>{},setProtectedKeys:()=>{},
  }});
@@ -413,3 +413,41 @@ test('T41-B3 · la cola vacía no lee ni poda el miss vigente',async()=>{
   assert.equal(provider.calls,0);
  }finally{prefetcher.dispose();cache.retire();}
 });
+
+for(const mismatched of [false,true]){
+ test(`T41 · arranque con alias de fila ${mismatched?'con un SHA distinto':'con el mismo SHA'}`,async()=>{
+  const key='album:artista:disco',aliases=['["restored:1"]','["restored:2"]'];
+  const sha256=Buffer.from(await crypto.subtle.digest('SHA-256',await image.blob.arrayBuffer())).toString('hex');
+  const now=Date.now();
+  const disk=new Map([key,...aliases].map(value=>['provider:'+value,{
+   album:'Disco',blob:image.blob,sha256:mismatched&&value===aliases[0]?image.sha256:sha256,
+   fetchedAt:now,lastAccessedAt:now-2*60*60*1000,
+  }]));
+  const cache=new PlayerArtworkCache(),touches:string[]=[],puts:string[]=[];
+  let readwrite=0;
+  Object.assign(cache,{storage:{
+   get:async(key:string)=>disk.get(key)??null,
+   matchingKeys:async(keys:readonly string[],matches:(row:NonNullable<ReturnType<typeof disk.get>>)=>boolean)=>new Map(keys.flatMap(key=>{
+    const row=disk.get(key);return row&&matches(row)?[[key,row.sha256]]:[];
+   })),
+   touch:async(key:string)=>{touches.push(key);readwrite++;},
+   put:async(key:string,artwork:ValidatedArtwork)=>{
+    puts.push(key);readwrite++;
+    disk.set(key,{...disk.get(key)!,blob:artwork.blob,sha256:artwork.sha256});
+   },
+   setLimits:async()=>{},setProtectedKeys:()=>{},providerMisses:async()=>new Map(),
+  }});
+  const bitmap=globalThis.createImageBitmap;
+  globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
+  const provider=fakeProvider(()=>({state:'miss'}));
+  const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded()});
+  try{
+   prefetcher.schedule([job(1,{key,aliasKeys:aliases})]);await prefetcher.resume();
+   assert.deepEqual({touches,puts,readwrite,requests:provider.calls},{
+    touches:[],puts:mismatched?['provider:'+aliases[0]]:[],readwrite:mismatched?1:0,requests:0,
+   });
+   assert.equal(disk.get('provider:'+aliases[0])?.sha256,sha256);
+   assert.equal(prefetcher.stats.outcomes[key],'cached');
+  }finally{prefetcher.dispose();cache.retire();globalThis.createImageBitmap=bitmap;}
+ });
+}

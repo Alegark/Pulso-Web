@@ -73,3 +73,16 @@ Las entradas antiguas de caché negativa sin firma quedan sujetas a caducidad y 
 La repetición final de `check-v75-covers-main.mjs` pasa 2/2 y `check-artwork-eviction-main.mjs` pasa 2/2, en Chromium y WebKit. El primer intento de Chromium agotó el tiempo al esperar la navegación inicial del fixture, con cero consultas. Se conserva `R1-first-report.json`. En la repetición, cada motor hizo 15 lookups y 10 búsquedas, con concurrencia máxima de una imagen y cero solicitudes sin conexión. La prueba nativa de alias hizo una búsqueda y una imagen en cada motor.
 
 `npm run check` pasa con 1.154 unitarias, 88 pruebas de servidor y 10 de Python. Pasan `npm run typecheck:tests`, `npm run build` y `git diff --check`. Los arneses cerraron los navegadores y retiraron sus bundles temporales. Se retiraron 11,3 MiB adicionales de la compilación y copias de trabajo, conservando los registros de verificación. Quedaron 5,70 GiB libres en `/data`. La aceptación física en iPhone sigue **NO EJECUTADA**.
+
+## Tercera ronda
+
+| Caso | Nivel | Base `5d4eb53` → tercera ronda |
+|---|---|---|
+| R1 · Tarjeta y dos alias `[` con el mismo SHA-256 | U/B | Con las tres filas de T26 accedidas por última vez hace dos horas, la base llama a `touch` tres veces → cero `touch`, cero `put`, cero transacciones `readwrite` y cero peticiones. El arnés de expulsión cuenta las transacciones reales de IndexedDB. |
+| R1 · Un alias `[` con SHA-256 distinto | U | La base llama a `touch` en las tres filas y guarda el alias divergente → guarda solo ese alias con el SHA-256 de la tarjeta, con cero `touch` y cero peticiones. |
+
+Las dos pruebas unitarias pasan de 0/2 a 2/2. La precarga compara los SHA-256 de las entradas con álbum vigente en la misma lectura de solo lectura. Cuando necesita reparar un alias, lee la imagen de la tarjeta sin actualizar su último acceso ni poblar la memoria.
+
+**Limitación conocida de R5.** Si hay más de 5.000 misses vigentes, T26 descarta los que caducan antes. Esto puede repetir consultas. La selección de la portada sigue aplicando las mismas reglas y el descarte nunca produce portadas incorrectas.
+
+La selección focal de T41 y v75 pasa 58/58. Pasan `npm run check` (1.156 unitarias, 88 de servidor y 10 de Python), `npm run typecheck:tests`, `npm run build` y `git diff --check`. Los registros de la ronda están en `.local/tmp/v76-r3/`. La aceptación física en iPhone sigue **NO EJECUTADA**.

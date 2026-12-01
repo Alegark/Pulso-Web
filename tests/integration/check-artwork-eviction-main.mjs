@@ -66,22 +66,23 @@ const mainProbe=()=>({name:'artwork-eviction-main-probe',enforce:'pre',transform
  out=out.slice(0,effectIndex)+"window.testV75State=()=>({count:prefetchJobs.length,stats:currentArtworkPrefetcher()?.stats,counters:{...window.testV75Counters}});\n "+out.slice(effectIndex);
  out=out.replace(prefetcher,prefetcher.replace('idle:()=>!busy','readLocal:async id=>{window.testV75Counters.readLocal++;const readState=Reflect.get(testV75Artwork,"readArtworkState");return readState?readState(id):testV75Artwork.readArtwork(id,true);},idle:()=>!busy')+`
  window.testV75CheckColdPrefetch=async()=>{
-  const counters={touch:0,put:0,readwrite:0,readLocal:0,notices:0,cached:0,protectedTrack:false};
+  const counters={touch:0,put:0,readwrite:0,readLocal:0,notices:0,requests:0,cached:0,protectedTrack:false};
   const accountId='fixture-cold-prefetch',trackKey=JSON.stringify(['cold-track',null]);
+  const aliases=['cold-alias-1','cold-alias-2'].map(id=>JSON.stringify([id,null]));
   const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('pulso-web-cache-v1');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
   const now=Date.now(),bytes=Uint8Array.from(atob(${JSON.stringify(png.toString('base64'))}),c=>c.charCodeAt(0));
   const catalogUrl='https://is1-ssl.mzstatic.com/image/thumb/Music/300x300bb.jpg';
   try{
    await new Promise((resolve,reject)=>{
     const tx=db.transaction(['artwork','catalog','meta'],'readwrite');
-    for(const key of [trackKey,'alias',null]){
+    for(const key of [trackKey,...aliases,null]){
      const artworkKey=key?'provider:'+key:catalogUrl;
      tx.objectStore('artwork').put({version:1,accountId,artworkKey,providerKey:key??undefined,album:key?'Portada':undefined,
       bytes:bytes.buffer,mime:'image/png',width:200,height:200,sha256:'a'.repeat(64),byteLength:bytes.byteLength,fetchedAt:now,lastAccessedAt:now-7200000});
      if(key)tx.objectStore('catalog').put({accountId,kind:'track-artwork-link',cacheKey:key,artworkKey});
     }
     const artworkLimits={high:{count:800,bytes:800*96*1024},low:{count:640,bytes:Math.floor(800*96*1024*.8)},providerHigh:800,providerLow:640};
-    tx.objectStore('meta').put({accountId,artworkCount:3,artworkBytes:3*bytes.byteLength,providerCount:2,artworkLimits});
+    tx.objectStore('meta').put({accountId,artworkCount:4,artworkBytes:4*bytes.byteLength,providerCount:3,artworkLimits});
     tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
    });
    const cache=new PlayerArtworkCache(accountId),originalTouch=TestV75PersistentArtwork.prototype.touch;
@@ -90,8 +91,8 @@ const mainProbe=()=>({name:'artwork-eviction-main-probe',enforce:'pre',transform
    TestV75PersistentArtwork.prototype.touch=function(...args){if(this.accountId===accountId)counters.touch++;return originalTouch.apply(this,args);};
    IDBDatabase.prototype.transaction=function(stores,mode,...args){if(this.name==='pulso-web-cache-v1'&&mode==='readwrite')counters.readwrite++;return originalTx.call(this,stores,mode,...args);};
    IDBObjectStore.prototype.put=function(value,...args){if(value?.accountId===accountId)counters.put++;return originalPut.call(this,value,...args);};
-   const job={key:trackKey,aliasKeys:['alias'],trackIds:['cold-track'],query:null,fuzzy:false,tier:'rest'};
-   const prefetcher=new ArtworkPrefetcher({cache,provider:{async loadDetailed(){return {state:'miss'};}},readLocal:async()=>{counters.readLocal++;return {state:'unrecorded'};}});
+   const job={key:trackKey,aliasKeys:aliases,trackIds:['cold-track'],query:null,fuzzy:false,tier:'rest'};
+   const prefetcher=new ArtworkPrefetcher({cache,provider:{async loadDetailed(){counters.requests++;return {state:'miss'};}},readLocal:async()=>{counters.readLocal++;return {state:'unrecorded'};}});
    try{
     prefetcher.schedule([job,{...job,key:'catalog',aliasKeys:[],catalogUrl}]);await prefetcher.resume();
     await cache.setLimits(await cache.getLimits());
@@ -315,7 +316,7 @@ async function runB(engine,origin){
   B:!renderError&&visible===120&&sample3<=480&&sample1===sample2&&sample2===sample3&&errors.length===0,
   M1:after.buildJobs===before.buildJobs&&after.setLimits===before.setLimits,
   M2:after.readLocal===0,
-  R3Cached:cold.protectedTrack&&cold.cached===2&&cold.touch===0&&cold.put===0&&cold.readwrite===0&&cold.readLocal===0&&cold.notices===0,
+  R3Cached:cold.protectedTrack&&cold.cached===2&&cold.touch===0&&cold.put===0&&cold.readwrite===0&&cold.readLocal===0&&cold.notices===0&&cold.requests===0,
   R3Priority:afterEmits.buildJobs===after.buildJobs&&afterEmits.setLimits===after.setLimits&&
    afterPage.buildJobs===beforePage.buildJobs&&afterPage.setLimits===beforePage.setLimits&&afterPage.readwrite===0&&
    !!afterPage.priority&&afterPage.priority!==beforePage.priority,

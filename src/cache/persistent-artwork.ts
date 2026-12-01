@@ -215,8 +215,8 @@ export class PersistentArtwork {
   }catch{return new Map();}
  }
 
- async matchingKeys(keys:readonly string[],matches:(row:Pick<ArtworkRow,'album'|'fetchedAt'>)=>boolean,provider=false):Promise<Set<string>>{
-  if(!keys.length)return new Set();
+ async matchingKeys(keys:readonly string[],matches:(row:Pick<ArtworkRow,'album'|'fetchedAt'>)=>boolean,provider=false):Promise<Map<string,string>>{
+  if(!keys.length)return new Map();
   try{
    return await transact(provider?['artwork','catalog']:['artwork'],'readonly',async tx=>{
     const artwork=tx.objectStore('artwork'),catalog=provider?tx.objectStore('catalog'):undefined;
@@ -226,11 +226,11 @@ export class PersistentArtwork {
       if(link?.artworkKey!==key)return undefined;
      }
      const row=await read<ArtworkRow|undefined>(artwork.get([this.accountId,key]));
-     return validRow(row)&&matches(row)?key:undefined;
+     return validRow(row)&&matches(row)?[key,row.sha256] as const:undefined;
     }));
-    return new Set(found.filter((key):key is string=>key!==undefined));
+    return new Map(found.filter(entry=>entry!==undefined));
    },this.signal);
-  }catch{return new Set();}
+  }catch{return new Map();}
  }
 
  async touch(artworkKey:string,now:number){

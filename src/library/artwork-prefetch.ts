@@ -193,17 +193,12 @@ export class ArtworkPrefetcher {
        this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;
       }
      }else{
-      const keys=await this.cache.hasProviderKeys([job.key,...job.aliasKeys]);
+      const keys=await this.cache.matchingProviderKeys([job.key,...job.aliasKeys]);
       if(!this.current())return;
       if(keys.has(job.key)){
-       const rowAliases=job.aliasKeys.filter(alias=>alias.startsWith('[')&&keys.has(alias));
-       missingAliases=job.aliasKeys.filter(alias=>!keys.has(alias));
-       if(rowAliases.length){
-        const shared=await this.cache.readProvider(job.key);
-        const rows=await Promise.all(rowAliases.map(alias=>this.cache.readProvider(alias)));
-        if(!this.current())return;
-        if(shared?.sha256)missingAliases.push(...rowAliases.filter((_,index)=>rows[index]?.sha256!==shared.sha256));
-       }
+       const sharedSha=keys.get(job.key);
+       missingAliases=job.aliasKeys.filter(alias=>!keys.has(alias)||
+        (alias.startsWith('[')&&!!sharedSha&&keys.get(alias)!==sharedSha));
        if(!missingAliases.length){this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;}
       }
      }
@@ -230,7 +225,7 @@ export class ArtworkPrefetcher {
     }
     if(missingAliases.length){
      try{
-      const existing=await this.cache.readProvider(job.key);
+      const existing=await this.cache.peekProvider(job.key);
       if(!this.current())return;
       if(existing){
        const validated:ValidatedArtwork=await validateArtwork(existing.blob);
@@ -259,7 +254,7 @@ export class ArtworkPrefetcher {
     if(!this.current())return;
     if(signature!==this.querySignatures.get(job.key))continue;
     if(outcome.state==='hit'){
-     const present=await this.cache.hasProviderKeys(job.aliasKeys);
+     const present=await this.cache.matchingProviderKeys(job.aliasKeys);
      const aliases=job.aliasKeys.filter(alias=>alias.startsWith('[')||!present.has(alias));
      if(!this.current())return;
      const saved=await this.cache.saveProvider(job.key,outcome.album,outcome.image,aliases);
