@@ -4,6 +4,7 @@ import {buildArtworkPrefetchJobs} from '../../src/library/artwork-prefetch-jobs'
 import type {PrefetchCard} from '../../src/library/artwork-prefetch-jobs';
 import {libraryAlbumCards} from '../../src/library/saved-albums';
 import {groupStorageDownloads} from '../../src/library/storage-groups';
+import {sharedArtworkKey} from "../../src/library/artwork-identity";
 import {albumArtworkKey} from '../../src/library/player-artwork-cache';
 import type {LocalAsset,Playlist,Track} from '../../src/library/library';
 
@@ -60,7 +61,7 @@ test('V75-U5 · trabajos deterministas, claves permitidas y precedencia visible 
  const first=jobs.find(job=>job.key===cardKey(cards[0]))!;
  assert.equal(first.catalogUrl,catalogCovers.get(library[0].id));
  assert.deepEqual(first.aliasKeys,library.slice(0,6).map(row=>rowKeys.get(row.id)).filter((key):key is string=>!!key&&key!==cardKey(cards[0])&&!key.startsWith('[')));
- assert.ok(!jobs.some(job=>job.key.startsWith('[')||job.aliasKeys.some(key=>key.startsWith('['))));
+ assert.ok(!jobs.some(job=>job.aliasKeys.some(key=>key.startsWith('['))));
  assert.ok(!jobs.some(job=>job.trackIds.some(id=>trackIndex.get(id)?.catalogChoice?.source==='spotify')),'Spotify excluido de tareas y alias');
  assert.ok(!jobs.some(job=>job.trackIds.includes(spotifyReleaseOnly.id)),'Spotify antiguo excluido aunque solo tenga catalogRelease');
  assert.ok(jobs.some(job=>job.trackIds.includes(playlistTracks[0].id)&&job.key===rowKeys.get(playlistTracks[0].id)),'pista solo de playlist usa su propia clave de fila');
@@ -71,4 +72,24 @@ test('V75-U5 · trabajos deterministas, claves permitidas y precedencia visible 
  assert.equal(negative.length,20);assert.ok(negative.every(card=>card.count===1),'control negativo: pertenencia incorrecta crea 20 tarjetas individuales');
  const actual=cardsForMembership(libraryIds);
  assert.equal(actual.length,2);assert.ok(actual.every(card=>card.count>1),'con pertenencia correcta y la precarga se conservan solo los 2 álbumes reales');
+});
+
+test('T41 · YouTube y restauración sin álbum usan su identidad de pista',()=>{
+ const youtube={...makeTrack(401,'plain'),album:null,assetId:null,duration:0};
+ const restored={...makeTrack(402,'plain'),album:null,assetId:null};
+ const spotify=makeTrack(403,'spotify');
+ const anonymous={...restored,id:uuid(404),artist:null};
+ const tracks=[youtube,restored,spotify,anonymous];
+ const jobs=buildArtworkPrefetchJobs({
+  cards:[],cardKey:()=>undefined,rowKeys:new Map(tracks.map(track=>[track.id,sharedArtworkKey(track)])),
+  catalogCovers:new Map(),tracks:new Map(tracks.map(track=>[track.id,track])),
+  looseTrackIds:tracks.map(track=>track.id),visibleCardKeys:new Set(),visibleTrackIds:new Set(),
+ });
+ assert.deepEqual(jobs.map(job=>job.key),[youtube,restored,anonymous].map(track=>sharedArtworkKey(track)));
+ assert.ok(jobs.every(job=>job.key.startsWith('[')&&job.aliasKeys.length===0));
+ for(const [index,track] of [youtube,restored].entries()){
+  assert.equal(jobs[index].fuzzy,true);
+  assert.deepEqual(jobs[index].query,{title:track.title,artist:track.artist,album:null,durationSeconds:track.duration||null});
+ }
+ assert.equal(jobs[2].query,null);
 });

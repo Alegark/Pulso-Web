@@ -66,15 +66,15 @@ const mainProbe=()=>({name:'artwork-eviction-main-probe',enforce:'pre',transform
  out=out.slice(0,effectIndex)+"window.testV75State=()=>({count:prefetchJobs.length,stats:currentArtworkPrefetcher()?.stats,counters:{...window.testV75Counters}});\n "+out.slice(effectIndex);
  out=out.replace(prefetcher,prefetcher.replace('idle:()=>!busy','readLocal:async id=>{window.testV75Counters.readLocal++;const readState=Reflect.get(testV75Artwork,"readArtworkState");return readState?readState(id):testV75Artwork.readArtwork(id,true);},idle:()=>!busy')+`
  window.testV75CheckColdPrefetch=async()=>{
-  const counters={touch:0,put:0,readwrite:0,readLocal:0,notices:0,cached:0};
-  const accountId='fixture-cold-prefetch';
+  const counters={touch:0,put:0,readwrite:0,readLocal:0,notices:0,cached:0,protectedTrack:false};
+  const accountId='fixture-cold-prefetch',trackKey=JSON.stringify(['cold-track',null]);
   const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('pulso-web-cache-v1');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
   const now=Date.now(),bytes=Uint8Array.from(atob(${JSON.stringify(png.toString('base64'))}),c=>c.charCodeAt(0));
   const catalogUrl='https://is1-ssl.mzstatic.com/image/thumb/Music/300x300bb.jpg';
   try{
    await new Promise((resolve,reject)=>{
     const tx=db.transaction(['artwork','catalog','meta'],'readwrite');
-    for(const key of ['cold','alias',null]){
+    for(const key of [trackKey,'alias',null]){
      const artworkKey=key?'provider:'+key:catalogUrl;
      tx.objectStore('artwork').put({version:1,accountId,artworkKey,providerKey:key??undefined,album:key?'Portada':undefined,
       bytes:bytes.buffer,mime:'image/png',width:200,height:200,sha256:'a'.repeat(64),byteLength:bytes.byteLength,fetchedAt:now,lastAccessedAt:now-7200000});
@@ -90,12 +90,13 @@ const mainProbe=()=>({name:'artwork-eviction-main-probe',enforce:'pre',transform
    TestV75PersistentArtwork.prototype.touch=function(...args){if(this.accountId===accountId)counters.touch++;return originalTouch.apply(this,args);};
    IDBDatabase.prototype.transaction=function(stores,mode,...args){if(this.name==='pulso-web-cache-v1'&&mode==='readwrite')counters.readwrite++;return originalTx.call(this,stores,mode,...args);};
    IDBObjectStore.prototype.put=function(value,...args){if(value?.accountId===accountId)counters.put++;return originalPut.call(this,value,...args);};
-   const job={key:'cold',aliasKeys:['alias'],trackIds:['cold-track'],query:null,fuzzy:false,tier:'rest'};
+   const job={key:trackKey,aliasKeys:['alias'],trackIds:['cold-track'],query:null,fuzzy:false,tier:'rest'};
    const prefetcher=new ArtworkPrefetcher({cache,provider:{async loadDetailed(){return {state:'miss'};}},readLocal:async()=>{counters.readLocal++;return {state:'unrecorded'};}});
    try{
     prefetcher.schedule([job,{...job,key:'catalog',aliasKeys:[],catalogUrl}]);await prefetcher.resume();
     await cache.setLimits(await cache.getLimits());
     await new Promise((resolve,reject)=>{const tx=db.transaction('artwork','readonly');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+    counters.protectedTrack=cache.storage.protectedKeys.has('provider:'+trackKey);
     counters.cached=Object.values(prefetcher.stats.outcomes).filter(outcome=>outcome==='cached').length;
     return counters;
    }finally{
@@ -103,6 +104,25 @@ const mainProbe=()=>({name:'artwork-eviction-main-probe',enforce:'pre',transform
     IDBDatabase.prototype.transaction=originalTx;IDBObjectStore.prototype.put=originalPut;
    }
   }finally{db.close();}
+ };
+ window.testV76CheckMisses=async()=>{
+  const accountId="fixture-provider-misses",key=JSON.stringify(["miss-track",null]),otherKey="other";
+  const keys=new Set([key,otherKey]),now=Date.now(),until=now+7*24*60*60*1000;
+  const originalPut=IDBObjectStore.prototype.put;
+  let writes=0;
+  IDBObjectStore.prototype.put=function(value,...args){if(this.name==="meta"&&value?.accountId===accountId)writes++;return originalPut.call(this,value,...args);};
+  const first=new PlayerArtworkCache(accountId),reopened=new PlayerArtworkCache(accountId);
+  const otherAccount=new PlayerArtworkCache(accountId+"-other");
+  try{
+   await first.saveProviderMiss(key,until);await first.saveProviderMiss(otherKey,until);first.retire();
+   const before=writes;
+   const saved=await reopened.providerMisses(keys,until-1);
+   const unchanged=writes===before;
+   const isolated=(await otherAccount.providerMisses(keys,now)).size===0;
+   const pruned=await reopened.providerMisses(new Set([key]),now);
+   const expired=await reopened.providerMisses(keys,until);
+   return {unchanged,isolated,saved:saved.size,pruned:pruned.size,expired:expired.size,writes};
+  }finally{IDBObjectStore.prototype.put=originalPut;first.retire();reopened.retire();otherAccount.retire();}
  };
  window.testV75CheckM3=async()=>{
   const cache=new PlayerArtworkCache(${JSON.stringify(account)}),original=cache.setLimits.bind(cache);let calls=0;
@@ -249,18 +269,20 @@ async function runB(engine,origin){
   return {...window.testV75State().counters,readwrite:window.testV75PageWrites};
  });
  const cold=await page.evaluate(()=>window.testV75CheckColdPrefetch());
+ const misses=await page.evaluate(()=>typeof window.testV76CheckMisses==='function'?window.testV76CheckMisses().catch(error=>({error:String(error)})):null);
  const m3=await page.evaluate(()=>window.testV75CheckM3());
  const checks={
   B:!renderError&&visible===120&&sample3<=480&&sample1===sample2&&sample2===sample3&&errors.length===0,
   M1:after.buildJobs===before.buildJobs&&after.setLimits===before.setLimits,
   M2:after.readLocal===0,
-  R3Cached:cold.cached===2&&cold.touch===0&&cold.put===0&&cold.readwrite===0&&cold.readLocal===0&&cold.notices===0,
+  R3Cached:cold.protectedTrack&&cold.cached===2&&cold.touch===0&&cold.put===0&&cold.readwrite===0&&cold.readLocal===0&&cold.notices===0,
   R3Priority:afterEmits.buildJobs===after.buildJobs&&afterEmits.setLimits===after.setLimits&&
    afterPage.buildJobs===beforePage.buildJobs&&afterPage.setLimits===beforePage.setLimits&&afterPage.readwrite===0&&
    !!afterPage.priority&&afterPage.priority!==beforePage.priority,
+  T41Misses:misses?.unchanged&&misses.isolated&&misses.saved===2&&misses.pruned===1&&misses.expired===0&&misses.writes===4,
   M3:m3.highBefore===1000&&m3.highAfterEmpty===1000&&m3.highRestored===1000&&m3.callsAfterEmpty===m3.callsBeforeEmpty&&m3.countAfterWrite===901,
  };
- const result={engine,status:Object.values(checks).every(Boolean)?'PASS':'FAIL',checks,cards:visible,readProvider:{start,sample1,sample2,sample3},m1:{buildJobsBefore:before.buildJobs,buildJobsAfter:after.buildJobs,setLimitsBefore:before.setLimits,setLimitsAfter:after.setLimits},m2:{readLocal:after.readLocal},m3,cold,priority:{emits:[afterEmits.buildJobs-after.buildJobs,afterEmits.setLimits-after.setLimits],page:[afterPage.buildJobs-beforePage.buildJobs,afterPage.setLimits-beforePage.setLimits,afterPage.readwrite],changed:afterPage.priority!==beforePage.priority},error:renderError?.message,errors};
+ const result={engine,status:Object.values(checks).every(Boolean)?'PASS':'FAIL',checks,cards:visible,readProvider:{start,sample1,sample2,sample3},m1:{buildJobsBefore:before.buildJobs,buildJobsAfter:after.buildJobs,setLimitsBefore:before.setLimits,setLimitsAfter:after.setLimits},m2:{readLocal:after.readLocal},m3,cold,misses,priority:{emits:[afterEmits.buildJobs-after.buildJobs,afterEmits.setLimits-after.setLimits],page:[afterPage.buildJobs-beforePage.buildJobs,afterPage.setLimits-beforePage.setLimits,afterPage.readwrite],changed:afterPage.priority!==beforePage.priority},error:renderError?.message,errors};
  await context.close();return result;
 }
 

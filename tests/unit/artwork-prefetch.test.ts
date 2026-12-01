@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {ArtworkPrefetcher,artworkLimitsForJobs} from '../../src/library/artwork-prefetch';
 import {buildArtworkPrefetchJobs} from '../../src/library/artwork-prefetch-jobs';
+import {sharedArtworkKey} from '../../src/library/artwork-identity';
 import {PlayerArtworkCache} from '../../src/library/player-artwork-cache';
 import {PlayerArtworkProvider,type PlayerArtworkQuery,type ProviderOutcome} from '../../src/library/player-artwork-provider';
 import {MAX_ARTWORK_CACHE_ENTRIES,MAX_ARTWORK_CACHE_BYTES,selectArtworkEvictions} from '../../src/cache/artwork-policy';
@@ -236,4 +237,88 @@ test('T40 R3 · cambiar solo la prioridad adelanta la pista visible sin fijar l�
   assert.deepEqual(calls,[8841,8840]);
   assert.equal(limitCalls,1);
  }finally{prefetcher.dispose();cache.retire();}
+});
+
+test('T41 · la identidad por pista se guarda, protege y cuenta para los límites',async()=>{
+ const cache=new PlayerArtworkCache(),provider=fakeProvider(()=>({state:'hit',album:'Edición',image}));
+ const track:Track={id:'track:1',assetId:null,title:'Tema',artist:'Artista',album:null,duration:0,favorite:false,revision:0,createdAt:new Date(0).toISOString(),manualOverrides:{}};
+ const key=sharedArtworkKey(track);
+ const loose=buildArtworkPrefetchJobs({cards:[],cardKey:()=>undefined,rowKeys:new Map([[track.id,key]]),
+  catalogCovers:new Map(),tracks:new Map([[track.id,track]]),looseTrackIds:[track.id],visibleCardKeys:new Set(),visibleTrackIds:new Set()});
+ const others=Array.from({length:600},(_,index)=>({...job(1000+index),query:null}));
+ const protectedKeys:string[][]=[];
+ cache.setProtectedKeys=keys=>{protectedKeys.push([...keys]);};
+ const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded()});
+ try{
+  prefetcher.schedule([...loose,...others]);await prefetcher.resume();
+  assert.equal(cache.get(key)?.album,'Edición');
+  assert.ok(protectedKeys[0].includes(key));
+  assert.equal((await cache.getLimits()).high.count,802);
+ }finally{prefetcher.dispose();cache.retire();}
+});
+
+test('T41 · los misses sobreviven otra cola y otra sesión hasta los siete días',async()=>{
+ const key=JSON.stringify(['track:2',null]);
+ const jobs=[job(2,{key}),job(3)];
+ const stored=new Map<string,number>(),ttl=7*24*60*60*1000;
+ let now=1000,writes=0;
+ const provider=fakeProvider(q=>q.editionId===2?{state:'miss'}:{state:'transient'});
+ const open=()=>{
+  const cache=new PlayerArtworkCache();
+  cache.providerMisses=async(keys,time)=>{
+   const pruned=[...stored].filter(([key,until])=>!keys.has(key)||until<=time);
+   if(pruned.length)writes++;
+   for(const [key] of pruned)stored.delete(key);
+   return new Map(stored);
+  };
+  cache.saveProviderMiss=async(key,until)=>{writes++;stored.set(key,until);};
+  const prefetcher=new ArtworkPrefetcher({cache,provider,now:()=>now,readLocal:localUnrecorded()});
+  return {prefetcher,close(){prefetcher.dispose();cache.retire();}};
+ };
+ let session=open();
+ try{
+  session.prefetcher.schedule(jobs);await session.prefetcher.resume();
+  assert.deepEqual([...stored],[[key,now+ttl]]);
+  assert.equal(writes,1);
+  session.prefetcher.schedule([...jobs].reverse());await session.prefetcher.resume();
+  assert.equal(provider.calls,2);
+  assert.equal(writes,1);
+  session.close();session=open();now+=ttl-1;
+  session.prefetcher.schedule(jobs);await session.prefetcher.resume();
+  assert.equal(provider.calls,3,'solo el resultado transitorio vuelve a consultarse');
+  assert.equal(writes,1);
+  session.close();session=open();now++;
+  session.prefetcher.schedule(jobs);await session.prefetcher.resume();
+  assert.equal(provider.calls,5);
+  assert.deepEqual([...stored],[[key,now+ttl]]);
+  session.prefetcher.schedule([]);await session.prefetcher.resume();
+  assert.equal(stored.size,0);
+ }finally{session.close();}
+});
+
+test('T41 · descargar cambia la protección y consulta la duración solo sin portada local',async()=>{
+ for(const embedded of [true,false]){
+  const track:Track={id:'track:4',assetId:null,title:'Tema',artist:'Artista',album:null,duration:0,favorite:false,revision:0,createdAt:new Date(0).toISOString(),manualOverrides:{}};
+  const cache=new PlayerArtworkCache(),durations:(number|null)[]=[];
+  const provider=fakeProvider(q=>{durations.push(q.durationSeconds);return {state:'miss'};});
+  const protectedKeys:string[][]=[];
+  cache.setProtectedKeys=keys=>{protectedKeys.push([...keys]);};
+  let downloaded=false;
+  const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:async()=>({state:downloaded&&embedded?'ready':'unrecorded'})});
+  const build=(track:Track)=>buildArtworkPrefetchJobs({
+   cards:[],cardKey:()=>undefined,rowKeys:new Map([[track.id,sharedArtworkKey(track)]]),
+   catalogCovers:new Map(),tracks:new Map([[track.id,track]]),looseTrackIds:[track.id],
+   visibleCardKeys:new Set(),visibleTrackIds:new Set(),
+  });
+  try{
+   prefetcher.schedule(build(track));await prefetcher.resume();
+   assert.deepEqual(durations,[null]);durations.length=0;
+   downloaded=true;
+   const updated={...track,assetId:'asset:4',duration:215};
+   prefetcher.schedule(build(updated));await prefetcher.resume();
+   assert.deepEqual(durations,embedded?[]:[215]);
+   assert.deepEqual(protectedKeys,[[sharedArtworkKey(track)],[sharedArtworkKey(updated)]]);
+   assert.equal(prefetcher.stats.outcomes[sharedArtworkKey(updated)],embedded?'skipped':'miss');
+  }finally{prefetcher.dispose();cache.retire();}
+ }
 });

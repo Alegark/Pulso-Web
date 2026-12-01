@@ -3,7 +3,7 @@ import {catalogFetch} from './catalog-fetch';
 import {MAX_ARTWORK_BYTES, validateArtwork} from '../imports/artwork';
 import type {ValidatedArtwork} from '../cache/thumbnail';
 
-export interface PlayerArtworkQuery { title:string; artist:string; album:string|null; durationSeconds:number; editionId?:number; trackId?:number; musicbrainzReleaseId?:string }
+export interface PlayerArtworkQuery { title:string; artist:string; album:string|null; durationSeconds:number|null; editionId?:number; trackId?:number; musicbrainzReleaseId?:string }
 export interface PlayerArtworkMatch { album:string; url:string }
 export type ProviderOutcome={state:'hit';album:string;image:ValidatedArtwork}|{state:'miss'}|{state:'transient';retryAfterMs?:number};
 const clean = (s:string) => s.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('en-US');
@@ -32,13 +32,18 @@ function validIdentity(q:PlayerArtworkQuery):boolean {
  if(q.musicbrainzReleaseId!==undefined)return MB_UUID.test(q.musicbrainzReleaseId)&&q.editionId===undefined&&q.trackId===undefined&&q.album!==null;
  return q.editionId===undefined&&q.trackId===undefined||Number.isSafeInteger(q.editionId)&&q.editionId!>0&&Number.isSafeInteger(q.trackId)&&q.trackId!>0;
 }
-/** Only a single catalog edition with a consistent cover is safe to show. */
+function validDuration(q:PlayerArtworkQuery):boolean {
+ return q.durationSeconds===null
+  ? q.editionId===undefined&&q.trackId===undefined&&q.musicbrainzReleaseId===undefined
+  : Number.isFinite(q.durationSeconds)&&q.durationSeconds>0&&q.durationSeconds<=86400;
+}
+
 export function selectPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit=50):PlayerArtworkMatch|null {
- if(q.musicbrainzReleaseId!==undefined||!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!Number.isFinite(q.durationSeconds)||q.durationSeconds<=0||q.durationSeconds>86400||q.album!==null&&!validText(q.album))return null;
+ if(q.musicbrainzReleaseId!==undefined||!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!validDuration(q)||q.album!==null&&!validText(q.album))return null;
  if(!data||typeof data!=='object'||Array.isArray(data))return null;
  const d=data as Record<string,unknown>;
  if(!Array.isArray(d.results)||(d.results.length>limit||limit!==200&&d.results.length===limit)||d.resultCount!==d.results.length)return null;
- const matches: {id:number;album:string;url:string}[]=[];
+ const matches: {id:number;album:string;url:string;released:number}[]=[];
  for(const item of d.results){
   if(!item||typeof item!=='object'||Array.isArray(item))return null;
   const r=item as Record<string,unknown>;
@@ -46,15 +51,19 @@ export function selectPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit=50):
   if(q.editionId!==undefined&&(r.collectionId!==q.editionId||r.trackId!==q.trackId))continue;
   const creditMatches=clean(r.artistName)===clean(q.artist)||q.editionId===undefined&&q.album!==null&&validText(r.collectionArtistName)&&clean(r.collectionArtistName)===clean(q.artist);
   if(clean(r.trackName)!==clean(q.title)||!creditMatches)continue;
-  if(typeof r.trackTimeMillis!=='number'||!Number.isFinite(r.trackTimeMillis)||Math.abs(r.trackTimeMillis/1000-q.durationSeconds)>5)continue;
+  if(q.album===null&&q.editionId===undefined&&typeof r.collectionArtistName==='string'&&r.collectionArtistName.trim()&&clean(r.collectionArtistName)!==clean(q.artist))continue;
+  if(q.durationSeconds!==null&&(typeof r.trackTimeMillis!=='number'||!Number.isFinite(r.trackTimeMillis)||Math.abs(r.trackTimeMillis/1000-q.durationSeconds)>5))continue;
   if(!validText(r.collectionName)||q.album!==null&&clean(r.collectionName)!==clean(q.album))continue;
   const url=artworkImageUrl(r.artworkUrl100);
   if(!Number.isSafeInteger(r.collectionId)||(r.collectionId as number)<=0||!url)return null;
-  matches.push({id:r.collectionId as number,album:r.collectionName,url});
+  const date=typeof r.releaseDate==='string'?Date.parse(r.releaseDate):NaN;
+  matches.push({id:r.collectionId as number,album:r.collectionName,url,released:Number.isFinite(date)?date:Infinity});
  }
  if(!matches.length)return null;
+ const chooseEdition=q.album===null&&q.editionId===undefined;
+ if(chooseEdition)matches.sort((a,b)=>(a.released-b.released)||a.id-b.id);
  const first=matches[0];
- if(matches.some(m=>(q.album===null&&m.id!==first.id)||clean(m.album)!==clean(first.album)||m.url!==first.url))return null;
+ if(matches.some(m=>(!chooseEdition||m.id===first.id)&&(clean(m.album)!==clean(first.album)||m.url!==first.url)))return null;
  return {album:first.album,url:first.url};
 }
 let nextRequest=0;
@@ -70,7 +79,7 @@ async function bytes(response:Response,limit:number,signal:AbortSignal):Promise<
 export class PlayerArtworkProvider {
  constructor(private fetcher:typeof fetch=fetch){}
  async loadDetailed(q:PlayerArtworkQuery,request:{signal:AbortSignal;current:()=>boolean;onLookup?:()=>void}):Promise<ProviderOutcome>{
-  if(!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!Number.isFinite(q.durationSeconds)||q.durationSeconds<=0||q.durationSeconds>86400||q.album!==null&&!validText(q.album))return {state:'miss'};
+  if(!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!validDuration(q)||q.album!==null&&!validText(q.album))return {state:'miss'};
   const active=()=>{try{return !request.signal.aborted&&request.current();}catch{return false;}};
   if(!active())return {state:'transient'};
   const online=()=>globalThis.navigator?.onLine!==false;

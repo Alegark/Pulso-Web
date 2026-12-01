@@ -41,14 +41,13 @@ export function buildArtworkPrefetchJobs(i:ArtworkPrefetchInputs):PrefetchJob[]{
 
  const loose=new Map<string,PrefetchJob>();
  for(const id of [...new Set(i.looseTrackIds)]){
-  if(claimed.has(id))continue;
   const track=i.tracks.get(id),key=i.rowKeys.get(id);
-  if(!track||!key||key.startsWith('[')||cardKeys.has(key)||isSpotifyTrack(track))continue;
+  if(!track||!key||(claimed.has(id)&&!key.startsWith('['))||cardKeys.has(key)||isSpotifyTrack(track))continue;
   let job=loose.get(key);
   const exact=catalogChoiceArtworkQuery(track);
   const album=displayTrackAlbum(track);
   const artist=track.artist?.trim();
-  const fuzzyQuery=!exact&&album&&artist&&track.duration>0?{title:track.title,artist,album,durationSeconds:track.duration}:null;
+  const fuzzyQuery=!exact&&artist?{title:track.title,artist,album:album??null,durationSeconds:track.duration>0?track.duration:null}:null;
   if(!job){
    const raw=i.catalogCovers.get(id),catalogUrl=raw?catalogArtworkKey(raw)??undefined:undefined;
    job={key,aliasKeys:[],trackIds:[],query:exact??fuzzyQuery,fuzzy:!exact&&!!fuzzyQuery,tier:'rest',...(catalogUrl?{catalogUrl}:{})};

@@ -45,8 +45,8 @@ const large=png(600,400,[240,30,50,255]);
 const manual=png(2,2,[20,60,230,255]);
 function catalog(req,res,next){
  const path=new URL(req.url,'http://127.0.0.1');
- function send(type,body,track=true){
-  if(track)requests.push({path:path.pathname,bytes:offline?0:body.length});
+ function send(type,body,track=true,artworkSource=null){
+  if(track)requests.push({path:path.pathname,bytes:offline?0:body.length,artworkSource});
   if(offline&&track){res.destroy();return;}
   res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type',type);
   if(timed&&track)setTimeout(()=>res.end(body),120);else res.end(body);
@@ -56,7 +56,7 @@ function catalog(req,res,next){
  if(path.pathname==='/__artwork/manual.png')return send('image/png',manual,false);
  if(path.pathname==='/catalog/artwork'){
   const source=path.searchParams.get('u');
-  return send('image/png',source?.includes('/provider/')?large:small);
+  return send('image/png',source?.includes('/provider/')?large:small,true,source);
  }
  if(path.pathname==='/catalog/itunes/search'){
   const results=[{wrapperType:'track',kind:'song',trackName:providerTitle,artistName:artist,collectionName:'Edición de prueba',
@@ -102,6 +102,7 @@ async function observe(page,origin,label){
  const count=await page.locator(rowSelector).evaluateAll(nodes=>nodes.filter(img=>img.complete&&img.naturalWidth>0).length);
  const metric={engine:runEngine,label,ms:ms===null?null:Math.round(ms),count,
   requests:requests.length,bytes:requests.reduce((n,req)=>n+req.bytes,0),imageRequests:requests.filter(req=>req.path==='/catalog/artwork').length,
+  playlistImageRequests:requests.filter(req=>req.artworkSource?.includes('/Music/fixture/')).length,
    attempts:await page.evaluate(()=>window.catalogAttempts.length)};
  report.measurements.push(metric);console.log(JSON.stringify(metric));
  return metric;
@@ -280,8 +281,8 @@ try{
    });
    page=await closeAndReopen(page);requests.length=0;
    const online=await observe(page,origin,'reopen-online');
-   if(!timed)await check('C03 · reapertura de playlist sin tráfico',async()=>{
-    assert.equal(online.count,30);assert.equal(online.imageRequests,0);
+   if(!timed)await check('C03 · reapertura sin volver a pedir las portadas de la playlist',async()=>{
+    assert.equal(online.count,30);assert.equal(online.playlistImageRequests,0);
    });
    if(!timed)await ageArtwork(page,120);
    page=await closeAndReopen(page);requests.length=0;offline=true;

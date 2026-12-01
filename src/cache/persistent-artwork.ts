@@ -9,7 +9,7 @@ interface ArtworkRow {
  bytes:ArrayBuffer;mime:ValidatedArtwork['mime'];width:number;height:number;sha256:string;
  byteLength:number;fetchedAt:number;lastAccessedAt:number;
 }
-interface Stats {accountId:string;artworkCount:number;artworkBytes:number;providerCount:number;artworkLimits?:ArtworkLimits}
+interface Stats {accountId:string;artworkCount:number;artworkBytes:number;providerCount:number;artworkLimits?:ArtworkLimits;providerMisses?:Map<string,number>}
 interface ArtworkLink {accountId:string;kind:typeof linkKind;cacheKey:string;artworkKey:string}
 export interface StoredArtwork {blob:Blob;album?:string;sha256?:string;fetchedAt:number;lastAccessedAt:number}
 
@@ -125,6 +125,35 @@ export class PersistentArtwork {
    this.savedLimits=saved;
   }).catch(()=>{});
   return this.limitsWrite;
+ }
+
+ async providerMisses(keys:ReadonlySet<string>,now:number):Promise<Map<string,number>>{
+  const prune=(misses:Map<string,number>)=>new Map([...misses].filter(([key,until])=>keys.has(key)&&until>now));
+  try{
+   const current=await transact(['meta'],'readonly',async tx=>read<Stats|undefined>(tx.objectStore('meta').get(this.accountId)),this.signal);
+   const misses=current?.providerMisses??new Map<string,number>();
+   const kept=prune(misses);
+   if(kept.size===misses.size)return kept;
+   return await transact(['meta'],'readwrite',async tx=>{
+    const store=tx.objectStore('meta'),latest=await read<Stats|undefined>(store.get(this.accountId));
+    const saved=latest?.providerMisses??new Map<string,number>(),next=prune(saved);
+    if(latest&&next.size!==saved.size)store.put({...latest,providerMisses:next});
+    return next;
+   },this.signal);
+  }catch{return new Map();}
+ }
+
+ async saveProviderMiss(key:string,until:number){
+  try{
+   await transact(['meta'],'readwrite',async tx=>{
+    const store=tx.objectStore('meta');
+    const current=await read<Stats|undefined>(store.get(this.accountId))??{accountId:this.accountId,artworkCount:0,artworkBytes:0,providerCount:0};
+    const misses=current.providerMisses??new Map<string,number>();
+    if((misses.get(key)??0)>=until)return;
+    misses.set(key,until);
+    store.put({...current,providerMisses:misses});
+   },this.signal);
+  }catch{/* This pass can still remember the miss in memory. */}
  }
 
  setProtectedKeys(keys:ReadonlySet<string>){
@@ -248,7 +277,8 @@ export class PersistentArtwork {
  private recordUsage(tx:IDBTransaction,usage:ArtworkUsage,current?:Stats,limits?:ArtworkLimits){
   const artworkLimits=limits??(validArtworkLimits(current?.artworkLimits)?current.artworkLimits:undefined);
   tx.objectStore('meta').put({accountId:this.accountId,artworkCount:usage.count,artworkBytes:usage.bytes,providerCount:usage.providers,
-   ...(artworkLimits?{artworkLimits:this.copyLimits(artworkLimits)}:{})} satisfies Stats);
+   ...(artworkLimits?{artworkLimits:this.copyLimits(artworkLimits)}:{}),
+   ...(current?.providerMisses?{providerMisses:current.providerMisses}:{})} satisfies Stats);
  }
 
  private async write(row:ArtworkRow){

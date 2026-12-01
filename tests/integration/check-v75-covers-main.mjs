@@ -37,10 +37,18 @@ function accountTracks(suffix=''){
  const favorite={id:uuid(250+(suffix?10000:0)),title:'Favorito externo',artist:'Artista favorito',album:'Edición 9201',duration:4,favorite:true,inLibrary:false,createdAt:'2026-11-19T00:00:00Z',localAlbum:null,
   catalog:{id:'itunes:9201:1:1:9202',source:'itunes',title:'Favorito externo',artist:'Artista favorito',album:'Edición 9201',duration:4}};
  tracks.push(favorite);
+ const noAlbum=Array.from({length:7},(_,i)=>({
+  id:uuid(300+i+(suffix?10000:0)),title:`Sin álbum ${i+1}`,artist:`Voz ${i+1}`,album:null,duration:i<4?0:4,
+  favorite:i===6,inLibrary:false,createdAt:'2026-11-19T00:00:00Z',localAlbum:null,catalog:null,
+ }));
+ tracks.push(...noAlbum);
  const library=tracks.slice(0,10),playlistItems=tracks.slice(10,30);
  const entries=[...playlistItems.map((track,index)=>({id:uuid(800+index+(suffix?10000:0)),trackId:track.id})),
   ...library.slice(0,2).map((track,index)=>({id:uuid(900+index+(suffix?10000:0)),trackId:track.id}))];
- return {tracks,library,playlistItems,favorite,document:{version:1,tracks,playlists:[{id:uuid(700+(suffix?10000:0)),name:'Mezcla',entries}]}};
+ const filler=Array.from({length:6},(_,i)=>({id:uuid(710+i+(suffix?10000:0)),name:i===5?'Mezcla':`Relleno ${i+1}`,
+  entries:i===5?entries:[{id:uuid(970+i),trackId:library[0].id}]}));
+ const withoutAlbum={id:uuid(780+(suffix?10000:0)),name:'Sin álbum',entries:[noAlbum[0],...noAlbum].map((track,index)=>({id:uuid(980+index),trackId:track.id}))};
+ return {tracks,library,playlistItems,favorite,noAlbum,document:{version:1,tracks,playlists:[...filler,withoutAlbum]}};
 }
 const cloudA=accountTracks(),cloudB=accountTracks('b');
 const accountDocuments=new Map([[accountA,{revision:1,document:cloudA.document}],[accountB,{revision:1,document:cloudB.document}]]);
@@ -57,7 +65,7 @@ function result(track){
  const id=track.catalog?.id??'',fixtureId=Number(track.id.split('-')[0]);
  const edition=Number(/^itunes:([1-9][0-9]*)/.exec(id)?.[1]??(9300+fixtureId));
  const trackId=Number(id.split(':').at(-1))||9300+fixtureId;
- return {wrapperType:'track',kind:'song',trackName:track.title,artistName:track.artist,collectionArtistName:track.artist,collectionName:track.catalog?.album??track.album??'Álbum fixture',collectionId:edition,trackId,trackTimeMillis:4000,artworkUrl100:`https://is1-ssl.mzstatic.com/image/thumb/Music/v75/${edition}/100x100bb.png`};
+ return {wrapperType:'track',kind:'song',trackName:track.title,artistName:track.artist,collectionArtistName:track.artist,collectionName:track.catalog?.album??track.album??'Álbum fixture',collectionId:edition,trackId,trackTimeMillis:4000,releaseDate:'2000-01-01T00:00:00Z',artworkUrl100:`https://is1-ssl.mzstatic.com/image/thumb/Music/v75/${edition}/100x100bb.png`};
 }
 const testWorkspace=await createTestWorkspace('v75-covers');
 const logRoot=resolve(process.env.V75_LOG_DIR??'.local/tmp/v75-covers');await mkdir(logRoot,{recursive:true});
@@ -66,9 +74,12 @@ let server,bundle=resolve(testWorkspace.dir,'bundle');
 const sdk=()=>({name:'playlist-full-download-sdk',enforce:'pre',resolveId(id){if(id==='./temporary-sdk')return resolve('tests/integration/playlist-full-download-sdk.ts');}});
 const mainInstrumentation=()=>({name:'v75-r1-test-probe',enforce:'pre',transform(code,id){
  if(!id.endsWith('/src/main.tsx'))return;
+ // Start on Biblioteca so the seventh playlist can be observed without interacting with the app.
+ code=code.replace("useState<'inicio'|'buscar'|'biblioteca'>('inicio')","useState<'inicio'|'buscar'|'biblioteca'>('biblioteca')");
  const boundary="const storageGroups=React.useMemo(()=>storageOpen?groupStorageDownloads(tracks,playlists,storedAssets,savedAlbums,songAliases,addedTrackIds):[],[storageOpen,tracks,playlists,storedAssets,savedAlbums,songAliases,addedTrackIds]);";
  assert.ok(code.includes(boundary),'main snapshot probe boundary');
- return code.replace(boundary,boundary+`\n window.testV75AccountId=()=>account.user?.id;\n window.testV75Snapshot=()=>({cards:libraryAlbums.map(card=>({key:card.key,label:card.label,count:card.count,trackIds:[...card.trackIds]})),homeCount:libraryAlbums.length,groups:groupStorageDownloads(tracks,playlists,storedAssets,savedAlbums,songAliases,addedTrackIds).map(group=>({id:group.id,title:group.title,kind:group.kind,trackIds:[...group.trackIds]}))});\n window.testV75PrefetchState=()=>({count:typeof prefetchJobs==='undefined'?0:prefetchJobs.length,jobs:typeof prefetchJobs==='undefined'?[]:prefetchJobs.map(({key,aliasKeys,catalogUrl})=>({key,aliasKeys:[...aliasKeys],catalogUrl:catalogUrl??null})),stats:typeof currentArtworkPrefetcher==='function'?currentArtworkPrefetcher()?.stats:null});`);
+ return code.replace(boundary,boundary+`\n window.testV76Priority=()=>JSON.parse(prefetchPrioritySignature)[1];
+ window.testV75AccountId=()=>account.user?.id;\n window.testV75Snapshot=()=>({cards:libraryAlbums.map(card=>({key:card.key,label:card.label,count:card.count,trackIds:[...card.trackIds]})),homeCount:libraryAlbums.length,groups:groupStorageDownloads(tracks,playlists,storedAssets,savedAlbums,songAliases,addedTrackIds).map(group=>({id:group.id,title:group.title,kind:group.kind,trackIds:[...group.trackIds]}))});\n window.testV75PrefetchState=()=>({count:typeof prefetchJobs==='undefined'?0:prefetchJobs.length,jobs:typeof prefetchJobs==='undefined'?[]:prefetchJobs.map(({key,aliasKeys,catalogUrl})=>({key,aliasKeys:[...aliasKeys],catalogUrl:catalogUrl??null})),stats:typeof currentArtworkPrefetcher==='function'?currentArtworkPrefetcher()?.stats:null});`);
 }});
 async function seed(page,origin){
  await page.goto(origin+'/testonly-seed');
@@ -88,7 +99,7 @@ async function inspectCache(page){return page.evaluate(async accountId=>{
 },accountA);}
 async function runEngine(engine,launcher,origin){
  const browser=await launcher.launch({headless:true,...(engine==='chromium'?{executablePath:'/usr/bin/chromium'}:{})});
- const context=await browser.newContext();
+ const context=await browser.newContext({viewport:{width:1440,height:1400}});
  const engineReport={engine,status:'FAIL',failures:[],S0:null,S1:null,S2:null,lookupCount:0,fuzzyCount:0,maxImages:0,providerRows:0,offlineRequests:0,accountBImages:null};
  let page,offline=false;
  try{
@@ -113,6 +124,8 @@ async function runEngine(engine,launcher,origin){
     const term=(url.searchParams.get('term')??'').toLocaleLowerCase();
     const track=cloudA.document.tracks.find(row=>row.title.toLocaleLowerCase()===term.split(' ').slice(0,-1).join(' ')||`${row.title} ${row.artist}`.toLocaleLowerCase()===term);
     const rows=track?[result(track)]:[];
+    if(track?.id===cloudA.noAlbum[6].id)rows.unshift({...rows[0],collectionId:99999,
+     artworkUrl100:'https://is1-ssl.mzstatic.com/image/thumb/Music/v75/99999/100x100bb.png'});
     return route.fulfill({json:{resultCount:rows.length,results:rows}});
    }
    if(url.pathname==='/catalog/artwork'){
@@ -159,6 +172,17 @@ async function runEngine(engine,launcher,origin){
   engineReport.S0=await snapshot(page);
   verifyCards(engineReport.S0.cards);
   const S0={cards:engineReport.S0.cards,homeCount:engineReport.S0.homeCount};
+  const playlistCards=page.locator('.library-grid .collection-card').filter({hasText:'Playlist ·'});
+  assert.equal(await playlistCards.nth(6).locator('strong').textContent(),'Sin álbum');
+  const initialQueue=await page.evaluate(()=>({keys:window.testV75PrefetchState().jobs.map(job=>job.key),priority:window.testV76Priority()}));
+  assert.equal(initialQueue.keys.filter(key=>key.startsWith('[')).length,7,'la cola contiene siete identidades por pista');
+  assert.deepEqual(initialQueue.priority.filter(id=>cloudA.noAlbum.some(track=>track.id===id)),cloudA.noAlbum.slice(0,4).map(track=>track.id));
+  const mosaic=playlistCards.nth(6).locator('[data-mosaic="true"] img');
+  await mosaic.nth(3).waitFor({timeout:60000});
+  assert.equal(await mosaic.count(),4);
+  const fuzzyTerms=queries.filter(row=>row.kind==='fuzzy').map(row=>row.term);
+  assert.deepEqual(fuzzyTerms.slice(0,4),cloudA.noAlbum.slice(0,4).map(track=>`${track.title} ${track.artist}`));
+  assert.deepEqual(await snapshot(page),engineReport.S0,'la precarga del mosaico conserva las tarjetas y grupos iniciales');
 
   await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();
   await page.locator('.library-grid button').filter({hasText:'Mezcla'}).click();
@@ -182,22 +206,28 @@ async function runEngine(engine,launcher,origin){
   assert.ok(attempts&&lookupAttempts,'la precarga registra intentos por clave');
   assert.equal(engineReport.lookupCount,Object.values(lookupAttempts).reduce((sum,count)=>sum+count,0));
   assert.ok(Object.values(attempts).every(count=>count<=4),'hasta cuatro intentos por clave');
-  engineReport.maxImages=maxImages;assert.ok(engineReport.fuzzyCount<=3);assert.ok(engineReport.maxImages<=2);
+  engineReport.maxImages=maxImages;assert.ok(engineReport.fuzzyCount===10);assert.ok(engineReport.maxImages<=2);
   const images=queries.filter(row=>row.kind==='image').map(row=>row.url);
-  assert.equal(images.length,21);assert.equal(new Set(images).size,21,'cada imagen se solicita una sola vez');
-  assert.deepEqual(queries.filter(row=>row.kind==='fuzzy').map(row=>row.term).sort(),['Playlist 18 Intérprete 18','Playlist 19 Intérprete 19','Playlist 20 Intérprete 20'].sort());
+  assert.equal(images.length,28);assert.equal(new Set(images).size,28,'cada imagen se solicita una sola vez');
+  assert.ok(!images.some(url=>url.includes('99999')),'el empate elige la colección menor');
+  assert.ok(images.some(url=>decodeURIComponent(url).includes('/9606/')));
+  assert.deepEqual(queries.filter(row=>row.kind==='fuzzy').map(row=>row.term).sort(),[
+   'Playlist 18 Intérprete 18','Playlist 19 Intérprete 19','Playlist 20 Intérprete 20',
+   ...cloudA.noAlbum.map(track=>`${track.title} ${track.artist}`),
+  ].sort());
   await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();
   await page.waitForFunction(()=>{
    const cards=[...document.querySelectorAll('.library-grid .collection-card')].filter(card=>card.textContent?.includes('Álbum ·'));
    return cards.length===2&&cards.every(card=>card.querySelector('.collection-cover__tile img'));
   },{},{timeout:30000});
   const afterPrefetch=await inspectCache(page);engineReport.providerRows=afterPrefetch.provider.length;
+  assert.equal(afterPrefetch.provider.filter(key=>key.startsWith('provider:[')).length,7);
   const expectedCoverKeys=[...new Set(prefetchState.jobs.flatMap(job=>job.catalogUrl?[job.catalogUrl]:[job.key,...job.aliasKeys].map(key=>'provider:'+key)))];
   const missingCoverKeys=expectedCoverKeys.filter(key=>!afterPrefetch.keys.includes(key));engineReport.coverKeysExpected=expectedCoverKeys.length;engineReport.coverKeysMissing=missingCoverKeys.length;
   assert.ok(expectedCoverKeys.length>0);assert.deepEqual(missingCoverKeys,[],'todas las portadas de la biblioteca de prueba deben estar en T26');
 
   const offlineMetricsStart=queries.length;
-  await page.addInitScript(()=>Object.defineProperty(navigator,'onLine',{get:()=>false}));
+  await page.addInitScript(()=>Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false}));
   await page.evaluate(()=>Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false}));
   await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();
   await page.locator('.library-grid button').filter({hasText:'Mezcla'}).click();
@@ -221,7 +251,13 @@ async function runEngine(engine,launcher,origin){
   assert.ok(visibleGroups.some(text=>text.includes('Mezcla')),'Gestionar descargas debe mostrar la playlist descargada');
   engineReport.manageDownloads=visibleGroups;
 
+  await page.reload();
+  await mosaic.nth(3).waitFor({timeout:30000});
+  assert.equal(await mosaic.count(),4);
+  assert.equal(queries.length-offlineMetricsStart,0,'la recarga sin conexión no consulta portadas');
+  verifyCards((await snapshot(page)).cards);
   const cacheBeforeAccountB=await inspectCache(page);assert.ok(cacheBeforeAccountB.provider.length>0);
+  await page.getByRole('button',{name:'Configuración',exact:true}).click();
   activeUser=accountB;
   await page.evaluate(()=>Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>true}));
   await page.evaluate(()=>dispatchEvent(new StorageEvent('storage',{key:'pulso-account:changed:v1',newValue:JSON.stringify({version:1,type:'changed',source:crypto.randomUUID()})})));

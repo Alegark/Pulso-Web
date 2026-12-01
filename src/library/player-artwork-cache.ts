@@ -48,6 +48,14 @@ export class PlayerArtworkCache {
   this.storage?.setProtectedKeys(new Set([...providerKeys.map(providerKey),...catalogKeys]));
  }
 
+ providerMisses(keys:ReadonlySet<string>,now:number):Promise<Map<string,number>>{
+  return this.storage?.providerMisses(keys,now)??Promise.resolve(new Map());
+ }
+
+ saveProviderMiss(key:string,until:number):Promise<void>{
+  return this.storage?.saveProviderMiss(key,until)??Promise.resolve();
+ }
+
  async getLimits():Promise<ArtworkLimits>{
   if(this.storage&&!this.limitsChanged){
    const saved=await this.storage.getLimits();

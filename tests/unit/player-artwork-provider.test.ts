@@ -11,7 +11,7 @@ test('exact full title, artist, duration and optional album',()=>{
 });
 test('ambiguity and truncated result sets fail closed',()=>{
  assert.ok(selectPlayerArtwork(data([row,{...row}]),q));
- for(const patch of [{collectionId:8},{collectionName:'Other'},{artworkUrl100:'https://is1-ssl.mzstatic.com/other.jpg'},{artworkUrl100:'https://evil.example/a'}])assert.equal(selectPlayerArtwork(data([row,{...row,...patch}]),q),null);
+ for(const patch of [{collectionName:'Other'},{artworkUrl100:'https://is1-ssl.mzstatic.com/other.jpg'},{artworkUrl100:'https://evil.example/a'}])assert.equal(selectPlayerArtwork(data([row,{...row,...patch}]),q),null);
  assert.equal(selectPlayerArtwork(data(Array(50).fill(row)),q),null);
 });
 test('declared collection artist may supply artwork only with a matching known album, duration and unambiguous edition',()=>{
@@ -74,6 +74,17 @@ test('V75-U3 · loadDetailed clasifica hits, misses y fallos transitorios, y loa
   new URL(String(input)).hostname==='itunes.apple.com'?lookup():image());
  const request={signal:new AbortController().signal,current:()=>true};
  try{
+  let searches=0,images=0;
+  const withoutDuration={...q,durationSeconds:null};
+  const fuzzy=providerFor(async()=>{searches++;return Response.json(data([row]));},async()=>{images++;return response(200,{'content-type':'image/png'},png);});
+  const fuzzyHit=await fuzzy.loadDetailed(withoutDuration,request);
+  assert.equal(fuzzyHit.state,'hit');
+  assert.deepEqual([searches,images],[1,1]);
+  for(const invalid of [{...q,durationSeconds:0},{...q,durationSeconds:-1},{...withoutDuration,editionId:7,trackId:9}]){
+   assert.deepEqual(await fuzzy.loadDetailed(invalid,request),{state:'miss'});
+  }
+  assert.deepEqual([searches,images],[1,1]);
+  assert.deepEqual(await providerFor(async()=>response(429),async()=>response()).loadDetailed(withoutDuration,request),{state:'transient',retryAfterMs:60_000});
   const hit=await providerFor(async()=>Response.json(data([exact])),async()=>response(200,{'content-type':'image/png'},png)).loadDetailed(identity,request);
   assert.equal(hit.state,'hit');if(hit.state==='hit'){assert.equal(hit.album,'Album');assert.equal(hit.image.mime,'image/png');}
   assert.deepEqual(await providerFor(async()=>Response.json(data([])),async()=>response()).loadDetailed(identity,request),{state:'miss'});
@@ -101,4 +112,24 @@ test('V75-U3 · loadDetailed clasifica hits, misses y fallos transitorios, y loa
   Date.now=originalNow;globalThis.createImageBitmap=originalBitmap;
   if(originalNavigator)Object.defineProperty(globalThis,'navigator',originalNavigator);else delete (globalThis as {navigator?:Navigator}).navigator;
  }
+});
+
+test('T41 · elige la publicación original y desempata por ID',()=>{
+ const query={...q,durationSeconds:null};
+ const original={...row,collectionId:90,releaseDate:'2000-01-01T00:00:00Z'};
+ const later={...row,releaseDate:'2010-01-01T00:00:00Z',artworkUrl100:'https://is1-ssl.mzstatic.com/later.jpg'};
+ const tie={...later,releaseDate:original.releaseDate};
+ assert.equal(selectPlayerArtwork(data([later,original]),query)?.url,original.artworkUrl100);
+ assert.equal(selectPlayerArtwork(data([original,tie]),query)?.url,tie.artworkUrl100);
+});
+
+test('T41 · sin álbum descarta recopilatorios, créditos de colección, versiones y truncados',()=>{
+ const query={...q,durationSeconds:null};
+ assert.equal(selectPlayerArtwork(data([{...row,collectionArtistName:'Various Artists'}]),q),null);
+ for(const results of [
+  [{...row,collectionArtistName:'Various Artists'}],
+  [{...row,artistName:'Someone else',collectionArtistName:q.artist}],
+  [{...row,trackName:'Song (Remix)'}],
+  Array(50).fill(row),
+ ])assert.equal(selectPlayerArtwork(data(results),query),null);
 });

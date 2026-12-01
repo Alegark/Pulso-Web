@@ -18,7 +18,7 @@ import {createDownloadRemovalController} from './ui/download-removal-state';
 import {DownloadRemovalDialog} from './ui/DownloadRemovalDialog';
 import {SpotifyPlaylistImport} from './ui/SpotifyPlaylistImport';
 import {enrichSpotifyPlaylist,tracksWithSpotifyReleases,type SpotifyCatalogProgress} from './playlists/spotify-catalog';
-import {albumEditionId,catalogRecordingId,displayTrackAlbum,trackCatalogRelease} from './library/catalog-release';
+import {catalogRecordingId,displayTrackAlbum,trackCatalogRelease} from './library/catalog-release';
 import {importSpotifyPlaylist} from './playlists/spotify-import';
 import {importYoutubePlaylist} from './playlists/youtube-import';
 import {groupStorageDownloads} from './library/storage-groups';
@@ -75,6 +75,7 @@ import {LyricsPanel} from './ui/LyricsPanel';
 import {OrganizationPanel} from './ui/OrganizationPanel';
 import {LocalCopiesController,type CopyPanelOperation,type CopyPanelDiagnostic} from './ui/LocalCopiesController';
 import {groupArtists,groupAlbums,selectGroup,orderAlbumRows} from './library/groups';
+import {sharedArtworkKey} from './library/artwork-identity';
 import {resolveLocalAlbumMetadata} from './library/album-metadata';
 import {AlbumMetadataInfo} from './ui/AlbumMetadataInfo';
 import {LocalCopyRemovalController} from './ui/LocalCopyRemovalController';
@@ -1331,10 +1332,7 @@ function accountBoundary(){
  emit();
 }
 accountController.subscribe(accountBoundary);accountBoundary();void accountController.load();reuseInstalledWindow(window);
-function sharedArtworkKey(track:Track,editionId?:string|number){
- const local=resolveLocalAlbumMetadata(track).albumArtist;
- return albumArtworkKey({editionId:albumEditionId(track)??editionId,album:track.album,artist:track.artist,albumArtist:local.state==='known'?local.value:undefined})??JSON.stringify([track.id,track.assetId,track.audioFingerprint?.sha256,track.title,track.artist,track.album,track.duration,track.catalogChoice?.id]);
-}
+const prefetchCardKey=(card:PrefetchCard)=>albumArtworkKey({editionId:card.editionId,album:card.label,artist:card.artist});
 
 function App(){
  const account=React.useSyncExternalStore(accountController.subscribe,accountController.getSnapshot);
@@ -1709,7 +1707,10 @@ function App(){
   const shared=artworkKeys.get(id),url=catalogCovers.get(id),catalog=url?catalogArtworkKey(url):null;
   return [...(catalog?[catalog]:[]),...(shared?['provider:'+shared]:[])];
  });
- const playlistPreloadKeys=artworkPreloadKeys(homeLists.slice(0,12).flatMap(list=>list.entries.slice(0,4).map(entry=>entry.trackId)));
+ const playlistPrefetchIds=React.useMemo(()=>[...new Set(playlists.flatMap(list=>
+  [...new Set(list.entries.map(entry=>entry.trackId))].slice(0,4)
+ ))],[playlists]);
+ const playlistPreloadKeys=artworkPreloadKeys(playlistPrefetchIds.slice(0,32));
  const albumPreloadKeys=preloadAlbums.flatMap(group=>{
   const key=albumArtworkKey({editionId:group.editionId,album:group.label,artist:group.artist});
   const url=group.saved?group.artworkUrl:group.trackIds.map(id=>catalogCovers.get(id)).find(Boolean);
@@ -1722,24 +1723,22 @@ function App(){
   if((page!=='inicio'&&page!=='biblioteca')||settingsOpen||!account.user?.id)return;
   void artworkCache.preload(JSON.parse(preloadSignature) as string[]);
  },[page,settingsOpen,account.user?.id,preloadSignature,artworkCache]);
- const prefetchCardKey=(card:PrefetchCard)=>albumArtworkKey({editionId:card.editionId,album:card.label,artist:card.artist});
  const visiblePrefetchCards=React.useMemo(()=>libraryDetail&&activeGroup?.kind==='album'?libraryAlbums.filter(group=>group.key===activeGroup.key):preloadAlbums,
   [libraryDetail,activeGroup?.kind,activeGroup?.key,libraryAlbums,preloadAlbums]);
  const prefetchJobs=React.useMemo(()=>{
   const looseTrackIds=[...new Set([
-   ...homeLists.flatMap(list=>list.entries.slice(0,4).map(entry=>entry.trackId)),
+   ...playlistPrefetchIds,
    ...playlists.flatMap(list=>list.entries.map(entry=>entry.trackId)),
    ...tracks.filter(track=>track.favorite).map(track=>track.id),
    ...libraryTracks.map(track=>track.id),
   ])];
   return buildArtworkPrefetchJobs({cards:libraryAlbums,cardKey:prefetchCardKey,rowKeys:artworkKeys,catalogCovers,tracks:trackIndex,
    looseTrackIds,visibleCardKeys:new Set(),visibleTrackIds:new Set()});
- },[tracks,trackIndex,libraryAlbums,artworkKeys,catalogCovers,playlists,homeLists,libraryTracks]);
- const prefetchPrioritySignature=JSON.stringify([
+ },[tracks,trackIndex,libraryAlbums,artworkKeys,catalogCovers,playlists,playlistPrefetchIds,libraryTracks]);
+ const prefetchPrioritySignature=React.useMemo(()=>JSON.stringify([
   visiblePrefetchCards.flatMap(card=>{const key=prefetchCardKey(card);return key?[key]:[];}),
-  [...(libraryDetail?pageRows.map(row=>row.track.id):[]),
-   ...homeLists.slice(0,12).flatMap(list=>list.entries.slice(0,4).map(entry=>entry.trackId))],
- ]);
+  [...new Set([...(libraryDetail?visible.slice(pagination.start,pagination.end).map(row=>row.track.id):[]),...playlistPrefetchIds])],
+ ]),[visiblePrefetchCards,libraryDetail,visible,pagination.start,pagination.end,playlistPrefetchIds]);
  React.useEffect(()=>{
   if(!account.user?.id||account.status!=='signed-in'||databaseState!=='ready')return;
   const [cards,rows]=JSON.parse(prefetchPrioritySignature) as [string[],string[]];
