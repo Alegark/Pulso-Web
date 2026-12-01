@@ -14,7 +14,7 @@ export function accountNotice(value:unknown):value is {version:1;type:'changed';
  const v=value as Record<string,unknown>;return Object.keys(v).length===3&&v.version===1&&v.type==='changed'&&typeof v.source==='string'&&v.source.length>0&&v.source.length<=100;
 }
 export function coordinateAccountSessions(controller:{invalidate():void;load():Promise<void>},host:{window:Window;document:Document;channel:BroadcastChannel|null;store:Store|null;resumeCooldownMs?:number}){
- let live=true,lastResume=-Infinity;const seen=new Set<string>();
+ let live=true,lastResume=Date.now();const seen=new Set<string>();
  const remember=(id:string)=>{seen.add(id);if(seen.size>128)seen.delete(seen.values().next().value!);};
  const receive=(value:unknown)=>{if(live&&accountNotice(value)&&!seen.has(value.source)){remember(value.source);controller.invalidate();}};
  const message=(event:MessageEvent)=>receive(event.data);

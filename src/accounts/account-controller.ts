@@ -39,18 +39,18 @@ export interface AccountHost {config():Promise<{enabled:boolean;google:boolean;t
 export function createAccountController(host:AccountHost){
  let remembered:AccountUser|null=null;try{remembered=host.initialSession?.()??null;}catch{/* Unavailable local storage. */}
  let state:AccountState={status:remembered?(globalThis.navigator?.onLine===false?'offline':'signed-in'):'initial',pending:false,google:false,user:remembered,error:null};
- let generation=0,provider:AccountProvider|null=null,loading:Promise<void>|null=null,refreshRequested=false;
+ let generation=0,provider:AccountProvider|null=null,loading:Promise<void>|null=null,refreshRequested=false,pendingAttempt:number|null=null;
  const listeners=new Set<()=>void>();
  const publish=(next:AccountState)=>{const a=state.user,b=next.user;if(state.status===next.status&&state.pending===next.pending&&state.google===next.google&&state.turnstileSiteKey===next.turnstileSiteKey&&state.error===next.error&&(a===b||!!a&&!!b&&a.id===b.id&&a.name===b.name&&a.email===b.email&&a.verified===b.verified&&a.expiresAt===b.expiresAt))return;state=next;for(const fn of listeners){try{fn();}catch{/* Observation cannot grant a session. */}}};
  const confirmed=(user:AccountUser|null)=>{try{host.confirmed?.(user);}catch{/* Optional local hint, never authority for the server. */}};
  function settled(attempt:number){
-  if(attempt!==generation&&state.pending)publish({...state,pending:false});
+  if(pendingAttempt===attempt){pendingAttempt=null;if(state.pending)publish({...state,pending:false});}
   if(refreshRequested){refreshRequested=false;queueMicrotask(()=>{void load();});}
  }
  async function load(){
   if(state.pending)return;
   if(loading)return loading;
-  const attempt=++generation;if(!state.user)publish({...state,status:'checking',pending:true,error:null});
+  const attempt=++generation;if(!state.user){pendingAttempt=attempt;publish({...state,status:'checking',pending:true,error:null});}
   loading=(async()=>{try{
    const config=await host.config();if(attempt!==generation)return;
    if(!config.enabled){confirmed(null);publish({status:'disabled',pending:false,google:false,user:null,error:null});return;}
@@ -61,8 +61,8 @@ export function createAccountController(host:AccountHost){
  }
  async function perform(action:(p:AccountProvider)=>Promise<void>,refresh=false):Promise<boolean>{
   if(state.pending||!['signed-in','signed-out'].includes(state.status))return false;
-  const attempt=++generation;publish({...state,pending:true,error:null});
-  try{if(!provider){const config=await host.config();if(attempt!==generation)return false;if(!config.enabled){confirmed(null);publish({status:'disabled',pending:false,google:false,user:null,error:null});return false;}provider=await host.provider();if(attempt!==generation)return false;}await action(provider);if(attempt!==generation)return false;const user=refresh?await provider.session():state.user;if(attempt!==generation)return false;
+  const attempt=++generation;pendingAttempt=attempt;publish({...state,pending:true,error:null});
+  try{if(!provider){const config=await host.config();if(attempt!==generation)return false;if(!config.enabled){confirmed(null);publish({status:'disabled',pending:false,google:false,user:null,error:null});return false;}publish({...state,google:config.google,turnstileSiteKey:config.turnstileSiteKey});provider=await host.provider();if(attempt!==generation)return false;}await action(provider);if(attempt!==generation)return false;const user=refresh?await provider.session():state.user;if(attempt!==generation)return false;
    if(refresh)confirmed(user);publish({...state,status:user?'signed-in':'signed-out',user,pending:false});return true;
   }catch(error){if(attempt===generation)publish({...state,pending:false,error:accountError(error)});return false;}
   finally{settled(attempt);}

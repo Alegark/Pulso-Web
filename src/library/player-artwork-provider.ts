@@ -7,7 +7,7 @@ export interface PlayerArtworkQuery { title:string; artist:string; album:string|
 export interface PlayerArtworkMatch { album:string; url:string }
 export type ProviderOutcome={state:'hit';album:string;image:ValidatedArtwork}|{state:'miss';definitive?:true}|{state:'transient';retryAfterMs?:number};
 const clean = (s:string) => s.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('en-US');
-const youtubeTitle=(s:string)=>s.replace(/\s*[\[(]\s*(?:official (?:music )?video|official audio|official lyric video|lyric video|lyrics|visualizer|audio|hd|4k)\s*[\])]\s*$/iu,'').trim();
+const youtubeTitle=(s:string)=>{for(let i=0;i<20;i++){const next=s.replace(/\s*[\[(]\s*(?:official (?:music )?video|official audio|official lyric video|lyric video|lyrics|visualizer|audio|hd|4k)\s*[\])]\s*$/iu,'').trim();if(next===s)return next;s=next;}return s;};
 const youtubeArtist=(s:string)=>s.replace(/\s+-\s*topic\s*$/iu,'').trim();
 const validText = (s:unknown):s is string => typeof s==='string' && s.trim().length>0 && s.length<=300;
 const hosts = new Set(['is1-ssl.mzstatic.com','is2-ssl.mzstatic.com','is3-ssl.mzstatic.com','is4-ssl.mzstatic.com','is5-ssl.mzstatic.com']);
@@ -68,7 +68,7 @@ function findPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit:number):Playe
   const date=typeof r.releaseDate==='string'?Date.parse(r.releaseDate):NaN;
   matches.push({id:r.collectionId as number,album:r.collectionName,url,released:Number.isFinite(date)?date:Infinity,
    duration:typeof r.trackTimeMillis==='number'?r.trackTimeMillis:NaN,
-   compilation:typeof r.collectionArtistName==='string'&&!!r.collectionArtistName.trim()&&clean(r.collectionArtistName)!==clean(q.artist)});
+   compilation:typeof r.collectionArtistName==='string'&&!!r.collectionArtistName.trim()&&artist(r.collectionArtistName)!==artist(q.artist)});
  }
  if(!matches.length)return undefined;
  const chooseEdition=q.album===null&&q.editionId===undefined;

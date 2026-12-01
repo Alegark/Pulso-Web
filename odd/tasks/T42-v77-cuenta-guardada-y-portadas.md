@@ -90,3 +90,18 @@ Los fallos anteriores no se han comparado con la versión publicada: su condici�
 Las 16 pruebas físicas de `docs/guides/IPHONE-ACEPTACION.md` siguen **PENDIENTES / NO EJECUTADAS**; esta batería no acredita iPhone físico. No se sincronizó Engram por instrucción expresa.
 
 Resultado de las 21 integraciones: 17 PASS y 4 FAIL, contando la primera ejecución y manteniendo FAIL tras las repeticiones indicadas. Limpieza: eliminados `dist/`, `.local/browser-tests/`, `.local/tmp/v77-r2/`, los artefactos y perfiles sintéticos identificados de esta ronda (27.098.620 bytes inventariados, sin seguir enlaces ni cruzar montajes); se conserva este resumen. `/data` libre: 7.305.396.224 bytes antes y 7.302.819.840 después; la diferencia incluye actividad concurrente. La suite v67 requirió terminar su proceso tras el fallo, por lo que no se acredita su teardown normal completo.
+
+## Correcciones de revisión y batería (Ronda 3b)
+
+- Se asigna la propiedad de `pending` al intento que la activa, evitando que una carga silenciosa libere una operación concurrente; la prueba cubre cierre de sesión, exclusión y confirmación.
+- La inicialización perezosa del proveedor conserva Google y la clave de Turnstile; una configuración deshabilitada revoca la pista y publica `disabled`.
+- Las recopilaciones usan la misma normalización de artista que la coincidencia, incluido el sufijo YouTube `- Topic`.
+- Se eliminan sufijos consecutivos de ruido de YouTube de forma acotada, conservando etiquetas musicales como Remix.
+- La coordinación de sesión aplica el enfriamiento de cinco minutos desde el arranque; `online` y los avisos entre pestañas mantienen su revalidación.
+- La precarga de portadas se pausa en Configuración o durante `collectionGate` y se reanuda al salir; se actualizó la instrumentación de la prueba de expulsión.
+
+Resultados locales de esta ronda: `npm run check` PASS (1167 unitarias, 88 adicionales, 10 servidor), `npm run typecheck:tests` PASS, `npm run build` PASS y `git diff --check` PASS. `check-v67-storage-removal` PASS 10/10 (Chromium y WebKit, incluida la purga `[0,0,0]`); `check-v77-account-and-artwork` PASS 8/8 en cada una de dos corridas; `check-persistent-cache-main` PASS 28/28; `check-account-library-main dist` PASS 12/12. `check-artwork-eviction-main` inicialmente no compiló porque su arnés buscaba literalmente el predicado anterior; después de adaptar la instrumentación, PASS en ambos motores (U y ocho comprobaciones B por motor).
+
+`check-v75-covers-main` **NO PASS**: en ambas corridas Chromium pasó y WebKit falló en V75-R1 porque observó 14 búsquedas difusas y 32 imágenes frente a 12 y 30 esperadas. No se ha establecido la causa ni se debe considerar validada esta entrega hasta resolverlo y repetir la batería aplicable. Los otros tres fallos registrados en Ronda 2 (`check-account-context-main`, `check-pulso-accounts`, `check-update-settings`) corresponden a arneses históricos previos a v64/T18; según el resultado previo de Ronda 2, `test:browser:run` reproduce 11/16 en Chromium y 4/16 en WebKit como v75/v76, no se volvió a ejecutar en esta ronda.
+
+Las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**; no se declara completo P0-W ni se autoriza publicación por esta batería incompleta.

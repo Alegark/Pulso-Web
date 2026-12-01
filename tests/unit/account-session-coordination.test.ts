@@ -11,7 +11,7 @@ test('account messages are closed hints, deduplicated across transports, and foc
  const channel=new Channel();let invalidations=0,loads=0;
  const sync=coordinateAccountSessions({invalidate(){invalidations++;},async load(){loads++;}},{window:win as unknown as Window,document:doc as unknown as Document,channel:channel as unknown as BroadcastChannel,store:null});
  assert.equal(accountNotice({version:1,type:'changed',source:'x',token:'forged'}),false);
- const notice={version:1,type:'changed',source:'test-change'};channel.dispatchEvent(new MessageEvent('message',{data:notice}));channel.dispatchEvent(new MessageEvent('message',{data:notice}));assert.equal(invalidations,1);win.dispatchEvent(new Event('focus'));assert.equal(loads,1);assert.equal(invalidations,1);sync.notify();assert.deepEqual(Object.keys(channel.sent[0] as object).sort(),['source','type','version']);sync.dispose();channel.dispatchEvent(new MessageEvent('message',{data:{...notice,source:'later'}}));assert.equal(invalidations,1);
+ const notice={version:1,type:'changed',source:'test-change'};channel.dispatchEvent(new MessageEvent('message',{data:notice}));channel.dispatchEvent(new MessageEvent('message',{data:notice}));assert.equal(invalidations,1);win.dispatchEvent(new Event('focus'));assert.equal(loads,0);assert.equal(invalidations,1);sync.notify();assert.deepEqual(Object.keys(channel.sent[0] as object).sort(),['source','type','version']);sync.dispose();channel.dispatchEvent(new MessageEvent('message',{data:{...notice,source:'later'}}));assert.equal(invalidations,1);
 });
 test('a cross-tab invalidation cannot publish an older pending session and rechecks once settled',async()=>{
  let finish!:()=>void;let calls=0;const confirmed:unknown[]=[];
@@ -25,7 +25,8 @@ test('a remembered offline account is only fallback after a failed request, not 
  await controller.load();assert.equal(controller.getSnapshot().status,'offline');assert.equal(controller.getSnapshot().user?.id,user.id);assert.equal(await controller.signOut(),false);online=true;await controller.load();assert.equal(controller.getSnapshot().status,'signed-out');assert.equal(controller.getSnapshot().user,null);
 });
 
-test('T42 agrupa eventos de visibilidad y revalida online inmediatamente',()=>{
- const win=new EventTarget(),doc=Object.assign(new EventTarget(),{visibilityState:'visible'});let loads=0;const c=coordinateAccountSessions({invalidate(){},async load(){loads++;}},{window:win as unknown as Window,document:doc as unknown as Document,channel:null,store:null,resumeCooldownMs:300000});
- win.dispatchEvent(new Event('focus'));win.dispatchEvent(new Event('pageshow'));doc.dispatchEvent(new Event('visibilitychange'));assert.equal(loads,1);win.dispatchEvent(new Event('online'));assert.equal(loads,2);c.dispose();
+test('T42 enfría desde el arranque y revalida después de cinco minutos y online',()=>{
+ const original=Date.now;let now=1000000;Date.now=()=>now;
+ try{const win=new EventTarget(),doc=Object.assign(new EventTarget(),{visibilityState:'visible'});let loads=0;const c=coordinateAccountSessions({invalidate(){},async load(){loads++;}},{window:win as unknown as Window,document:doc as unknown as Document,channel:null,store:null,resumeCooldownMs:300000});
+ win.dispatchEvent(new Event('pageshow'));win.dispatchEvent(new Event('focus'));assert.equal(loads,0);win.dispatchEvent(new Event('online'));assert.equal(loads,1);now+=299999;doc.dispatchEvent(new Event('visibilitychange'));assert.equal(loads,1);now++;win.dispatchEvent(new Event('pageshow'));assert.equal(loads,2);win.dispatchEvent(new Event('focus'));assert.equal(loads,2);c.dispose();}finally{Date.now=original;}
 });

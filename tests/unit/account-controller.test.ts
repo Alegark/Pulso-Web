@@ -29,3 +29,13 @@ test('T42 invalidación borra la pista local sin anunciar otra revocación',asyn
  const c=createAccountController({initialSession:()=>user,invalidateConfirmed:()=>{clears++;},confirmed:()=>{confirmed++;},config:async()=>({enabled:true,google:false}),provider:async()=>provider});
  c.invalidate();assert.equal(c.getSnapshot().user,null);assert.equal(clears,1);assert.equal(confirmed,0);await new Promise(r=>setImmediate(r));assert.equal(confirmed,1);
 });
+
+test('T42 carga silenciosa no libera la exclusión de cerrar sesión y conserva configuración',async()=>{
+ let finishLoad!:(value:{enabled:boolean;google:boolean;turnstileSiteKey?:string})=>void,finishSignOut!:()=>void;let configs=0,signOuts=0,sessions=0;const saved:unknown[]=[];
+ const provider={signOut:()=>{signOuts++;return new Promise<void>(r=>{finishSignOut=r;});},session:async()=>{sessions++;return null;}} as AccountProvider;
+ const config={enabled:true,google:true,turnstileSiteKey:'test-site-key'};
+ const c=createAccountController({initialSession:()=>user,config:()=>++configs===1?new Promise(r=>{finishLoad=r;}):Promise.resolve(config),provider:async()=>provider,confirmed:u=>saved.push(u)});
+ const load=c.load(),logout=c.signOut();await new Promise(r=>setImmediate(r));assert.equal(c.getSnapshot().pending,true);
+ finishLoad(config);await load;assert.equal(c.getSnapshot().pending,true);assert.equal(await c.signOut(),false);await c.load();assert.equal(signOuts,1);assert.equal(sessions,0);
+ finishSignOut();assert.equal(await logout,true);assert.equal(c.getSnapshot().pending,false);assert.equal(c.getSnapshot().status,'signed-out');assert.equal(c.getSnapshot().google,true);assert.equal(c.getSnapshot().turnstileSiteKey,'test-site-key');assert.deepEqual(saved,[null]);
+});

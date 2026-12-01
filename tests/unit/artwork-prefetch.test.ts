@@ -133,7 +133,7 @@ test('V75-U6 · 1.000 claves caben, no hay topes de escrituras ni fuzzy, serie, 
  assert.ok(schedule>effect&&end>schedule,'efecto de precarga en main');
  const scheduleEffect=main.slice(effect,end);
  assert.match(scheduleEffect,/account\.status!==?'signed-in'/);assert.match(scheduleEffect,/databaseState!==?'ready'/);
- assert.equal(/\bpage\b|settingsOpen/.test(scheduleEffect),false,'la precarga funciona desde cualquier pantalla');
+ assert.equal(/\bpage\b/.test(scheduleEffect),false,'la precarga funciona desde cualquier pantalla');assert.match(scheduleEffect,/settingsOpen\|\|collectionGate/,'la precarga se pausa durante configuración y borrado');
 });
 
 test('M1 · schedule idéntico no fija límites ni reabre trabajos',async()=>{

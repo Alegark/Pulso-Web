@@ -323,6 +323,7 @@ const importRecoveryPending=(parked?:ReadonlySet<string>)=>[...unverifiedImportR
 let botImportActive:object|null=null;
 const importsBlocked=(parked?:ReadonlySet<string>)=>!!botImportActive||databaseState!=='ready'||importRecoveryPending(parked)||metadataRescanBlocked||sourceReview.hasReservation();
 let collectionGate:string|null=null;
+let prefetchPausedBySettings=false;
 const collectionBlocked=()=>collectionGate===removalScopeKey();
 const copyRemovalBlocked=(parked?:ReadonlySet<string>)=>importsBlocked(parked)||copyRemovalPending||collectionBlocked();
 let copyRemovalPending=true;
@@ -1306,7 +1307,7 @@ attachDatabaseTransportLifecycle(applyDatabaseLifecycle);
 let activeAccount:string|null=null,accountQueue:Snapshot|undefined,accountQueueOwner:string|null=null;
 let artworkAccount:string|null=null,artworkCache=new PlayerArtworkCache();
 let artworkPrefetcher:ArtworkPrefetcher|null=null;
-function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),idle:()=>!busy&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}
+function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),idle:()=>!busy&&!prefetchPausedBySettings&&!collectionGate&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}
 function artworkAccountBoundary(next:string|null,status:ReturnType<typeof accountController.getSnapshot>['status']){
  if(next===artworkAccount&&!artworkCache.signal.aborted)return;
  artworkCache.retire();
@@ -1399,6 +1400,7 @@ function App(){
  },[account.user?.id]);
 
  const [settingsOpen,setSettingsOpen]=React.useState(false);
+ prefetchPausedBySettings=settingsOpen;
  const [settingsSection,setSettingsSection]=React.useState<'general'|'connections'|'tools'>('general');
  const [libraryTab,setLibraryTab]=React.useState<'playlists'|'albums'|'artists'|null>(null);
  const [libraryDetail,setLibraryDetail]=React.useState(false);
@@ -1751,12 +1753,12 @@ function App(){
   currentArtworkPrefetcher()?.setPriority(cards,rows);
  },[account.user?.id,account.status,databaseState,prefetchPrioritySignature,artworkCache]);
  React.useEffect(()=>{
-  if(!account.user?.id||account.status!=='signed-in'||databaseState!=='ready'||libraryLoadedFor!==account.user.id)return;
+  if(settingsOpen||collectionGate||!account.user?.id||account.status!=='signed-in'||databaseState!=='ready'||libraryLoadedFor!==account.user.id)return;
   currentArtworkPrefetcher()?.schedule(prefetchJobs);
- },[account.user?.id,account.status,databaseState,prefetchJobs,artworkCache,libraryLoadedFor]);
+ },[account.user?.id,account.status,databaseState,prefetchJobs,artworkCache,libraryLoadedFor,settingsOpen,collectionGate]);
  React.useEffect(()=>{
-  if(account.user?.id&&account.status==='signed-in'&&databaseState==='ready'&&libraryLoadedFor===account.user.id&&!busy&&librarySyncState!=='syncing')void currentArtworkPrefetcher()?.resume();
- },[account.user?.id,account.status,databaseState,libraryLoadedFor,busy,librarySyncState,artworkCache]);
+  if(!settingsOpen&&!collectionGate&&account.user?.id&&account.status==='signed-in'&&databaseState==='ready'&&libraryLoadedFor===account.user.id&&!busy&&librarySyncState!=='syncing')void currentArtworkPrefetcher()?.resume();
+ },[account.user?.id,account.status,databaseState,libraryLoadedFor,busy,librarySyncState,artworkCache,settingsOpen,collectionGate]);
  const filteredPlaylist=!!query||!!groupKey||favorites||present||groupMode!=='tracks';
  type MoveFocus={viewScope:string;page:number;scope:number;proof:string;source:HTMLButtonElement;entryId:string;delta:-1|1;listId:string;revision:number;entries:Playlist['entries'];verified:boolean};
  const moveFocus=React.useRef<MoveFocus|null>(null);

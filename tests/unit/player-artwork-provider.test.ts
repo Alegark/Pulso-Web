@@ -171,3 +171,11 @@ test('T42 ambigüedad estructuralmente válida produce miss definitivo',async()=
   assert.deepEqual(await invalid.loadDetailed(query,{signal:new AbortController().signal,current:()=>true}),{state:'miss'});
  }finally{Date.now=original;}
 });
+
+test('YouTube Topic distingue álbum propio de recopilatorio y elimina ruido consecutivo',()=>{
+ const own={...row,trackName:'Song',artistName:'The Strokes',collectionArtistName:'The Strokes',collectionName:'Own',collectionId:9,releaseDate:'2020-01-01'};
+ const various={...own,collectionArtistName:'Various Artists',collectionName:'Compilation',collectionId:8,releaseDate:'2000-01-01'};
+ const query={title:'Song [Official Video] (HD)',artist:'The Strokes - Topic',album:null,durationSeconds:100};
+ assert.equal(selectPlayerArtwork(data([various,own]),query)?.album,'Own');
+ assert.equal(selectPlayerArtwork(data([own]),{...query,title:'Song (Remix) (Official Video)'}),null);
+});
