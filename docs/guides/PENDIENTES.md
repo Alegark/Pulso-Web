@@ -1,8 +1,8 @@
 # Pendientes abiertos · 2026-11-29
 
-## Estado tras v75
+## Estado tras v76
 
-Publicada v75 (`/releases/438824f0c15f9319.html`). Quedan abiertos los hallazgos bajos de la revisión:
+Publicada v76 (`/releases/7494f1be749fbffa.html`): portadas de pistas sin álbum en playlists y favoritos. Siguen abiertos los hallazgos bajos de v75: límites calculados sin el conjunto protegido, `schedule([])` vacía ese conjunto, 3 imágenes en vuelo y Spotify excluido. Con más de 5.000 misses vigentes se descartan los que caducan antes, lo que provoca consultas repetidas. Siguen PENDIENTES el alt del logo, la cobertura del selector Apariencia y D1/D2/D3; las 16 pruebas físicas de iPhone siguen NO EJECUTADAS. Detalle de los hallazgos bajos:
 
 - Si las claves protegidas superan por sí solas el límite alto, la expulsión se repite en cada `put` y no persisten portadas ajenas a la biblioteca (`src/cache/artwork-policy.ts:63-74`). Hay que calcular los límites con el conjunto protegido, incluidas las URL de catálogo.
 - `schedule([])` vacía el conjunto protegido (`src/library/artwork-prefetch.ts:84`).

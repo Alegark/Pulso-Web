@@ -86,3 +86,13 @@ Las dos pruebas unitarias pasan de 0/2 a 2/2. La precarga compara los SHA-256 de
 **Limitación conocida de R5.** Si hay más de 5.000 misses vigentes, T26 descarta los que caducan antes. Esto puede repetir consultas. La selección de la portada sigue aplicando las mismas reglas y el descarte nunca produce portadas incorrectas.
 
 La selección focal de T41 y v75 pasa 58/58. Pasan `npm run check` (1.156 unitarias, 88 de servidor y 10 de Python), `npm run typecheck:tests`, `npm run build` y `git diff --check`. Los registros de la ronda están en `.local/tmp/v76-r3/`. La aceptación física en iPhone sigue **NO EJECUTADA**.
+
+## Publicación de v76
+
+Cloudflare Workers Free (USD 0) sirve `/releases/7494f1be749fbffa.html` desde `cd5eefd`. Despliegue `34d450bc-c606-403b-ab92-ccaf3e0274fd`, versión `076fc5ab-9b72-478f-b44a-234a04b6b878` (80, 100 %).
+
+La batería local pasó `check` (1.156/1.156 unitarias, 88/88 servidor, 10/10 Python), `typecheck:tests`, `build` y compilación de navegador. Chromium pasó 11/16 módulos y WebKit 4/16, igual que v75; los fallos coinciden caso por caso. Los timeouts WebKit de `metadata-rescan` y `blob-opfs` persistieron aislados, como en v75. Registros en `.local/tmp/v76-publish/`.
+
+El readback MCP confirmó el módulo de 340.080 bytes, SHA-256 `1b7db4b24a78e86b1efbe37b66a8e4144cf4aabd6447f619813a9d91f9589ba8`, 14 bindings, 15 reglas `run_worker_first` y configuración preservada. HTTPS confirmó latest, 307/200 y meta, 52/52 rutas estáticas por bytes y SHA-256, CSP y Turnstile, y 401 anónimo en perfil y biblioteca. `sw.js`: 56.846 bytes, SHA-256 `98ccd3c759454cad6ac9b4be2d35b92b235d0c15c2add16b7ee5bc8247794548`. Chromium publicado en 1280×800 y 390×844 verificó meta v76 y cero errores de consola o página. La primera lectura HTTPS tras el PUT devolvió v75; la repetición de lectura verificó v76 sin otro PUT.
+
+Manifiesto promovido `.local/test-evidence/publish-v76/site-manifest.json`: 9.901 bytes, SHA-256 `e5e55276213e6b04256eb8785d4f5e63c03e279acb806d882ba632bdfd8a0e68`; recibos en el mismo directorio. Prueba autenticada de portadas en Cloudflare: la ejecuta el orquestador. Las 16 pruebas físicas en iPhone siguen **NO EJECUTADAS**.
