@@ -235,3 +235,14 @@ La cola se calcula a partir de las identidades de los datos de Biblioteca. El ca
 - Pasaron `npm run check` (1.142 unitarias, 88 de servidor y 10 de Python), `npm run typecheck:tests`, `npm run build` y `git diff --check`. Los registros están en `.local/tmp/v75-r3/` y los recibos de los navegadores en `.local/test-evidence/`.
 
 La aceptación física en iPhone sigue **NO EJECUTADA**. Esta ronda termina con la subida de la rama y sin publicación en Cloudflare.
+
+
+## Publicación de v75
+
+Cloudflare Workers Free (USD 0) sirve la entrada `/releases/438824f0c15f9319.html` desde el código `af431f0`. Despliegue `bc1220e5-7bbc-4c98-a250-163e13ede0a7`, versión `b76e90cd-d49d-4589-9f9c-a53b69e2d108` (79, 100 %).
+
+La batería local pasó `check` (1.142/1.142 unitarias, 88/88 servidor, 10/10 Python), `typecheck:tests`, `build` y la compilación de navegador. Chromium aprobó 11/16 módulos frente a 9/16 en v74; WebKit 4/16 frente a 4/16. Los fallos coinciden con los heredados de v74. El caso `artwork-containers` de reparación falló aislado tanto en v75 como en v74 Chromium; los timeouts WebKit de `metadata-rescan` y `blob-opfs` persistieron aislados. Registros en `.local/tmp/v75-publish/`. La revisión independiente Claude Opus concluyó «seguro publicar», con 0 bloqueantes y 0 altos.
+
+El readback MCP confirmó el módulo de 340.080 bytes, SHA-256 `1b7db4b24a78e86b1efbe37b66a8e4144cf4aabd6447f619813a9d91f9589ba8`, 14 bindings, 15 reglas `run_worker_first` y configuración preservada. HTTPS confirmó latest, 307/200 y meta, 52/52 rutas estáticas por bytes y SHA-256, CSP y Turnstile, y 401 anónimo en perfil y biblioteca. `sw.js`: 56.846 bytes, SHA-256 `0d992f5be2c7565f7dc256bd55b577d1dfecb9df1ba0748901053876c1046f5a`. Chromium publicado en 1280×800 y 390×844 verificó meta v75 y cero errores de consola o página.
+
+Manifiesto promovido `.local/test-evidence/publish-v75/site-manifest.json`: 9.901 bytes, SHA-256 `ae12951554ed7d4c7824774f41f1fa867503f7319b2f182aff73c269e6ef6612`; recibos en el mismo directorio. Prueba autenticada de portadas en Cloudflare: la ejecuta el orquestador. Las 16 pruebas físicas en iPhone siguen **NO EJECUTADAS**.

@@ -1,8 +1,15 @@
 # Pendientes abiertos · 2026-11-29
 
-## Estado tras v74
+## Estado tras v75
 
-Publicada v74 (`/releases/d7e630ace728639b.html`). Quedan dos hallazgos bajos de revisión: el alt del logo de carga y la falta de cobertura de pruebas para el selector Apariencia. D1, D2 y D3 y las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**.
+Publicada v75 (`/releases/438824f0c15f9319.html`). Quedan abiertos los hallazgos bajos de la revisión:
+
+- Si las claves protegidas superan por sí solas el límite alto, la expulsión se repite en cada `put` y no persisten portadas ajenas a la biblioteca (`src/cache/artwork-policy.ts:63-74`). Hay que calcular los límites con el conjunto protegido, incluidas las URL de catálogo.
+- `schedule([])` vacía el conjunto protegido (`src/library/artwork-prefetch.ts:84`).
+- La imagen del proveedor no pasa por el semáforo de `catalog-artwork.ts`, por lo que puede haber tres imágenes en vuelo.
+- Las portadas de Spotify quedaron excluidas de v75.
+
+Siguen pendientes los hallazgos heredados de v74: el alt del logo de carga y la cobertura del selector Apariencia. D1, D2 y D3 y las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**.
 
 Pulso sirve [v73](https://pulso-web.pruebassoftware.workers.dev/releases/f39c610c98b431ff.html) desde `fix/v73-background-advance`. El registro de publicación está en [T38](../../odd/tasks/T38-v73-avance-segundo-plano.md). La [PR 20 de v60](https://github.com/Alegark/Pulso-Web/pull/20) queda abierta.
 
