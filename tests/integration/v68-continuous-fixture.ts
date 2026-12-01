@@ -52,7 +52,7 @@ Object.assign(window,{seedV69AlbumAndPlaylist:async(complete=false)=>{
 
 Object.assign(window,{seedV68Artwork:async()=>{
  const storage=new PersistentArtwork('11111111-1111-4111-8111-111111111111',new AbortController().signal);
- const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aS8AAAAASUVORK5CYII='),c=>c.charCodeAt(0));
+ const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0));
  const image={blob:new Blob([bytes],{type:'image/png'}),mime:'image/png' as const,width:1,height:1,sha256:'0'.repeat(64)};
  for(const key of ['provider:edition:201','provider:album:artista sintetico:album sintetico'])await storage.put(key,image,Date.now());
 }});

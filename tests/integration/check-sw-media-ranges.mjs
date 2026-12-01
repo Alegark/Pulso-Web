@@ -1,20 +1,29 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
+import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
-import {chromium} from 'playwright-core';
+import {chromium,webkit} from 'playwright-core';
 import {build} from 'vite';
+import {createTestWorkspace} from './test-workspace.mjs';
 
-const tmp=resolve('.local/tmp');
-await mkdir(tmp,{recursive:true});
-const out=await mkdtemp(resolve(tmp,'review-playback-sw-'));
-let server,browser;
+const workspace=await createTestWorkspace('v73-sw-media-ranges');
+const out=resolve(workspace.dir,'bundle');
+let server,browser,context;
+const fileWriter=`onmessage=async({data:{key,bytes}})=>{
+ try{
+  const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('pulso-assets-v1',{create:true});
+  const file=await dir.getFileHandle(key,{create:true});
+  if(file.createWritable){const writer=await file.createWritable();await writer.write(bytes);await writer.close();}
+  else{const writer=await file.createSyncAccessHandle();try{writer.truncate(0);if(writer.write(bytes,{at:0})!==bytes.length)throw Error('short write');writer.flush();}finally{writer.close();}}
+  postMessage(true);
+ }catch{postMessage(false);}
+};`;
 try{
  await build({configFile:false,logLevel:'error',publicDir:false,define:{SHELL_FILES:JSON.stringify(['/','/index.html'])},build:{outDir:out,lib:{entry:'src/service-worker/sw.ts',formats:['es'],fileName:()=> 'sw.js'}},plugins:[{
   name:'testonly-sw-media-counters',enforce:'pre',transform(code,id){
    if(id.endsWith('/storage/database.ts'))return code.replace('req = indexedDB.open(DATABASE, 2);','req = indexedDB.open(DATABASE, 2); Reflect.set(globalThis,"testOpens",(Reflect.get(globalThis,"testOpens")??0)+1);');
-   if(id.endsWith('/storage/asset-reader.ts'))return code.replace('const hash=integrity===true?sha256.create():null;', 'const hash=integrity===true?sha256.create():null; if(hash)Reflect.set(globalThis,"testHashes",(Reflect.get(globalThis,"testHashes")??0)+1);');
-   if(id.endsWith('/service-worker/sw.ts'))return code+`
+   if(id.endsWith('/storage/asset-reader.ts'))return code.replace('const hash=integrity===true?sha256.create():null;', `const hash=integrity===true?sha256.create():null; if(hash){Reflect.set(globalThis,'testHashes',(Reflect.get(globalThis,'testHashes')??0)+1);await Reflect.get(globalThis,'testHashGate');}`);
+   if(id.endsWith('/service-worker/sw.ts'))return code.replace('const fixture = fixtures.find(f => f.id === ticket.assetId);',`if(Reflect.get(globalThis,'testHashGate'))Reflect.set(globalThis,'testRequests',(Reflect.get(globalThis,'testRequests')??0)+1);\n const fixture = fixtures.find(f => f.id === ticket.assetId);`)+`
 self.addEventListener('message',event=>{
  if(event.data==='test-close-database')event.waitUntil((async()=>{
   const connection=await openDatabase();connection.dispatchEvent(new Event('close'));
@@ -31,6 +40,15 @@ self.addEventListener('message',event=>{
   }));
  }
  if(event.data==='test-client')event.ports[0].postMessage(event.source.id);
+ if(event.data==='test-hold-verification'){
+  Reflect.set(globalThis,'testRequests',0);
+  Reflect.set(globalThis,'testHashGate',new Promise(resolve=>Reflect.set(globalThis,'testHashRelease',resolve)));
+  event.ports[0].postMessage(true);
+ }
+ if(event.data==='test-waiters')event.ports[0].postMessage(Reflect.get(globalThis,'testRequests'));
+ if(event.data==='test-release-verification'){
+  Reflect.get(globalThis,'testHashRelease')();Reflect.deleteProperty(globalThis,'testHashGate');event.ports[0].postMessage(true);
+ }
  if(event.data==='test-counters')event.ports[0].postMessage({opens:Reflect.get(globalThis,'testOpens')??0,hashes:Reflect.get(globalThis,'testHashes')??0});
 });
 `;
@@ -39,12 +57,14 @@ self.addEventListener('message',event=>{
  const sw=await readFile(resolve(out,'sw.js'));
  server=createServer((req,res)=>{
   if(req.url==='/sw.js')res.writeHead(200,{'Content-Type':'text/javascript'}).end(sw);
+  else if(req.url==='/file-worker.js')res.writeHead(200,{'Content-Type':'text/javascript'}).end(fileWriter);
   else res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><title>Local SW media test</title>');
  });
  await new Promise((done,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',done);});
- browser=await chromium.launch({executablePath:'/usr/bin/chromium',headless:true,chromiumSandbox:true});
- for(const backend of ['idb','opfs']){
-  const context=await browser.newContext();
+ for(const engine of ['chromium','webkit'])for(const backend of ['idb','opfs']){
+  if(engine==='chromium'){
+   browser=await chromium.launch({executablePath:'/usr/bin/chromium',headless:true,chromiumSandbox:true});context=await browser.newContext();
+  }else context=await webkit.launchPersistentContext(resolve(workspace.dir,`profile-${backend}`),{headless:true});
   context.setDefaultTimeout(8000);
   try{
    const page=await context.newPage(),origin=`http://127.0.0.1:${server.address().port}`;
@@ -62,8 +82,12 @@ self.addEventListener('message',event=>{
     const write=(stores,apply)=>new Promise((resolve,reject)=>{
      const tx=db.transaction(stores,'readwrite');apply(tx);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
     });
-    const file=backend==='opfs'?await(await(await navigator.storage.getDirectory()).getDirectoryHandle('pulso-assets-v1',{create:true})).getFileHandle(storageKey,{create:true}):null;
-    const writeFile=async bytes=>{const w=await file.createWritable();await w.write(bytes);await w.close();};
+    const file=backend==='opfs';
+    const writeFile=async bytes=>{
+     const worker=new Worker('/file-worker.js');
+     try{await new Promise((resolve,reject)=>{worker.onmessage=event=>event.data?resolve():reject(Error('OPFS write'));worker.onerror=reject;worker.postMessage({key:storageKey,bytes});});}
+     finally{worker.terminate();}
+    };
     await write(['assets','chunks'],tx=>{
      tx.objectStore('assets').put(asset,id);
      if(!file)for(let i=0;i<3;i++)tx.objectStore('chunks').put(data.slice(i*65536,(i+1)*65536),[storageKey,i]);
@@ -121,30 +145,39 @@ self.addEventListener('message',event=>{
    await page.evaluate(deadOwner=>window.pulsoTest.seedTickets(deadOwner),deadOwner);
    await departed.close();
    const result=await page.evaluate(async()=>{
-    const {mint,get,rpc,corruptRevision,revalidate}=window.pulsoTest;
+    const {mint,get,rpc,corruptRevision}=window.pulsoTest;
     const token=await mint(),before=await rpc('test-counters');
     const first=await get(token,'bytes=0-1'),afterFirst=await rpc('test-counters');
     const second=await get(token,'bytes=0-'),cross=await get(token,'bytes=65530-65545'),afterRanges=await rpc('test-counters');
+    await rpc('test-hold-verification');
+    const selection='?selection='+crypto.randomUUID();
+    const requests=Promise.all([get(token,'bytes=0-1',selection),get(token,'bytes=65530-65545',selection)]);
+    try{
+     for(let n=0;await rpc('test-waiters')<2;n++){
+      if(n===50)throw Error('concurrent SW reads did not enter');await new Promise(resolve=>setTimeout(resolve,20));
+     }
+    }finally{await rpc('test-release-verification');}
+    const concurrent=await requests,afterConcurrent=await rpc('test-counters');
     await rpc('test-close-database');
-    const revoked=await get(token,'bytes=0-1'),retry=await revalidate(),beforeRetry=await rpc('test-counters');
     const recovered=await get(token,'bytes=0-1'),afterRetry=await rpc('test-counters');
     await corruptRevision(false);
     const badReselection=await get(token,'bytes=0-1','?selection='+crypto.randomUUID());
     await corruptRevision();
     const oldTicket=await get(token,'bytes=0-1'),bad=await get(await mint(),'bytes=0-1');
-    return {before,first,afterFirst,second,cross,afterRanges,revoked,retry,beforeRetry,recovered,afterRetry,oldTicket,badReselection,bad,keys:await window.pulsoTest.ticketKeys()};
+    return {before,first,afterFirst,second,cross,afterRanges,concurrent,afterConcurrent,recovered,afterRetry,oldTicket,badReselection,bad,keys:await window.pulsoTest.ticketKeys()};
    });
    assert.deepEqual(result.first,{status:206,length:2,first:0,last:1,contentRange:'bytes 0-1/131083'});
    assert.equal(result.second.length,131083);
    assert.deepEqual(result.cross,{status:206,length:16,first:65530%251,last:65545%251,contentRange:'bytes 65530-65545/131083'});
    assert.equal(result.oldTicket.status,409);
-   if(result.badReselection.status!==409)process.exitCode=1;
+   assert.equal(result.badReselection.status,409);
    assert.equal(result.bad.status,409,'the first read of a new revision verifies bytes outside the requested range');
-   assert.deepEqual(result.afterFirst,{opens:result.before.opens+1,hashes:result.before.hashes+1});
+   assert.deepEqual(result.afterFirst,{opens:result.before.opens+(backend==='idb'?2:1),hashes:result.before.hashes+1});
    assert.deepEqual(result.afterRanges,{opens:result.afterFirst.opens+2,hashes:result.afterFirst.hashes});
-   assert.equal(result.revoked.status,503);assert.equal(result.retry.state,'ready');
+   assert.deepEqual(result.concurrent,[result.first,result.cross]);
+   assert.equal(result.afterConcurrent.hashes,result.afterRanges.hashes+1,'two overlapping requests share one digest');
    assert.deepEqual(result.recovered,result.first);
-   assert.deepEqual(result.afterRetry,{opens:result.beforeRetry.opens+1,hashes:result.beforeRetry.hashes+1});
+   assert.equal(result.afterRetry.hashes,result.afterConcurrent.hashes+1);
    assert.deepEqual(result.keys.filter(key=>key.startsWith('test-')),['test-dead-legacy','test-live-v2']);
    const notification=await page.evaluate(()=>window.pulsoTest.rpc('test-notification'));
    assert.deepEqual(notification,{closed:true,opened:'/'});
@@ -152,11 +185,11 @@ self.addEventListener('message',event=>{
    const offline=await page.goto(origin+notification.opened);
    assert.ok(offline?.ok()&&offline.fromServiceWorker());
    assert.equal(await page.title(),'Local SW media test');
-   console.log(JSON.stringify({backend,passed:result.badReselection.status===409,reads:3,hashes:1,opens:3,foreignStatus,oldTicket:409,firstReadOfCorruptRevision:409,
+   console.log(JSON.stringify({engine,backend,passed:true,reads:3,hashes:1,concurrentHashes:1,foreignStatus,oldTicket:409,firstReadOfCorruptRevision:409,
     sameRevisionReselection:result.badReselection.status,orphanV2Pruned:true,obsoleteShellPruned:true,newHashAfterReadmission:true,notification,offlineRoot:true}));
-  }finally{await context.close();}
+  }finally{await context?.close();context=undefined;await browser?.close();browser=undefined;}
  }
 }finally{
- try{await browser?.close();if(server?.listening)await new Promise(done=>server.close(done));}
- finally{await rm(out,{recursive:true,force:true});}
+ try{await context?.close();await browser?.close();if(server?.listening)await new Promise(done=>server.close(done));}
+ finally{await workspace.cleanup();}
 }

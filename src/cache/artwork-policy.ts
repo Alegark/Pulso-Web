@@ -23,32 +23,55 @@ export function artworkAccountBounds(accountId:string):[IDBValidKey[],IDBValidKe
  return [[accountId],[accountId,[]]];
 }
 
-export const artworkHighWater={count:800,bytes:30*1024*1024};
-export const artworkLowWater={count:640,bytes:24*1024*1024};
-export const providerHighWater=500;
-export const providerLowWater=400;
+export interface ArtworkLimits {
+ high:{count:number;bytes:number};
+ low:{count:number;bytes:number};
+ providerHigh:number;
+ providerLow:number;
+}
+export const DEFAULT_ARTWORK_LIMITS:ArtworkLimits={
+ high:{count:800,bytes:30*1024*1024},low:{count:640,bytes:24*1024*1024},providerHigh:500,providerLow:400,
+};
+export const artworkHighWater=DEFAULT_ARTWORK_LIMITS.high;
+export const artworkLowWater=DEFAULT_ARTWORK_LIMITS.low;
+export const providerHighWater=DEFAULT_ARTWORK_LIMITS.providerHigh;
+export const providerLowWater=DEFAULT_ARTWORK_LIMITS.providerLow;
+export const MAX_ARTWORK_CACHE_ENTRIES=10_000;
+export const MAX_ARTWORK_CACHE_BYTES=600*1024*1024;
 export interface ArtworkUsage {count:number;bytes:number;providers:number}
 export interface ArtworkUsageEntry {artworkKey:string;byteLength:number;lastAccessedAt:number;providerKey?:string}
 
-export function artworkOverHighWater(usage:ArtworkUsage){
- return usage.count>artworkHighWater.count||usage.bytes>artworkHighWater.bytes||usage.providers>providerHighWater;
+export function artworkOverHighWater(usage:ArtworkUsage,limits:ArtworkLimits=DEFAULT_ARTWORK_LIMITS){
+ return usage.count>MAX_ARTWORK_CACHE_ENTRIES||usage.bytes>MAX_ARTWORK_CACHE_BYTES||usage.count>limits.high.count||usage.bytes>limits.high.bytes||usage.providers>limits.providerHigh;
 }
 
-export function selectArtworkEvictions(entries:readonly ArtworkUsageEntry[]):string[]{
+export function selectArtworkEvictions(entries:readonly ArtworkUsageEntry[],limits:ArtworkLimits=DEFAULT_ARTWORK_LIMITS,protectedKeys?:ReadonlySet<string>):string[]{
  const remaining=entries.reduce((total,row)=>({
   count:total.count+1,bytes:total.bytes+row.byteLength,providers:total.providers+Number(!!row.providerKey),
  }),{count:0,bytes:0,providers:0});
- if(!artworkOverHighWater(remaining))return [];
- const artworkOver=remaining.count>artworkHighWater.count||remaining.bytes>artworkHighWater.bytes;
- const providerOver=remaining.providers>providerHighWater;
+ if(!artworkOverHighWater(remaining,limits))return [];
+ const overSafetyCeiling=()=>remaining.count>MAX_ARTWORK_CACHE_ENTRIES||remaining.bytes>MAX_ARTWORK_CACHE_BYTES;
+ const artworkOver=remaining.count>limits.high.count||remaining.bytes>limits.high.bytes;
+ const providerOver=remaining.providers>limits.providerHigh;
  const victims:string[]=[];
- for(const row of [...entries].sort((a,b)=>a.lastAccessedAt-b.lastAccessedAt)){
-  const trimArtwork=artworkOver&&(remaining.count>artworkLowWater.count||remaining.bytes>artworkLowWater.bytes);
-  const trimProviders=providerOver&&remaining.providers>providerLowWater;
-  if(!trimArtwork&&!trimProviders)break;
-  if(!trimArtwork&&!row.providerKey)continue;
+ const oldestFirst=[...entries].sort((a,b)=>a.lastAccessedAt-b.lastAccessedAt);
+ const remove=(row:ArtworkUsageEntry)=>{
   victims.push(row.artworkKey);remaining.count--;remaining.bytes-=row.byteLength;
   if(row.providerKey)remaining.providers--;
+ };
+ for(const row of oldestFirst){
+  if(protectedKeys?.has(row.artworkKey))continue;
+  const trimArtwork=artworkOver&&(remaining.count>limits.low.count||remaining.bytes>limits.low.bytes);
+  const trimProviders=providerOver&&remaining.providers>limits.providerLow;
+  if(!trimArtwork&&!trimProviders&&!overSafetyCeiling())break;
+  if(!overSafetyCeiling()&&!trimArtwork&&!row.providerKey)continue;
+  remove(row);
+ }
+ if(overSafetyCeiling()&&protectedKeys){
+  for(const row of oldestFirst){
+   if(!overSafetyCeiling())break;
+   if(protectedKeys.has(row.artworkKey))remove(row);
+  }
  }
  return victims;
 }

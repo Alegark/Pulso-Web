@@ -140,19 +140,17 @@ await check('IDB legacy sin migración; reparación OPFS missing/corrupt conserv
  const list=await createPlaylist('Conservar');await changePlaylist(list.id,list.revision,{type:'add',trackId:originalTrack.id});
  await(await assetDirectory()).removeEntry(originalAsset.storageKey);
  assert(!await verifiedAsset(originalAsset.id,true),'missing no detectado');
- let repaired=await importFile(wav(1),signal());assert(repaired.track.id===originalTrack.id&&repaired.track.title==='Corrección vigente'&&repaired.track.favorite,'missing pisó metadata');
- let current=(await verifiedAsset(originalAsset.id,true))!;const corruptKey=current.storageKey;const handle=await(await assetDirectory()).getFileHandle(corruptKey);const writer=await handle.createWritable();await writer.write(new Uint8Array(current.bytes));await writer.close();
- assert(!await verifiedAsset(current.id,true),'corrupción no detectada');
- const file=wav(1);
- repaired=await importFile(file,signal(),async bytes=>{if(bytes===file.size)await editDuringImport(originalTrack.id,{album:'Edición durante copia'});});
- current=(await verifiedAsset(current.id,true))!;assert(current.storageKey!==corruptKey&&current.revision===originalAsset.revision+2,'revisión reparación');
- const savedTrack=await readRecord<Track>('tracks',originalTrack.id);
- assert(!await missing(corruptKey),'borró generación anterior por reparación');
- assert(repaired.track.album==='Edición durante copia'&&savedTrack?.album===repaired.track.album&&savedTrack.manualOverrides.album===repaired.track.album,'pisó edición concurrente');
+ const repairFile=wav(1);const repaired=await importFile(repairFile,signal(),async bytes=>{if(bytes===repairFile.size)await editDuringImport(originalTrack.id,{album:'Edición durante copia'});});assert(repaired.track.id===originalTrack.id&&repaired.track.title==='Corrección vigente'&&repaired.track.favorite,'missing pisó metadata');
+ const savedTrack=await readRecord<Track>('tracks',originalTrack.id);assert(repaired.track.album==='Edición durante copia'&&savedTrack?.manualOverrides.album===repaired.track.album,'pisó edición concurrente');
+ const current=await verifiedAsset(originalAsset.id,true);assert(current?.revision===originalAsset.revision+1&&repaired.track.assetId===originalAsset.id,'missing revision');
+ // Restore the previous synthetic generation for the later ever-published cleanup guard.
+ const oldHandle=await(await assetDirectory()).getFileHandle(originalAsset.storageKey,{create:true}),oldWriter=await oldHandle.createWritable();await oldWriter.write(await repairFile.arrayBuffer());await oldWriter.close();
  assert((await readRecord<Playlist>('playlists',list.id))?.entries[0].trackId===originalTrack.id,'perdió playlist');
- // IDB repair through OPFS also preserves its previous chunks.
+ // An independent OPFS generation also remains byte-for-byte intact after corruption.
+ const isolatedFile=wav(77),isolated=await importFile(isolatedFile,signal()),old=await readRecord<LocalAsset>('assets',isolated.track.assetId);assert(old?.backend==='opfs','isolated OPFS');const oldFile=await(await assetDirectory()).getFileHandle(old.storageKey);const badBytes=new Uint8Array(await(await oldFile.getFile()).arrayBuffer());badBytes[100]^=1;const badWriter=await oldFile.createWritable();await badWriter.write(badBytes);await badWriter.close();const newCopy=await importFile(isolatedFile,signal());assert(newCopy.track.assetId!==old.id&&await verifiedAsset(newCopy.track.assetId,true),'OPFS replacement');const stillBad=new Uint8Array(await(await oldFile.getFile()).arrayBuffer());assert(stillBad.length===badBytes.length&&stillBad.every((b,i)=>b===badBytes[i])&&JSON.stringify(await readRecord('assets',old.id))===JSON.stringify(old),'OPFS corrupt generation changed');
+ // Corrupt legacy bytes remain untouched, and replacement receives a new identity.
  const chunk=await readRecord<Uint8Array>('chunks',[before.storageKey,0]);assert(chunk,'legacy bytes');const bad=chunk.slice();bad[0]^=255;await writeRecord('chunks',[before.storageKey,0],bad);
- await importFile(wav(2),signal());assert((await verifiedAsset(before.id,true))?.backend==='opfs','legacy repair');assert(await readRecord('chunks',[before.storageKey,0]),'borró legacy anterior');
+ const replacement=await importFile(wav(2),signal());assert(replacement.track.assetId!==before.id,'corrupt identity reused');assert(await verifiedAsset(replacement.track.assetId,true),'replacement invalid');const preserved=await readRecord<Uint8Array>('chunks',[before.storageKey,0]);assert(preserved&&preserved.length===bad.length&&preserved.every((b,i)=>b===bad[i]),'corrupt bytes changed');assert((await readRecord<LocalAsset>('assets',before.id))?.storageKey===before.storageKey,'old asset changed');
 });
 await check('cancelación y cuota durante copia limpian solo staging propio en ambos backends',async()=>{
  for(const backend of ['opfs','idb'] as const){

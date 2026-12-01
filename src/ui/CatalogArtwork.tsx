@@ -19,8 +19,15 @@ export function CatalogArtwork({url,trackId,className,fallback='♪',enabled=tru
  const imageUrl=preferUrl?url??storedUrl:storedUrl??url;
  const cache=React.useContext(PlayerArtworkCacheContext);
  const observeProvider=enabled&&identity;
- const shared=React.useSyncExternalStore(observeProvider&&cache?cache.subscribe:noSubscription,
+ const subscribe=React.useCallback((listener:()=>void)=>observeProvider&&cache?cache.subscribeKey(observeProvider,listener):noSubscription(),[cache,observeProvider]);
+ const shared=React.useSyncExternalStore(subscribe,
   ()=>observeProvider?cache?.get(observeProvider):undefined,emptySnapshot);
+ // Keep the dependency stable when an LRU eviction removes the snapshot.
+ const lastShared=React.useRef<{cache:typeof cache;identity:typeof identity;blob?:Blob}>(undefined);
+ if(lastShared.current?.cache!==cache||lastShared.current?.identity!==identity||shared?.blob){
+  lastShared.current={cache,identity,blob:shared?.blob};
+ }
+ const sharedBlob=lastShared.current.blob;
  const objectUrls=React.useRef(new Set<string>());
  const revokeAll=React.useCallback(()=>{for(const url of objectUrls.current)URL.revokeObjectURL(url);objectUrls.current.clear();},[]);
  React.useEffect(()=>{
@@ -69,7 +76,7 @@ export function CatalogArtwork({url,trackId,className,fallback='♪',enabled=tru
    }
   }catch{/* Artwork is optional. */}finally{if(active()&&!published){revokeAll();setView(null);}}})();
   return()=>{alive=false;};
- },[key,shared,cache,revokeAll,allowFallbackOnUnavailable]);
+ },[key,sharedBlob,cache,revokeAll,allowFallbackOnUnavailable]);
  const shown=enabled&&!cache?.signal.aborted&&(view?.key===key||(allowFallbackOnUnavailable&&anchor!==null&&view?.anchor===anchor))&&view?.cache===cache?view:null;
  const shownUrl=React.useRef<string|null>(null);shownUrl.current=shown?.url??null;
  if(!shown&&fallback===null)return null;
