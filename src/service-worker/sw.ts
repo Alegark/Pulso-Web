@@ -13,16 +13,19 @@ import {cachedShellResponse} from './shell-response';
 import {appDocumentPath,cachedAppDocument,freshShellDocument,migrateLegacyShells,pruneShellCaches} from './shell-updates';
 import {copySourceAsset,copySourceRequest,sameSourceAsset,sourceUUID,sourceProof,type SourceCause,type PinnedRequest,type ReleaseRequest} from '../playback/local-source-protocol';
 import type {LocalAsset} from '../library/library';
+import type {MediaTraceCode} from '../playback/advance-trace';
 declare const self: ServiceWorkerGlobalScope;
 interface Ticket { assetId: string; namespace: 'local'; owner: string; generation: string; ownerProof: string; version?:2; asset?:LocalAsset }
 const PROTOCOL='pulso-idb-realm';
 let lifecycle:DatabaseLifecycleState|null=null;
 let schemaNotReady=false;
-let revalidating=false;
+let revalidating:Promise<void>|null=null;
 let epoch=0;
 // Proofs belong to a specific media selection. Subsequent range requests may
 // reuse the completed scan, but must still serve the exact bytes it verified.
 const verifiedAssets=new Map<string,Uint8Array>();
+type Verification={promise:Promise<Uint8Array|'unknown'|'invalid'>;abort:AbortController;users:number};
+const verifyingAssets=new Map<string,Verification>();
 function rememberVerified(key:string,proof:Uint8Array){
  if(verifiedAssets.has(key))return;
  if(verifiedAssets.size>=16)verifiedAssets.delete(verifiedAssets.keys().next().value!);
@@ -35,14 +38,34 @@ const fatal=()=>lifecycle==='versionchange'||lifecycle==='version-incompatible';
 const notice=()=>lifecycle?{protocol:PROTOCOL,version:1,type:'sw-anomaly',state:lifecycle}:null;
 function check(){if(lifecycle||schemaNotReady)throw new Error('storage-unavailable');assertDatabaseUse('read');}
 function tell(client:Client){const message=notice();if(message)try{client.postMessage(message);}catch{/* Client may have closed. */}}
+function trace(client:Client,code:MediaTraceCode){
+ try{client.postMessage({version:1,type:'local-media-status',code});}catch{/* Client may have closed. */}
+}
+function revalidate(){
+ if(fatal())return Promise.reject(new Error('storage-unavailable'));
+ if(revalidating)return revalidating;
+ const observed=epoch;
+ revalidating=Promise.resolve().then(async()=>{
+  await revalidateDatabaseRealm();const db=await openDatabase();
+  try{
+   const tx=admittedTransaction(db,'settings');const done=committed(tx);void done.catch(()=>{});
+   await request(tx.objectStore('settings').get('queue'));await done;
+   if(epoch!==observed)throw new Error('storage-unavailable');
+   lifecycle=null;schemaNotReady=false;
+  }finally{closeDatabase(db);}
+ }).finally(()=>{revalidating=null;});
+ return revalidating;
+}
 // Install before any event handler. Work permission never includes schema authority.
 registerDatabaseAdmissionPolicy({open:phase=>{
  if(phase==='upgrade'){schemaNotReady=true;return false;}
- return revalidating&&!fatal()||!lifecycle&&!schemaNotReady;
-},use:()=>revalidating&&!fatal()||!lifecycle&&!schemaNotReady,revalidate:()=>revalidating&&!fatal()});
+ return revalidating!==null&&!fatal()||!lifecycle&&!schemaNotReady;
+},use:()=>revalidating!==null&&!fatal()||!lifecycle&&!schemaNotReady,revalidate:()=>revalidating!==null&&!fatal()});
 subscribeDatabaseLifecycle(state=>{
  if(!fatal())lifecycle=state;
  epoch++;verifiedAssets.clear();
+ for(const item of verifyingAssets.values())item.abort.abort();
+ verifyingAssets.clear();
  for(const item of [...active]){try{item.invalidate();}finally{tell(item.client);}}
  retireDatabaseRealm();
 });
@@ -87,15 +110,8 @@ self.addEventListener('message',event=>{
  if(m.type==='revalidate'){
  if(typeof m.requestId!=='string'||!/^[a-f0-9-]{36}$/.test(m.requestId))return;
  if(!fatal()){
- const observed=epoch;revalidating=true;
- try{
- await revalidateDatabaseRealm();db=await openDatabase();
- const tx=admittedTransaction(db,'settings');const done=committed(tx);void done.catch(()=>{});
- await request(tx.objectStore('settings').get('queue'));await done;
- if(epoch!==observed||!await ownerAllowed(m.ownerProof))throw new Error('storage-unavailable');
- if(epoch!==observed)throw new Error('storage-unavailable');
- lifecycle=null;schemaNotReady=false;
- }finally{revalidating=false;}
+  const observed=epoch;await revalidate();
+  if(!await ownerAllowed(m.ownerProof)||epoch!==observed)throw new Error('storage-unavailable');
  }
  port.postMessage({protocol:PROTOCOL,version:1,type:'revalidated',requestId:m.requestId,state:lifecycle??(schemaNotReady?'schema-not-ready':'ready')});return;
  }
@@ -200,18 +216,62 @@ async function ticketTransaction(db:IDBDatabase,m:PinnedRequest|ReleaseRequest,c
  await done;current();return null;
  }catch(error){if(failure)return failure;throw error;}
 }
+async function sharedVerification(key:string,asset:LocalAsset,pinned:boolean,signal:AbortSignal){
+ let item=verifyingAssets.get(key);
+ if(!item){
+  const abort=new AbortController(),observed=epoch;
+  const current=()=>{check();if(epoch!==observed||abort.signal.aborted)throw new Error('storage-unavailable');};
+  const created:Verification={abort,users:0,promise:Promise.resolve().then(async()=>{
+   let reader:Awaited<ReturnType<typeof openAssetReader>>|undefined;
+   try{
+    current();reader=await openAssetReader(asset,!pinned,{signal:abort.signal});current();
+    const hashes=new Uint8Array(asset.chunks*32);
+    let offset=0;
+    const result=await reader.verifyDetailed(true,{check:current,onChunk:chunk=>{hashes.set(sha256(chunk),offset);offset+=32;}});
+    current();
+    return result.state==='valid'?hashes:result.state==='unknown'?'unknown':'invalid';
+   }catch(error){return abort.signal.aborted||epoch!==observed||verificationFailure(error,asset.backend).state==='unknown'?'unknown':'invalid';}
+   finally{reader?.release();if(verifyingAssets.get(key)===created)verifyingAssets.delete(key);}
+  })};
+  item=created;verifyingAssets.set(key,item);
+ }
+ const verification=item;
+ verification.users++;
+ return new Promise<Uint8Array|'unknown'|'invalid'>(resolve=>{
+  let settled=false;
+  const finish=(value:Uint8Array|'unknown'|'invalid')=>{
+   if(settled)return;settled=true;
+   signal.removeEventListener('abort',cancel);
+   if(--verification.users===0&&verifyingAssets.get(key)===verification){verifyingAssets.delete(key);verification.abort.abort();}
+   resolve(value);
+  };
+  const cancel=()=>finish('unknown');
+  signal.addEventListener('abort',cancel,{once:true});
+  if(signal.aborted){cancel();return;}
+  void verification.promise.then(finish,()=>finish('unknown'));
+ });
+}
 async function media(event: FetchEvent): Promise<Response> {
   const req = event.request; const url = new URL(req.url);
-  const fail = (status: number) => new Response(null, {status, headers: {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}});
+  let client:Client|null=null;
+  const fail = (status:403|404|409|416|503) => {
+   if(client)trace(client,`sw-${status}`);
+   return new Response(null,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  };
   if (req.mode === 'navigate' || !['GET','HEAD'].includes(req.method)) return fail(403);
   const token = url.pathname.slice('/_pulso/media/'.length);
   if (!/^[a-f0-9-]{36}$/.test(token)) return fail(403);
   const selection=url.searchParams.get('selection');
   const selectionId=sourceUUID(selection)?selection:null;
-  const client=await actualClient(event.clientId);if(!client)return fail(403);
+  client=await actualClient(event.clientId);if(!client)return fail(403);
+  const requester=client;
+  if(lifecycle==='connection-closed'){
+   try{await revalidate();trace(requester,'sw-idb-revalidated');}
+   catch{tell(requester);return fail(503);}
+  }
   const notifyInvalid=()=>{
    if(req.signal.aborted||req.method!=='GET'||selectionId===null)return;
-   try{client.postMessage({version:1,type:'local-media-invalid',url:url.href});}catch{/* Client may have closed. */}
+   try{requester.postMessage({version:1,type:'local-media-invalid',url:url.href});}catch{/* Client may have closed. */}
   };
   const invalid=()=>{notifyInvalid();return fail(409);};
   let db:IDBDatabase|undefined;let streamOwns=false;let released=false;let readerRelease=()=>{};
@@ -220,7 +280,7 @@ async function media(event: FetchEvent): Promise<Response> {
   const release=()=>{if(released)return;released=true;readerAbort.abort();req.signal.removeEventListener('abort',abort);readerRelease();if(db)closeDatabase(db);active.delete(item);};
   const invalidate=()=>{if(streamController)try{streamController.error(new Error('storage-unavailable'));}catch{/* terminal */}release();};
   const abort=()=>invalidate();
-  const item:ActiveRead={client,invalidate};active.add(item);
+  const item:ActiveRead={client:requester,invalidate};active.add(item);
   req.signal.addEventListener('abort',abort,{once:true});
   const current=()=>{check();if(released||req.signal.aborted)throw new Error('storage-unavailable');};
   try{
@@ -243,24 +303,24 @@ async function media(event: FetchEvent): Promise<Response> {
   if (!fixture) {
     if (!validAsset(asset)) return fail(409);
     const range = resolveRange(req.method === 'HEAD' ? null : req.headers.get('Range'), asset.bytes);
-    if (!range) return new Response(null, {status:416,headers:{'Content-Range':`bytes */${asset.bytes}`,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+    if(!range){trace(requester,'sw-416');return new Response(null,{status:416,headers:{'Content-Range':`bytes */${asset.bytes}`,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});}
     const headers = new Headers({'Content-Type':asset.mime,'Content-Length':String(range.end-range.start),'Accept-Ranges':'bytes','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'"});
     if(range.partial)headers.set('Content-Range',`bytes ${range.start}-${range.end-1}/${asset.bytes}`);
     if(req.method==='HEAD')return new Response(null,{status:200,headers});
-    let reader:Awaited<ReturnType<typeof openAssetReader>>;
-    try{reader=await openAssetReader(asset,!pinned,{signal:readerAbort.signal,database:db});}catch(error){const verification=verificationFailure(error,asset.backend);return verification.state==='unknown'?fail(503):invalid();}
-    readerRelease=()=>reader.release();
-    current();
+    // A fresh selection owns its own scan, even while the previous one finishes.
     const key=JSON.stringify([token,selectionId,asset.backend,asset.storageKey,asset.revision,asset.sha256,asset.bytes]);
     let proof=verifiedAssets.get(key);
     if(!proof){
-      const hashes=new Uint8Array(asset.chunks*32);
-      let offset=0;
-      const verification=await reader.verifyDetailed(true,{check:current,onChunk:chunk=>{hashes.set(sha256(chunk),offset);offset+=32;}});
+      const verification=await sharedVerification(key,asset,!!pinned,readerAbort.signal);
       current();
-      if(verification.state!=='valid')return verification.state==='unknown'?fail(503):invalid();
-      proof=hashes;
+      if(typeof verification==='string')return verification==='unknown'?fail(503):invalid();
+      proof=verification;
     }
+    let reader:Awaited<ReturnType<typeof openAssetReader>>;
+    try{reader=await openAssetReader(asset,!pinned,{signal:readerAbort.signal,database:db});}catch(error){const verification=verificationFailure(error,asset.backend);return verification.state==='unknown'?fail(503):invalid();}
+    readerRelease=()=>reader.release();current();
+    if(!await ownerAllowed(ticket.ownerProof))return fail(403);
+    current();
     if(pinned){const actual=copySourceAsset(await readRecordFrom<unknown>(db,'assets',pinned.id));current();if(!actual||!sameSourceAsset(actual,pinned))return invalid();}
     rememberVerified(key,proof);
     const verifiedChunks=proof;
@@ -280,6 +340,7 @@ async function media(event: FetchEvent): Promise<Response> {
       }catch(error){
         if(!released&&!req.signal.aborted){
           verifiedAssets.delete(key);
+          trace(requester,'sw-stream-failed');
           if(verificationFailure(error,asset.backend).state!=='unknown')notifyInvalid();
         }
         release();controller.error(error);
@@ -289,7 +350,7 @@ async function media(event: FetchEvent): Promise<Response> {
   }
   if (!validManifest(asset, fixture)) return fail(404);
   const range = resolveRange(req.method === 'HEAD' ? null : req.headers.get('Range'), asset.bytes);
-  if (!range) return new Response(null, {status: 416, headers: {'Content-Range': `bytes */${asset.bytes}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}});
+  if(!range){trace(requester,'sw-416');return new Response(null,{status:416,headers:{'Content-Range':`bytes */${asset.bytes}`,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});}
   const headers = new Headers({'Content-Type': asset.mime, 'Content-Length': String(range.end-range.start), 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'"});
   if (range.partial) headers.set('Content-Range', `bytes ${range.start}-${range.end-1}/${asset.bytes}`);
   if (req.method === 'HEAD') return new Response(null, {status: 200, headers});
@@ -304,7 +365,7 @@ async function media(event: FetchEvent): Promise<Response> {
   }
   if (offset !== asset.bytes || bytesToHex(hash.digest()) !== asset.sha256) return fail(409);
   current();return new Response(new Blob(selected as BlobPart[], {type: asset.mime}), {status: range.partial ? 206 : 200, headers});
-  }catch{tell(client);return fail(503);}finally{if(!streamOwns)release();}
+  }catch{tell(requester);return fail(503);}finally{if(!streamOwns)release();}
 }
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);

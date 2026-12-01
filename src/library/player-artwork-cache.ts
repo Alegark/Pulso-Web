@@ -1,4 +1,4 @@
-import {ARTWORK_TOUCH_INTERVAL,artworkFreshness} from '../cache/artwork-policy';
+import {ARTWORK_TOUCH_INTERVAL,DEFAULT_ARTWORK_LIMITS,artworkFreshness,type ArtworkLimits} from '../cache/artwork-policy';
 import {PersistentArtwork,type StoredArtwork} from '../cache/persistent-artwork';
 import {musicCatalogKey} from './music-search-catalog';
 import {artworkThumbnail,type ValidatedArtwork} from '../cache/thumbnail';
@@ -16,7 +16,7 @@ export interface CachedPlayerArtwork {
 }
 type Entry=StoredArtwork & {readonly stamp:symbol};
 type ProviderEntry=Entry & CachedPlayerArtwork;
-const maxEntries=64;
+const maxEntries=256;
 const maxBytes=8*1024*1024;
 const providerKey=(key:string)=>'provider:'+key;
 const online=()=>globalThis.navigator?.onLine!==false;
@@ -31,9 +31,29 @@ export class PlayerArtworkCache {
  private listeners=new Set<()=>void>();
  private reads=new Map<string,Promise<Entry|undefined>>();
  private flights=new Map<string,Promise<Blob|null>>();
+ private limits:ArtworkLimits={high:{...DEFAULT_ARTWORK_LIMITS.high},low:{...DEFAULT_ARTWORK_LIMITS.low},providerHigh:DEFAULT_ARTWORK_LIMITS.providerHigh,providerLow:DEFAULT_ARTWORK_LIMITS.providerLow};
+ private limitsChanged=false;
 
  constructor(accountId?:string){
   if(accountId)this.storage=new PersistentArtwork(accountId,this.signal);
+ }
+
+ setLimits(limits:ArtworkLimits):Promise<void>{
+  this.limitsChanged=true;
+  this.limits={high:{...limits.high},low:{...limits.low},providerHigh:limits.providerHigh,providerLow:limits.providerLow};
+  return this.storage?.setLimits(this.limits)??Promise.resolve();
+ }
+
+ setProtectedKeys(providerKeys:readonly string[],catalogKeys:readonly string[]){
+  this.storage?.setProtectedKeys(new Set([...providerKeys.map(providerKey),...catalogKeys]));
+ }
+
+ async getLimits():Promise<ArtworkLimits>{
+  if(this.storage&&!this.limitsChanged){
+   const saved=await this.storage.getLimits();
+   if(!this.limitsChanged&&!this.signal.aborted)this.limits={high:{...saved.high},low:{...saved.low},providerHigh:saved.providerHigh,providerLow:saved.providerLow};
+  }
+  return {high:{...this.limits.high},low:{...this.limits.low},providerHigh:this.limits.providerHigh,providerLow:this.limits.providerLow};
  }
 
  get(key:string):ProviderEntry|undefined{
@@ -63,21 +83,60 @@ export class PlayerArtworkCache {
  }
 
  async readProvider(key:string):Promise<ProviderEntry|undefined>{
-  await this.read(providerKey(key),key);
-  return this.get(key);
+  const entry=await this.read(providerKey(key),key);
+  if(!this.signal.aborted&&entry?.album&&artworkFreshness(entry.fetchedAt,Date.now(),online())!=='expired')return entry as ProviderEntry;
+ }
+
+ async hasProviderKeys(keys:readonly string[]):Promise<Set<string>>{
+  if(this.signal.aborted)return new Set();
+  const now=Date.now(),connected=online();
+  const matches=(row:Pick<StoredArtwork,'album'|'fetchedAt'>)=>!!row.album&&artworkFreshness(row.fetchedAt,now,connected)!=='expired';
+  const found=new Set<string>(),missing:string[]=[];
+  for(const key of new Set(keys)){
+   const storedKey=providerKey(key),entry=this.entries.get(storedKey);
+   if(!entry)missing.push(storedKey);
+   else if(matches(entry))found.add(key);
+  }
+  const stored=await this.storage?.matchingKeys(missing,matches,true);
+  if(this.signal.aborted)return new Set();
+  for(const key of stored??[])found.add(key.slice('provider:'.length));
+  return found;
  }
 
  set(key:string,artwork:CachedPlayerArtwork,now=Date.now(),sha256?:string){
   return this.remember(providerKey(key),{...artwork,sha256,fetchedAt:now,lastAccessedAt:now}).blob;
  }
 
- async saveProvider(key:string,album:string,image:ValidatedArtwork):Promise<Blob|null>{
+ async saveProvider(key:string,album:string,image:ValidatedArtwork,aliases:readonly string[]=[]):Promise<Blob|null>{
+  return this.saveProviderKeys(key,album,image,aliases);
+ }
+
+ async saveProviderAliases(album:string,image:ValidatedArtwork,aliases:readonly string[]):Promise<void>{
+  await this.saveProviderKeys(undefined,album,image,aliases);
+ }
+
+ private async saveProviderKeys(key:string|undefined,album:string,image:ValidatedArtwork,aliases:readonly string[]):Promise<Blob|null>{
   const thumbnail=await artworkThumbnail(image);
   if(this.signal.aborted)return null;
   const now=Date.now(),blob=thumbnail?.blob??image.blob;
-  if(thumbnail)await this.storage?.put(providerKey(key),thumbnail,now,{key,album});
-  if(this.signal.aborted)return null;
-  return this.set(key,{blob,album},now,(thumbnail??image).sha256);
+  const keys=[...(key?[key]:[]),...new Set(aliases)].filter((value,index)=>index===0||value!==key);
+  for(const value of keys){
+   if(this.signal.aborted)return null;
+   if(thumbnail)await this.storage?.put(providerKey(value),thumbnail,now,{key:value,album});
+   if(this.signal.aborted)return null;
+   this.set(value,{blob,album},now,(thumbnail??image).sha256);
+  }
+  return key?this.get(key)?.blob??null:null;
+ }
+
+ async hasFreshCatalog(key:string):Promise<boolean>{
+  if(this.signal.aborted)return false;
+  const now=Date.now(),connected=online();
+  const fresh=(row:Pick<StoredArtwork,'fetchedAt'>)=>artworkFreshness(row.fetchedAt,now,connected)==='fresh';
+  const entry=this.entries.get(key);
+  if(entry)return fresh(entry);
+  const stored=await this.storage?.matchingKeys([key],fresh);
+  return !this.signal.aborted&&!!stored?.has(key);
  }
 
  async loadCatalog(key:string,fetchImage:()=>Promise<ValidatedArtwork|null>,onRefresh?:(blob:Blob)=>void):Promise<Blob|null>{
@@ -122,7 +181,7 @@ export class PlayerArtworkCache {
   if(!this.storage)return undefined;
   const hydration=this.storage.get(key,provider).then(stored=>{
    if(!stored||this.signal.aborted)return undefined;
-   const entry=this.entries.get(key)??this.remember(key,stored);
+   const entry=this.entries.get(key)??this.remember(key,stored,false);
    this.access(key,entry);
    return entry;
   }).finally(()=>{this.reads.delete(key);});

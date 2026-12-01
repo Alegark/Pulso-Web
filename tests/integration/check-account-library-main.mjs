@@ -1,7 +1,7 @@
 import {chromium,webkit} from 'playwright-core';import {createServer} from 'node:http';import {readFile,writeFile} from 'node:fs/promises';import {resolve,extname} from 'node:path';import assert from 'node:assert/strict';
 import {installRequiredAccountFixture} from './required-account-fixture.mjs';import {createTestWorkspace} from './test-workspace.mjs';
 const site=resolve(process.argv[2]??'');if(!process.argv[2])throw Error('Requires candidate site');
-const work=await createTestWorkspace('download-dock-ui'),report={cases:[],errors:[],external:[],cleanup:false};let server;
+const work=await createTestWorkspace('download-dock-ui'),report={cases:[],errors:[],external:[],catalogRequests:[],cleanup:false};let server;
 const id=n=>`${String(n).padStart(8,'0')}-1111-4111-8111-111111111111`,user='11111111-1111-4111-8111-111111111111';
 const initial=()=>({version:1,tracks:[1,2].map(n=>({id:id(n+10),title:'Nube propia '+n,artist:'Artista propio',album:n===1?'Disco Completo':'Tema Dos - Single',duration:45,favorite:n===1,inLibrary:true,createdAt:'2026-11-17T00:00:00Z',localAlbum:null,catalog:{source:'itunes',id:`itunes:777:1:${n}:${100+n}`,title:'Nube propia '+n,artist:'Artista propio',album:'Disco Completo',duration:45}})),playlists:[{id:id(50),name:'Playlist de mi cuenta',entries:[1,2].map(n=>({id:id(50+n),trackId:id(n+10)}))}]});
 try{
@@ -11,7 +11,7 @@ try{
   browser=await (engine==='chromium'?chromium:webkit).launch(engine==='chromium'?{executablePath:'/usr/bin/chromium',headless:true,chromiumSandbox:true}:{headless:true});const pages=[];
   for(let device=0;device<2;device++){
    const c=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:'block'});contexts.push(c);c.setDefaultTimeout(12000);
-   await c.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin===origin||u.protocol==='blob:')return r.fallback();report.external.push({engine,origin:u.origin});return r.abort();});
+   await c.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin===origin||u.protocol==='blob:')return r.fallback();if(u.hostname==='itunes.apple.com'){report.catalogRequests.push({engine,path:u.pathname});return r.fulfill({json:{resultCount:0,results:[]}});}report.external.push({engine,origin:u.origin});return r.abort();});
    await installRequiredAccountFixture(c,origin);
    await c.route(origin+'/api/account-library',r=>{if(r.request().method()==='PUT'){const v=r.request().postDataJSON();if(v.accountId!==user||v.revision!==cloud.revision)return r.fulfill({status:409,json:{code:'LIBRARY_CHANGED'}});cloud={accountId:user,revision:cloud.revision+1,document:v.document};}return r.fulfill({json:cloud});});
    await c.route(origin+'/telegram-config.json',r=>r.fulfill({json:{}}));

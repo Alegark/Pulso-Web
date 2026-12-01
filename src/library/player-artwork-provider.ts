@@ -5,6 +5,7 @@ import type {ValidatedArtwork} from '../cache/thumbnail';
 
 export interface PlayerArtworkQuery { title:string; artist:string; album:string|null; durationSeconds:number; editionId?:number; trackId?:number; musicbrainzReleaseId?:string }
 export interface PlayerArtworkMatch { album:string; url:string }
+export type ProviderOutcome={state:'hit';album:string;image:ValidatedArtwork}|{state:'miss'}|{state:'transient';retryAfterMs?:number};
 const clean = (s:string) => s.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('en-US');
 const validText = (s:unknown):s is string => typeof s==='string' && s.trim().length>0 && s.length<=300;
 const hosts = new Set(['is1-ssl.mzstatic.com','is2-ssl.mzstatic.com','is3-ssl.mzstatic.com','is4-ssl.mzstatic.com','is5-ssl.mzstatic.com']);
@@ -68,44 +69,61 @@ async function bytes(response:Response,limit:number,signal:AbortSignal):Promise<
 }
 export class PlayerArtworkProvider {
  constructor(private fetcher:typeof fetch=fetch){}
- async load(q:PlayerArtworkQuery,request:{signal:AbortSignal;current:()=>boolean}):Promise<{album:string;image:ValidatedArtwork}|null>{
-  if(!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!Number.isFinite(q.durationSeconds)||q.durationSeconds<=0||q.durationSeconds>86400||q.album!==null&&!validText(q.album))return null;
+ async loadDetailed(q:PlayerArtworkQuery,request:{signal:AbortSignal;current:()=>boolean;onLookup?:()=>void}):Promise<ProviderOutcome>{
+  if(!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!Number.isFinite(q.durationSeconds)||q.durationSeconds<=0||q.durationSeconds>86400||q.album!==null&&!validText(q.album))return {state:'miss'};
   const active=()=>{try{return !request.signal.aborted&&request.current();}catch{return false;}};
-  if(!active())return null;
+  if(!active())return {state:'transient'};
   const online=()=>globalThis.navigator?.onLine!==false;
-  if(!online())return null;
+  if(!online())return {state:'transient'};
   const fetchOnline:typeof fetch=(...args)=>online()?this.fetcher(...args):Promise.reject(new Error('offline'));
   const controller=new AbortController(); const abort=()=>controller.abort();request.signal.addEventListener('abort',abort,{once:true});
   const timer=setTimeout(abort,15000); if(request.signal.aborted)abort();
   const live=()=>active()&&!controller.signal.aborted;
   const previous=tail;
-  const task=(async()=>{
-   await previous;if(!live()||!online())return null;
+  const task:Promise<ProviderOutcome>=(async()=>{
+   await previous;if(!live()||!online())return {state:'transient'} as ProviderOutcome;
    const options:RequestInit={signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store'};
    let match:PlayerArtworkMatch|null=null;
-   if(q.musicbrainzReleaseId){const url=musicBrainzArtwork(`musicbrainz:${q.musicbrainzReleaseId}`);if(!url||!q.album)return null;match={album:q.album,url};}
+   if(q.musicbrainzReleaseId){const url=musicBrainzArtwork(`musicbrainz:${q.musicbrainzReleaseId}`);if(!url||!q.album)return {state:'miss'} as ProviderOutcome;match={album:q.album,url};}
    else{
    const delay=Math.max(0,nextRequest-Date.now());
    if(delay)await new Promise<void>(resolve=>{const finish=()=>{clearTimeout(t);controller.signal.removeEventListener('abort',finish);resolve();};const t=setTimeout(finish,delay);controller.signal.addEventListener('abort',finish,{once:true});if(controller.signal.aborted)finish();});
-   if(!live()||!online())return null;nextRequest=Date.now()+3100;
+   if(!live()||!online())return {state:'transient'} as ProviderOutcome;nextRequest=Date.now()+3100;
    const exact=q.editionId!==undefined;
    const query=new URLSearchParams(exact?{id:String(q.editionId),country:'US',entity:'song',limit:'200'}:{term:`${q.title} ${q.artist}`,country:'US',media:'music',entity:'song',limit:'50'});
-   const response=await catalogFetch(`https://itunes.apple.com/${exact?'lookup':'search'}?${query}`,options,fetchOnline);
-   if(response.status===429||response.status===503){nextRequest=Math.max(nextRequest,Date.now()+60000);await response.body?.cancel();return null;}
-   const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await bytes(response,1048576,controller.signal))) as unknown;
-   if(!live())return null;match=selectPlayerArtwork(data,q,exact?201:50);if(!match)return null;
+   const fetchMetadata:typeof fetch=exact&&request.onLookup?(...args)=>{
+    if(online()&&!controller.signal.aborted)request.onLookup?.();
+    return fetchOnline(...args);
+   }:fetchOnline;
+   const response=await catalogFetch(`https://itunes.apple.com/${exact?'lookup':'search'}?${query}`,options,fetchMetadata);
+   if(response.status===400||response.status===404){void response.body?.cancel().catch(()=>{});return {state:'miss'} as ProviderOutcome;}
+   if(response.status===429||response.status===503){nextRequest=Math.max(nextRequest,Date.now()+60000);void response.body?.cancel().catch(()=>{});return {state:'transient',retryAfterMs:60000} as ProviderOutcome;}
+   if(!response.ok){void response.body?.cancel().catch(()=>{});return {state:'transient'} as ProviderOutcome;}
+   let data:unknown;try{data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await bytes(response,1048576,controller.signal))) as unknown;}catch{return {state:'transient'} as ProviderOutcome;}
+   if(!live())return {state:'transient'} as ProviderOutcome;match=selectPlayerArtwork(data,q,exact?201:50);if(!match)return {state:'miss'} as ProviderOutcome;
 
    }
-   if(!match||!online())return null;
-   const image=await fetchArtworkVariant(match.url,url=>catalogFetch(url,options,fetchOnline));const mime=image.headers.get('content-type')?.split(';')[0].trim().toLowerCase()??'';
-   if(!['image/png','image/jpeg','image/webp'].includes(mime)){await image.body?.cancel();return null;}
-   const raw=await bytes(image,MAX_ARTWORK_BYTES,controller.signal);if(!live())return null;
-   const validated=await validateArtwork(new Blob([new Uint8Array(raw)],{type:mime}));if(!live())return null;
-   return {album:match.album,image:validated};
-  })().catch(()=>null);
-  const outcome=Promise.race([task,new Promise<null>(resolve=>{if(controller.signal.aborted)resolve(null);else controller.signal.addEventListener('abort',()=>resolve(null),{once:true});})]);
+   if(!match)return {state:'miss'} as ProviderOutcome;
+   if(!live()||!online())return {state:'transient'} as ProviderOutcome;
+   let image:Response;try{image=await fetchArtworkVariant(match.url,url=>catalogFetch(url,options,fetchOnline));}catch{return {state:'transient'} as ProviderOutcome;}
+   if(image.status===404){void image.body?.cancel().catch(()=>{});return {state:'miss'} as ProviderOutcome;}
+   if(image.status===429||image.status===503){void image.body?.cancel().catch(()=>{});return {state:'transient',retryAfterMs:60000} as ProviderOutcome;}
+   if(!image.ok){void image.body?.cancel().catch(()=>{});return {state:'transient'} as ProviderOutcome;}
+   const mime=image.headers.get('content-type')?.split(';')[0].trim().toLowerCase()??'';
+   if(!['image/png','image/jpeg','image/webp'].includes(mime)){void image.body?.cancel().catch(()=>{});return {state:'miss'} as ProviderOutcome;}
+   let raw:Uint8Array;try{raw=await bytes(image,MAX_ARTWORK_BYTES,controller.signal);}catch{return {state:'transient'} as ProviderOutcome;}
+   if(!live())return {state:'transient'} as ProviderOutcome;
+   try{const validated=await validateArtwork(new Blob([new Uint8Array(raw)],{type:mime}));if(!live())return {state:'transient'} as ProviderOutcome;return {state:'hit',album:match.album,image:validated} as ProviderOutcome;}
+   catch{return {state:'transient'} as ProviderOutcome;}
+  })().catch(()=>({state:'transient'} as ProviderOutcome));
+  const outcome=Promise.race([task,new Promise<ProviderOutcome>(resolve=>{const stopped=()=>resolve({state:'transient'});if(controller.signal.aborted)stopped();else controller.signal.addEventListener('abort',stopped,{once:true});})]);
   tail=outcome.then(()=>{},()=>{});
   try {return await outcome;}
   finally{clearTimeout(timer);request.signal.removeEventListener('abort',abort);}
+ }
+
+ async load(q:PlayerArtworkQuery,request:{signal:AbortSignal;current:()=>boolean}):Promise<{album:string;image:ValidatedArtwork}|null>{
+  const result=await this.loadDetailed(q,request);
+  return result.state==='hit'?{album:result.album,image:result.image}:null;
  }
 }

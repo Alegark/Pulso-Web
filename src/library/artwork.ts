@@ -14,18 +14,23 @@ export type ArtworkRead={state:'unrecorded';revision:0}|{state:'unavailable';rev
 export const ARTWORK_PREFIX='artwork:v1:';
 const key=(id:string)=>ARTWORK_PREFIX+id;
 interface Snapshot {track:Track;asset:LocalAsset;artwork?:Artwork}
-async function readArtworkRow(trackId:string){
- const db=await openDatabase();try{const tx=admittedTransaction(db,['tracks','settings']);const done=transactionDone(tx);
- const [track,artwork]=await Promise.all([request<Track|undefined>(tx.objectStore('tracks').get(trackId)),request<Artwork|undefined>(tx.objectStore('settings').get(key(trackId)))]);
- await done;return {track,artwork};}finally{closeDatabase(db);}
+async function readArtworkRow(trackId:string,includeAsset=false){
+ const db=await openDatabase();
+ try{
+  const tx=admittedTransaction(db,includeAsset?['tracks','assets','settings']:['tracks','settings']);
+  const done=transactionDone(tx);
+  const [track,artwork]=await Promise.all([
+   request<Track|undefined>(tx.objectStore('tracks').get(trackId)),
+   request<Artwork|undefined>(tx.objectStore('settings').get(key(trackId))),
+  ]);
+  const asset=includeAsset&&track?.assetId?await request<LocalAsset|undefined>(tx.objectStore('assets').get(track.assetId)):undefined;
+  await done;return {track,artwork,asset};
+ }finally{closeDatabase(db);}
 }
 async function snapshot(trackId:string):Promise<Snapshot>{
- const db=await openDatabase();try{const tx=admittedTransaction(db,['tracks','assets','settings']);const done=transactionDone(tx);
- const track=await request<Track|undefined>(tx.objectStore('tracks').get(trackId));
- const asset=track?.assetId?await request<LocalAsset|undefined>(tx.objectStore('assets').get(track.assetId)):undefined;
- const artwork=await request<Artwork|undefined>(tx.objectStore('settings').get(key(trackId)));await done;
- if(!track||!validAsset(asset)||track.assetId!==asset.id)throw new ArtworkError('conflict');return {track,asset,artwork};
- }finally{closeDatabase(db);}
+ const {track,asset,artwork}=await readArtworkRow(trackId,true);
+ if(!track||!validAsset(asset)||track.assetId!==asset.id)throw new ArtworkError('conflict');
+ return {track,asset,artwork};
 }
 // All product artwork writers share this per-track commit lock. Decode/inspection and
 // hashing stay outside IDB. This coordinates cooperating writers, not hostile same-origin
@@ -71,6 +76,19 @@ function validRecord(a:Artwork,s:Snapshot):boolean{
  ['manual','embedded-id3','embedded-mp4','embedded-riff-id3'].includes(a.provenance)&&typeof a.updatedAt==='string'&&Number.isFinite(Date.parse(a.updatedAt))&&
  ['ready','absent','not-inspected','invalid','omitted'].includes(a.state);
 }
+/** Reads recorded state for prefetch. Display still validates the image bytes. */
+export async function readArtworkState(trackId:string):Promise<{state:ArtworkRead['state'];manual?:boolean}>{
+ try{
+  const {track,asset,artwork}=await readArtworkRow(trackId,true);
+  if(track?.id===trackId&&track.assetId===null&&!artwork)return {state:'unrecorded'};
+  if(track&&validAsset(asset)&&track.assetId===asset.id){
+   if(!artwork)return {state:'unrecorded'};
+   if(validRecord(artwork,{track,asset}))return {state:artwork.state,manual:artwork.manual};
+  }
+ }catch{/* Unavailable artwork has the same prefetch priority as the full read. */}
+ return {state:'unavailable'};
+}
+
 /** No Object URL is created: UI owns createObjectURL/revokeObjectURL and stale selection checks. */
 export async function readArtwork(trackId:string,allowMetadataOnly=false):Promise<ArtworkRead>{
  let revision=0;let observed:Snapshot|undefined;
