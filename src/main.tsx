@@ -26,8 +26,8 @@ import {importYoutubePlaylist} from './playlists/youtube-import';
 import {groupStorageDownloads} from './library/storage-groups';
 import {StorageSettings} from './ui/StorageSettings';
 import './ui/settings-layout.css';
-import {prepareAccountLibrary,readAccountLibrary,applyAccountLibrary,attachRestoredAccountTrack} from './accounts/library-local';
-import {createLibrarySync,accountLibraryRequest,librarySyncMessage} from './accounts/library-sync';
+import {prepareAccountLibrary,readAccountLibrary,readAccountLibraryRevisionFrom,applyAccountLibrary,attachRestoredAccountTrack} from './accounts/library-local';
+import {createLibrarySync,accountLibraryRequest,librarySyncMessage,type LibrarySyncReason} from './accounts/library-sync';
 import {requestLibraryDownload,requestLibraryTrackReview} from './library/library-download';
 import {TrackActionsMenu,TrackPlaylistAction,trackActionOpener} from './ui/TrackActionsMenu';
 import {AccountAccess} from './ui/AccountAccess';
@@ -776,6 +776,7 @@ function captureSongManagement(trackId:string,parked?:ReadonlySet<string>):SongM
 let preparedLibraryAccount:string|null=null;
 let refreshTail=Promise.resolve(),lastLibrarySyncSignature='';
 let savedArtists:CatalogArtist[]=[],savedArtistRevision=0;
+let libraryRevision:number|null=null;
 let savedAlbums:SavedAlbum[]=[],savedAlbumRevision=0,songAliases:SongAliases|null=new Map();
 async function saveCatalogAlbum(detail:AlbumDetail,current:()=>boolean,failure?:SavedAlbumFailures):Promise<SaveAlbumResult>{
  const accountId=accountController.getSnapshot().user?.id;
@@ -805,7 +806,14 @@ async function saveCatalogArtist(artist:CatalogArtist,save:boolean,current:()=>b
   return true;
  }catch{return false;}finally{token.end();}
 }
-const librarySync=createLibrarySync({read:readAccountLibrary,apply:applyAccountLibrary,remote:accountLibraryRequest,save:(id,revision,document,signal)=>accountLibraryRequest(id,signal,{revision,document}),ready:()=>accountAvailable()&&preparedLibraryAccount!==null&&preparedLibraryAccount===activeAccount&&owner&&!busy&&databaseState==='ready'&&!copyRemovalBlocked()&&!queueForeignBlocked()&&control.activity.resolved,changed:()=>{void refresh(false,false,undefined,undefined,true).catch(()=>{});}});
+const librarySyncWarnings:Partial<Record<LibrarySyncReason,string>>={
+ 'empty-remote-regression':'Protección activa: se ignoró una respuesta remota vacía y se conservaron tus playlists locales.',
+ 'stale-revision':'Protección activa: se ignoró una revisión remota anterior y se conservaron tus datos locales.',
+ 'http-401':'Sesión pendiente de confirmar; tus datos locales se conservan.',
+ 'http-5xx':'El servidor de biblioteca no está disponible. Tus datos locales se conservan.',
+ network:'No se pudo completar la conexión con la biblioteca. Tus datos locales se conservan.',
+};
+const librarySync=createLibrarySync({read:readAccountLibrary,apply:applyAccountLibrary,remote:accountLibraryRequest,save:(id,revision,document,signal)=>accountLibraryRequest(id,signal,{revision,document}),ready:()=>accountAvailable()&&accountController.getSnapshot().confirmed&&preparedLibraryAccount!==null&&preparedLibraryAccount===activeAccount&&owner&&!busy&&databaseState==='ready'&&!copyRemovalBlocked()&&!queueForeignBlocked()&&control.activity.resolved,changed:()=>{void refresh(false,false,undefined,undefined,true).catch(()=>{});}});
 librarySync.subscribe(()=>emit());
 addEventListener('online',()=>{
  const state=librarySync.getSnapshot();
@@ -818,13 +826,14 @@ async function readLibraryOrganization(accountId:string){
  const db=await openExistingDatabase();
  try{
   const tx=admittedTransaction(db,'settings'),done=transactionDone(tx),store=tx.objectStore('settings');
-  const [artists,albums,aliases]=await Promise.all([
+  const [artists,albums,aliases,revision]=await Promise.all([
    readSavedArtistsFrom(store,accountId).catch(()=>null),
    readSavedAlbumsFrom(store,accountId).catch(()=>null),
    readSongAliasesFrom(store).catch(()=>null),
+   readAccountLibraryRevisionFrom(store,accountId).catch(()=>null),
   ]);
   await done;
-  return {artists,albums,aliases};
+  return {artists,albums,aliases,revision};
  }finally{closeDatabase(db);}
 }
 function refresh(force=false,updateQueueTitles=true,parent?:Handle|null,failurePhase?:'refresh',fromSync=false,afterImport=false){
@@ -839,8 +848,9 @@ function refresh(force=false,updateQueueTitles=true,parent?:Handle|null,failureP
  const nextTracks=accountId?await tracksWithSpotifyReleases(accountTracks,accountId).catch(()=>accountTracks):accountTracks;
  const nextAddedTrackIds=await readLibraryTrackIds(nextTracks.map(t=>t.id),current);const nextPlaylists=(await all<Playlist>('playlists')).filter(p=>!accountId||p.accountId===accountId);const nextOperations=(await importOperations()).filter(job=>!accountId||job.accountId===accountId);const nextProblems=await importIssues();
  const artistRevision=savedArtistRevision,albumRevision=savedAlbumRevision;
- const organization=accountId?await readLibraryOrganization(accountId).catch(()=>null):{artists:[],albums:[],aliases:new Map()};
+ const organization=accountId?await readLibraryOrganization(accountId).catch(()=>null):{artists:[],albums:[],aliases:new Map(),revision:null};
  if(!current())return;
+ if(organization)libraryRevision=organization.revision;
  if(openingLibrary||fromSync){
   if(organization?.artists&&artistRevision===savedArtistRevision)savedArtists=organization.artists;
   if(organization?.albums&&albumRevision===savedAlbumRevision)savedAlbums=organization.albums;
@@ -1351,11 +1361,11 @@ function artworkAccountBoundary(next:string|null,status:ReturnType<typeof accoun
  if(next&&status==='signed-in')void retainArtworkAccount(next,artworkCache.signal);
 }
 function accountBoundary(){
- const {user,status:accountStatus}=accountController.getSnapshot(),next=user?.id??null;
+ const {user,status:accountStatus,confirmed}=accountController.getSnapshot(),next=user?.id??null;
  artworkAccountBoundary(next,accountStatus);
- if(next===activeAccount){if(next!==null&&accountStatus==='signed-in')librarySync.nudge();return;}
+ if(next===activeAccount){if(next!==null&&accountStatus==='signed-in'&&confirmed)librarySync.sessionConfirmed();return;}
  continuousCollection.clear();pendingCollectionContext=null;
- const previous=activeAccount;activeAccount=next;libraryLoadedFor=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();
+ const previous=activeAccount;activeAccount=next;libraryLoadedFor=null;libraryRevision=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();
  if(previous){
   const key=playbackCheckpointKey();accountEpoch++;accountQueue=snapshot();accountQueueOwner=previous;transferPlayIntent=null;playbackContinuation=null;cancelSelectedSongIntent();queueInsertions.cancelAll('user');control.cancelTransfer();audio.pause();player.suspend();player.setQueue([]);clearMediaSession();
   if(control.owner&&control.activity.idle&&!releaseBlocked()){
@@ -1378,6 +1388,9 @@ function App(){
  const [setupReadyFor,setSetupReadyFor]=React.useState<string|null>(null);
  const onSetupReady=React.useCallback((ready:boolean)=>setSetupReadyFor(ready?account.user?.id??null:null),[account.user?.id]);
  const librarySyncState=React.useSyncExternalStore(librarySync.subscribe,librarySync.getSnapshot);
+ const librarySyncDiag=React.useSyncExternalStore(librarySync.subscribe,librarySync.getDiagnostics);
+ const displayRev=librarySyncDiag.lastRevision??libraryRevision;
+ const syncWarning=librarySyncDiag.lastReason&&librarySyncWarnings[librarySyncDiag.lastReason];
  const [,render]=React.useReducer(n=>n+1,0);React.useEffect(()=>{listeners.add(render);return()=>{listeners.delete(render);};},[]);
  const enrichmentScope=`${account.user?.id}:${scopeId}:${control.proof}:${databaseGeneration}`;
  const catalogFlight=React.useRef<{id:string;controller:AbortController}|null>(null);
@@ -1962,7 +1975,7 @@ function App(){
   <button type="button" onClick={closeSettings}>Cerrar configuración</button>
 <p className="settings-intro">Tu cuenta, tu música y este navegador.</p><nav className="settings-navigation" aria-label="Secciones de configuración">{([['general','General'],['connections','Conexiones'],['tools','Herramientas']] as const).map(([id,label])=><button key={id} aria-current={settingsSection===id?'page':undefined} onClick={()=>setSettingsSection(id)}>{label}</button>)}</nav><div hidden={settingsSection!=='general'} className="settings-general">
 {storageSummary&&listeningCache&&<StorageSettings downloadTarget={setStorageDownloadTarget} summary={storageSummary} groups={storageGroups} onRemove={openDownloadRemoval} items={downloads.map(({asset,aliases})=>{const track=aliases[0],inUse=protectedCopies?.unknown===true||aliases.some(t=>pendingTrackIds.has(t.id));return {inQueue:!inUse&&queuedAssetIds.has(asset.id),id:asset.id,title:track?.title??'Archivo sin ficha',artist:track?.artist??'Artista desconocido',bytes:asset.bytes,protected:inUse,removable:!!track&&removalEligibleTracks.has(track.id),action:<button disabled={!canOrganize||!track||inUse||!removalEligibleTracks.has(track.id)} onClick={event=>{if(track)openRemoval(track,event.currentTarget);}} aria-label={`Quitar descarga de ${track?.title??'archivo sin ficha'}`}>Quitar descarga</button>};})} cacheCopies={listeningCache.copies} canClean={canOrganize} onClean={button=>openCollection({kind:'cache',scope:'global-listening-cache'},'Caché de escucha',button)} onCleanAll={button=>openCollection({kind:'cache',scope:'global-listening-cache'},'Toda la caché',button,{cacheMode:'all'})} canCheck={owner&&!busy&&!botImportActive} onCheck={()=>void admitted('refresh-library',checkFiles)}/>}
-<section className="settings-group settings-appearance"><h3>Apariencia</h3><label>Apariencia<select disabled={!canOrganize} value={theme} onChange={e=>{const next=e.target.value;void viewAct(async()=>{await writeRecord('settings','theme',next);if(!control.owner)return;setTheme(next);document.documentElement.dataset.theme=next;});}}><option value="system">Sistema</option><option value="light">Clara</option><option value="dark">Oscura</option></select></label></section><DownloadNotificationSettings/><section className="settings-group settings-app-update" aria-labelledby="app-update-heading"><h3 id="app-update-heading">Actualización de la app</h3><div className="settings-group__body"><p>Versión en ejecución: {runningVersion}</p><p role="status">{manualReloadPending?'Esperando a que terminen las operaciones para recargar…':updateState==='checking'?'Comprobando versión…':updateState==='current'?'Actualizada':updateState==='available'?'Nueva versión disponible':'No se pudo comprobar si hay actualizaciones.'}</p><button type="button" disabled={manualReloadPending||updateNavigationLocked} onClick={()=>{player.pause();automaticUpdates?.reload();}}>Recargar app</button><p>Recarga Pulso y conserva tus datos. Si hay música sonando, se pausará.</p></div></section><section className="settings-group" aria-label="Sincronización de biblioteca"><h3>Biblioteca de tu cuenta</h3><div className="settings-group__body"><p role="status">{librarySyncMessage[librarySyncState]}</p><p>Las playlists, los favoritos y los datos de las canciones se conservan con tu cuenta. Los álbumes y artistas guardados, y las descargas, se conservan en este dispositivo.</p><button type="button" disabled={!owner||busy||librarySyncState==='syncing'} onClick={()=>void librarySync.retry()}>Sincronizar biblioteca</button></div></section></div><div className="settings-groups">
+<section className="settings-group settings-appearance"><h3>Apariencia</h3><label>Apariencia<select disabled={!canOrganize} value={theme} onChange={e=>{const next=e.target.value;void viewAct(async()=>{await writeRecord('settings','theme',next);if(!control.owner)return;setTheme(next);document.documentElement.dataset.theme=next;});}}><option value="system">Sistema</option><option value="light">Clara</option><option value="dark">Oscura</option></select></label></section><DownloadNotificationSettings/><section className="settings-group settings-app-update" aria-labelledby="app-update-heading"><h3 id="app-update-heading">Actualización de la app</h3><div className="settings-group__body"><p>Versión en ejecución: {runningVersion}</p><p role="status">{manualReloadPending?'Esperando a que terminen las operaciones para recargar…':updateState==='checking'?'Comprobando versión…':updateState==='current'?'Actualizada':updateState==='available'?'Nueva versión disponible':'No se pudo comprobar si hay actualizaciones.'}</p><button type="button" disabled={manualReloadPending||updateNavigationLocked} onClick={()=>{player.pause();automaticUpdates?.reload();}}>Recargar app</button><p>Recarga Pulso y conserva tus datos. Si hay música sonando, se pausará.</p></div></section><section className="settings-group" aria-label="Sincronización de biblioteca"><h3>Biblioteca de tu cuenta</h3><div className="settings-group__body"><p role="status">{librarySyncMessage[librarySyncState]}</p><p>En este dispositivo: {playlists.length} {playlists.length===1?'playlist':'playlists'} · {tracks.length} {tracks.length===1?'canción':'canciones'}{displayRev!==null?` · rev. ${displayRev}`:''}</p>{syncWarning&&<p>{syncWarning}</p>}<p>Las playlists, los favoritos y los datos de las canciones se conservan con tu cuenta. Los álbumes y artistas guardados, y las descargas, se conservan en este dispositivo.</p><button type="button" disabled={!owner||busy||librarySyncState==='syncing'} onClick={()=>void librarySync.retry()}>Sincronizar biblioteca</button></div></section></div><div className="settings-groups">
 <section hidden={settingsSection!=='connections'} className="settings-group"><h3>Cuenta y fuentes</h3><div className="settings-group__body"><section aria-label="Música de Telegram"><details className="settings-help"><summary>Cómo buscar y escuchar</summary><p>En Buscar puedes consultar sugerencias musicales y las opciones del bot que elijas. Conecta tu cuenta de Telegram y configura tus bots para consultarlos. Al elegir una canción se comprueba tu copia local; si falta, se obtiene del bot para descargarla y escucharla. Límite por canción: {formatStorageMB(AUDIO_FILE_MAX_BYTES)}.</p></details></section>
  <TelegramPanel onContinuousPrefetchRunner={runner=>{continuousRunner=runner;}} warmConnectionSignal={warmConnectionSignal} trackMenuHost={trackMenuHost} requiredSetup songAliases={songAliases} localAvailability={availability} savedAlbums={savedAlbums} saveAlbum={saveCatalogAlbum} albumSaveBlockedReason={albumSaveBlockedReason}
   connectionWorkPending={()=>sourceProtection.hasPendingPreparation()||!!botImportActive}
