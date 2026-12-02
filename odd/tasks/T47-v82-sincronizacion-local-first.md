@@ -76,3 +76,7 @@ La lectura de Engram de Ronda 3 terminó con `KeyError` por falta del recibo de 
 ## Aceptación física en iPhone
 
 Las 16 pruebas siguen **PENDIENTES / NO EJECUTADAS** para v82. A1, A2, B1, B2, C1, C2, C3, C4, C5, C6, C7, D1, D2, D3, D4 y E1. Los resultados que reporte el propietario se registran en [T3](T3-gate-fisico.md), según el [protocolo de aceptación](../../docs/guides/IPHONE-ACEPTACION.md).
+
+## 2026-12-02 · Publicación de v82
+
+Cloudflare Workers Free (USD 0) sirve [v82](https://pulso-web.pruebassoftware.workers.dev/releases/e25ce44e910d052f.html), código `bb9385ad798d5253b6dc9b52b5b0d44d560d778d`, deployment `f3edd875-6f0d-4496-a5c0-f670c143f567`, versión `d47f1368-3a2f-4752-b570-5c4c00bbd3b5` (86), tráfico 100 %. MCP confirmó 14 bindings, 15 reglas, `observability: null` y `logpush: false`; HTTPS verificó 52 rutas, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil confirmó el meta y cero errores de consola/página. Manifiesto promovido: 9.893 bytes, SHA-256 `47da90aec740c2022da762294833394a51fda4662f2a098fed7840e8a866fb10`; recibos en `.local/test-evidence/publish-v82/`. Revisión privada CodeRabbit completada; revisión independiente final: seguro publicar, sin hallazgos bloqueantes, altos, medios, bajos ni nits. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.

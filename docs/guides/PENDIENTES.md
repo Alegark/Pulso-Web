@@ -1,8 +1,8 @@
 # Pendientes abiertos · 2026-11-29
 
-## Estado tras v81
+## Estado tras v82
 
-Publicada v81 (`/releases/4b0ce31be3a447d5.html`), rama `fix/v81-sincronizacion-biblioteca-persistente`: sincronización persistente de biblioteca y playlists al iniciar y volver a primer plano. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
+Publicada v82 (`/releases/e25ce44e910d052f.html`), rama `fix/v82-sincronizacion-local-first`: sincronización local-first que protege la biblioteca persistida ante respuestas nulas o desactualizadas. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
 
 ### Antecedentes de v76
 
