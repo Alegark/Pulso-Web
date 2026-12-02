@@ -44,11 +44,12 @@ export function createLibrarySync(host:LibrarySyncHost){
   const current=()=>sameAccount()&&host.ready();publish('syncing');
   run=(async()=>{try{
    const {document:local,base}=await host.read(id,current);if(!current())return;
-   const remote=await host.remote(id,signal);if(!current())return;if(remote.accountId!==id)throw Error('account');
+   const remote=await host.remote(id,signal);if(!sameAccount())return;if(remote.accountId!==id)throw Error('account');
    const merged=mergeAccountLibraries(base,local,remote.document);
    const next=JSON.stringify(merged)===JSON.stringify(remote.document)?remote:await host.save(id,remote.revision,merged,signal);
-   if(!current())return;if(next.accountId!==id||JSON.stringify(next.document)!==JSON.stringify(merged))throw Error('response');
-   const result=await host.apply(id,local,next.document,current);if(!current())return;
+   if(!sameAccount())return;if(next.accountId!==id||JSON.stringify(next.document)!==JSON.stringify(merged))throw Error('response');
+   if(!current())return;
+   const result=await host.apply(id,local,next.document,current);if(!sameAccount())return;
    failures=0;retryAt=0;publish('saved');if(typeof result==='object'&&result.needsSync)queued=true;if(typeof result==='object'?result.changed:result!==false)host.changed();
   }catch(error){
    if(!sameAccount())return;
@@ -81,6 +82,11 @@ export function createLibrarySync(host:LibrarySyncHost){
   changed(){if(!account)return;queued=true;if(rejected())publish('idle');schedule();},
   retry(){if(status==='conflict'||status==='unavailable')retryAt=0;return sync();},
   startPolling(){if(poll===null)poll=setInterval(()=>{if(visible())void sync();},pollMs);},
+  nudge(){
+   if(!account||run||!queued||rejected()||status==='reloadRequired'||!visible()||offline()||Date.now()<retryAt)return;
+   if(host.ready()){readinessRetries=0;void sync();}
+   else schedule();
+  },
   sync,
   dispose(){account=null;epoch++;abort?.abort();clearTimer();if(poll!==null)clearInterval(poll);poll=null;listeners.clear();},
  };
