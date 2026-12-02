@@ -60,7 +60,7 @@ import {bindMediaSessionHandlers,clearMediaSessionState,mediaSessionPlaybackStat
 import {normalizeSnapshot,planQueueRestore,restoreAssetAvailable,type Snapshot} from './playback/queue-restore';
 import {all,createPlaylist,changePlaylist,editTrack,verifiedAssetDetailed,checkIdbAssetPresence,validAsset,validAudioFingerprint,type LocalAsset,type Track,type Playlist} from './library/library';
 import {importOperations,importIssues,retainImportIssue,terminal,type ImportOperation,type ImportIssue} from './storage/import-operations';
-import {inspectLibraryTrackDownload,prepareBatchCopyReplacement,reconcileLibraryDownload,repairBatchLibraryDownload} from './library/library-download-recovery';
+import {inspectLibraryTrackDownload,prepareBatchCopyReplacement,reconcileLibraryDownload,reconcilePendingCacheDownloads,repairBatchLibraryDownload} from './library/library-download-recovery';
 import {readRecord,writeRecord,openExistingDatabase,admittedTransaction,request,closeDatabase,subscribeDatabaseLifecycle,registerDatabaseOpenGuard,registerDatabaseUseGuard,retireDatabaseRealm,type DatabaseLifecycleState} from './storage/database';
 import {transactionDone} from './storage/transaction-done';
 import {canParkImport} from './storage/import-operations';
@@ -576,6 +576,25 @@ let miniPlayerArtistHint:{entryId:string;artist:string}|null=null;
 function cancelSelectedSongIntent(){++selectedSongIntent;emit();}
 async function rememberCurrentSongAlias(...args:Parameters<typeof rememberSongAlias>){
  if(await rememberSongAlias(...args))await refresh(false,false,null);
+}
+async function recoverPendingCacheDownloads(signal:AbortSignal):Promise<boolean>{
+ const accountId=accountController.getSnapshot().user?.id;
+ const admitted=captureForeignMutationCurrent(),raw=captureRemovalRaw();
+ if(signal.aborted||!accountId||!admitted()||metadataRescanBlocked||copyRemovalPending||botImportActive)return false;
+ const pending=new Set(operations.filter(job=>!terminal(job)&&job.libraryMode==='cache'&&job.accountId===accountId).map(job=>job.operationId));
+ if(!pending.size)return !importRecoveryPending();
+ if(importRecoveryPending(pending)||!songAdmissionIdle(pending))return false;
+ const token=control.activity.begin();if(!token)return false;
+ const live=()=>!signal.aborted&&raw()&&token.current()&&!busy&&!metadataRescanBlocked&&!copyRemovalPending&&!botImportActive&&!collectionBlocked()&&!queueForeignBlocked()&&!sourceReview.hasReservation();
+ try{
+  const {resolvedIds,remainingUncertain}=await reconcilePendingCacheDownloads(accountId,operations,signal,live);
+  if(raw()&&token.current()&&resolvedIds.length){
+   for(const id of resolvedIds)verifiedResponse(id);
+   await refresh(false,false,null);
+  }
+  return live()&&!remainingUncertain.length&&!importRecoveryPending();
+ }catch{return false;}
+ finally{token.end();}
 }
 function captureSongDownload():SongPlaybackAttempt|null {return captureSongPlayback('download');}
 // Album acquisition waits for an open storage slot before each lookup or save.
@@ -1941,7 +1960,7 @@ function App(){
 <section hidden={settingsSection!=='connections'} className="settings-group"><h3>Cuenta y fuentes</h3><div className="settings-group__body"><section aria-label="Música de Telegram"><details className="settings-help"><summary>Cómo buscar y escuchar</summary><p>En Buscar puedes consultar sugerencias musicales y las opciones del bot que elijas. Conecta tu cuenta de Telegram y configura tus bots para consultarlos. Al elegir una canción se comprueba tu copia local; si falta, se obtiene del bot para descargarla y escucharla. Límite por canción: {formatStorageMB(AUDIO_FILE_MAX_BYTES)}.</p></details></section>
  <TelegramPanel onContinuousPrefetchRunner={runner=>{continuousRunner=runner;}} warmConnectionSignal={warmConnectionSignal} trackMenuHost={trackMenuHost} requiredSetup songAliases={songAliases} localAvailability={availability} savedAlbums={savedAlbums} saveAlbum={saveCatalogAlbum} albumSaveBlockedReason={albumSaveBlockedReason}
   connectionWorkPending={()=>sourceProtection.hasPendingPreparation()||!!botImportActive}
-  libraryAlbum={albumPage&&libraryAlbumTarget?{page:albumPage,target:libraryAlbumTarget,visible:page==='biblioteca'&&!settingsOpen&&!playerOpen}:undefined} captureDownloadOwner={captureDownloadOwner} downloadStorageReady={downloadStorageReady} downloadUpdateWait={downloadUpdateWait} onStopDownloadUpdate={stopDownloadUpdate} downloadCollection={downloadCollection} downloadStorageTarget={storageOpen&&!playerOpen?storageDownloadTarget:null} onSetupReady={onSetupReady} accountId={account.user?.id} activity={control.activity} canConnect={telegramBlocked===null} blockedReason={telegramBlocked} libraryPending={telegramLibraryPending} libraryLoaded={libraryLoadedFor!==null&&libraryLoadedFor===account.user?.id} onCheckControl={canUseThisTab?()=>{if(!playCurrent())return;transferPlayIntent=null;void control.acquire();}:undefined} onRequestControl={canUseThisTab?()=>{if(playCurrent())void useThisTab();}:undefined} scopeKey={`${accountEpoch}:${scopeId}:${control.proof}:${databaseGeneration}`} captureCurrent={captureTelegramCurrent} captureLifetime={captureTelegramLifetime} captureSongPlayback={captureSongPlayback} captureSongDownload={captureSongDownload} captureAlbumDownload={captureAlbumDownload} captureBatchDownload={captureBatchDownload} onReviewedDownload={operationId=>{if(operationId)verifiedResponse(operationId);void refresh(false,false,null).catch(()=>{});}} onReviewDownloadStorage={()=>{
+  libraryAlbum={albumPage&&libraryAlbumTarget?{page:albumPage,target:libraryAlbumTarget,visible:page==='biblioteca'&&!settingsOpen&&!playerOpen}:undefined} captureDownloadOwner={captureDownloadOwner} downloadStorageReady={downloadStorageReady} downloadUpdateWait={downloadUpdateWait} onStopDownloadUpdate={stopDownloadUpdate} downloadCollection={downloadCollection} downloadStorageTarget={storageOpen&&!playerOpen?storageDownloadTarget:null} onSetupReady={onSetupReady} accountId={account.user?.id} activity={control.activity} canConnect={telegramBlocked===null} blockedReason={telegramBlocked} libraryPending={telegramLibraryPending} libraryLoaded={libraryLoadedFor!==null&&libraryLoadedFor===account.user?.id} onCheckControl={canUseThisTab?()=>{if(!playCurrent())return;transferPlayIntent=null;void control.acquire();}:undefined} onRequestControl={canUseThisTab?()=>{if(playCurrent())void useThisTab();}:undefined} scopeKey={`${accountEpoch}:${scopeId}:${control.proof}:${databaseGeneration}`} captureCurrent={captureTelegramCurrent} captureLifetime={captureTelegramLifetime} captureSongPlayback={captureSongPlayback} captureSongDownload={captureSongDownload} recoverPendingCacheDownloads={recoverPendingCacheDownloads} captureAlbumDownload={captureAlbumDownload} captureBatchDownload={captureBatchDownload} onReviewedDownload={operationId=>{if(operationId)verifiedResponse(operationId);void refresh(false,false,null).catch(()=>{});}} onReviewDownloadStorage={()=>{
   const target=document.getElementById('download-copy-recovery')??document.getElementById('download-response-recovery');
   if(target){setSettingsOpen(false);requestAnimationFrame(()=>{target.focus({preventScroll:true});target.scrollIntoView({block:'start'});});}
   else{setSettingsSection('general');setSettingsOpen(true);requestAnimationFrame(()=>settingsHeading.current?.focus());}

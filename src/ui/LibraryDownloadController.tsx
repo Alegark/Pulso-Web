@@ -27,7 +27,7 @@ export interface CollectionDownloadAction {
 
 const MAX_AUTOMATIC_QUEUE_RELAUNCHES=1;
 
-export function LibraryDownloadController(props:{libraryPending?:boolean;libraryLoaded:boolean;captureAlbum?:()=>SongPlaybackAttempt|null;saveAlbum?:(detail:AlbumDetail,current:()=>boolean,failure:SavedAlbumFailures)=>Promise<SaveAlbumResult>;captureAlbumManagement?:(id:string)=>SongManagement|null;captureOwner?:()=>()=>boolean;storageReady?:()=>boolean;updateWait?:'checking'|'updating'|null;onStopUpdate?:()=>void;collection?:CollectionDownloadAction;storageTarget?:HTMLElement|null;accountId?:string;captureLifetime?:()=>()=>boolean;onReviewStorage?:()=>void;onReviewed?:(operationId?:string)=>void;tracks:readonly Track[];client:TelegramSessionClient|null;bots:BotsSnapshot|null;connected:boolean;connectionPhase?:'initializing'|'connected'|'disconnected'|'blocked';capture?:()=>SongPlaybackAttempt|null;capturePlay?:()=>SongPlaybackAttempt|null;captureBatch?:(recoverPending?:boolean)=>SongPlaybackAttempt|null}){
+export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(signal:AbortSignal)=>Promise<boolean>;libraryPending?:boolean;libraryLoaded:boolean;captureAlbum?:()=>SongPlaybackAttempt|null;saveAlbum?:(detail:AlbumDetail,current:()=>boolean,failure:SavedAlbumFailures)=>Promise<SaveAlbumResult>;captureAlbumManagement?:(id:string)=>SongManagement|null;captureOwner?:()=>()=>boolean;storageReady?:()=>boolean;updateWait?:'checking'|'updating'|null;onStopUpdate?:()=>void;collection?:CollectionDownloadAction;storageTarget?:HTMLElement|null;accountId?:string;captureLifetime?:()=>()=>boolean;onReviewStorage?:()=>void;onReviewed?:(operationId?:string)=>void;tracks:readonly Track[];client:TelegramSessionClient|null;bots:BotsSnapshot|null;connected:boolean;connectionPhase?:'initializing'|'connected'|'disconnected'|'blocked';capture?:()=>SongPlaybackAttempt|null;capturePlay?:()=>SongPlaybackAttempt|null;captureBatch?:(recoverPending?:boolean)=>SongPlaybackAttempt|null}){
  const download=useAlbumDownloadState();
  const latest=useRef(props);latest.current=props;
  const flight=useRef<AbortController|null>(null);
@@ -37,6 +37,7 @@ export function LibraryDownloadController(props:{libraryPending?:boolean;library
  const [,wake]=useState(0);
  const dispatch=useRef<{account:string;key:string;cancelled:boolean}|null>(null);
  const pausedHead=useRef<{id:string;reason:string;recoverySince?:number}|null>(null);
+ const explicitAlbumRetries=useRef(new Set<string>());
  const queueRecoveryEvent=useRef(0);
  const queueRelaunches=useRef<{id:string;count:number}|null>(null);
  const clearPausedHead=()=>{if(pausedHead.current){pausedHead.current=null;wake(value=>value+1);}};
@@ -64,6 +65,7 @@ export function LibraryDownloadController(props:{libraryPending?:boolean;library
   const jobs=account?createCollectionDownloadQueue(localStorage,account).read():[];
   albumCoordinator.queueAccount=account;
   albumCoordinator.queued=jobs;
+  for(const id of explicitAlbumRetries.current)if(!jobs.some(job=>job.id===id))explicitAlbumRetries.current.delete(id);
   notifyAlbumDownload(albumCoordinator);
   return jobs;
  }
@@ -92,6 +94,7 @@ export function LibraryDownloadController(props:{libraryPending?:boolean;library
   try{
    if(readLibraryDownloadCheckpoint(account)?.collectionKey===job.key){openDownloadDock();return;}
    createCollectionDownloadQueue(localStorage,account).add(job);
+   if(job.kind==='album')explicitAlbumRetries.current.add(job.id);
    const queued=publishQueue(account).filter(item=>item.key!==albumCoordinator.active?.collectionKey);
    const position=queued.findIndex(item=>item.key===job.key)+1;
    if(albumCoordinator.running||albumCoordinator.songFlight||pending||position>1)announceDownloadMessage(`En cola · posición ${position}`);
@@ -581,9 +584,9 @@ export function LibraryDownloadController(props:{libraryPending?:boolean;library
    const attempt=(p.captureAlbum??p.capture)?.();
    if(!attempt?.current()){readinessLost=true;return 'deferred';}
    runRecoveryEvent=queueRecoveryEvent.current;
-   const started=runAlbumDownload({detail:album,saved:album,accountId:account,scope:account,coordinator:albumCoordinator,queued:true,
+   const started=runAlbumDownload({detail:album,saved:album,accountId:account,scope:account,coordinator:albumCoordinator,queued:true,explicitRetry:explicitAlbumRetries.current.delete(job.id),
     attempt,client:p.client,revision:p.bots?.revision,provider:providers[0].providerRef,providers,
-    management:id=>latest.current.captureAlbumManagement?.(id)??null,saveAlbum:p.saveAlbum});
+    management:id=>latest.current.captureAlbumManagement?.(id)??null,saveAlbum:p.saveAlbum,recoverPendingCacheDownloads:p.recoverPendingCacheDownloads});
    if(albumCoordinator.active)relaunches.count=0;
    const outcome=await started;
    const progress=albumCoordinator.notice?.progress;
@@ -615,7 +618,17 @@ export function LibraryDownloadController(props:{libraryPending?:boolean;library
    notifyAlbumDownload(albumCoordinator);
   });
  });
- const retryQueued=()=>{
+ const retryQueued=async()=>{
+  const job=albumCoordinator.queued?.[0],p=latest.current;
+  if(job?.kind==='album'){
+   if(p.libraryPending&&p.recoverPendingCacheDownloads){
+    const abort=new AbortController();
+    const isOwner=p.captureOwner?.()??p.captureLifetime?.();
+    if(!await p.recoverPendingCacheDownloads(abort.signal)||!pageLive.current||isOwner?.()===false||
+     latest.current.accountId!==p.accountId||albumCoordinator.queued?.[0]?.id!==job.id)return;
+   }
+   explicitAlbumRetries.current.add(job.id);
+  }
   if(queueRelaunches.current)queueRelaunches.current.count=0;
   pausedHead.current=null;setNotice('');wake(value=>value+1);
  };

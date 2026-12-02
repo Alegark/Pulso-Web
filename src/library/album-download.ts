@@ -30,7 +30,7 @@ export async function runAlbumDownload(p:{
  attempt:SongPlaybackAttempt;client:TelegramSessionClient|null;revision:number|undefined;provider:string|null;
  providers:readonly OrderedProvider[];management:(id:string)=>SongManagement|null;
  saveAlbum?:(detail:AlbumDetail,current:()=>boolean,failure:SavedAlbumFailures)=>Promise<SaveAlbumResult>;
- queued?:boolean;
+ queued?:boolean;explicitRetry?:boolean;recoverPendingCacheDownloads?:(signal:AbortSignal)=>Promise<boolean>;
 }):Promise<CollectionDownloadOutcome>{
  const {detail,attempt,client,revision,coordinator}=p;
  await abortPrefetchFlight(coordinator);
@@ -57,6 +57,21 @@ export async function runAlbumDownload(p:{
   if(!valid)abort.abort();
  });
  try{
+  if(client?.snapshot().phase==='connected'&&current()){
+   const search=client.searchSnapshot();
+   if(!search.pending&&!search.cancelling&&search.error==='uncertain'&&!search.retryBlocked&&(search.retryAt===null||search.retryAt<=Date.now())){
+    client.clearSearch(client.captureSearchActionCurrent());
+   }
+  }
+  const explicit=!p.queued||p.explicitRetry;
+  const canRetry=explicit&&current()&&!abort.signal.aborted&&
+   (!p.recoverPendingCacheDownloads||await p.recoverPendingCacheDownloads(abort.signal));
+  if(canRetry&&current()&&!abort.signal.aborted){
+   detail.tracks.forEach((track,index)=>{
+    coordinator.uncertainTracks.delete(track.trackId);
+    if(rows[index].state==='uncertain')rows[index]={state:'unattempted',trackId:null,confirmed:false,message:''};
+   });
+  }
   const outcome=await acquireAlbum({detail,attempt,client,provider:p.provider,providers:p.providers.map(row=>({...row})),revision,management:p.management,interruptOnTelegram:p.queued,
    signal:abort.signal,current,rows,remoteClock:coordinator.remoteClock,uncertainTracks:coordinator.uncertainTracks,update:value=>{
     if(coordinator.active!==run)return;
