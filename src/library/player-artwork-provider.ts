@@ -3,9 +3,23 @@ import {catalogFetch} from './catalog-fetch';
 import {MAX_ARTWORK_BYTES, validateArtwork} from '../imports/artwork';
 import type {ValidatedArtwork} from '../cache/thumbnail';
 
-export interface PlayerArtworkQuery { title:string; artist:string; album:string|null; durationSeconds:number; editionId?:number; trackId?:number; musicbrainzReleaseId?:string }
+export interface PlayerArtworkQuery { title:string; artist:string; album:string|null; durationSeconds:number|null; editionId?:number; trackId?:number; musicbrainzReleaseId?:string }
 export interface PlayerArtworkMatch { album:string; url:string }
+export type ProviderOutcome={state:'hit';album:string;image:ValidatedArtwork}|{state:'miss';definitive?:true}|{state:'transient';retryAfterMs?:number};
 const clean = (s:string) => s.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('en-US');
+const youtubeTitle=(s:string)=>{for(let i=0;i<20;i++){const next=s.replace(/\s*[\[(]\s*(?:official (?:music )?video|official audio|official lyric video|lyric video|lyrics|visualizer|audio|hd|4k)\s*[\])]\s*$/iu,'').trim();if(next===s)return next;s=next;}return s;};
+const youtubeArtist=(s:string)=>s.replace(/\s+-\s*topic\s*$/iu,'').trim();
+const remaster=/(?:\s*[\[(]\s*(?:(?:\d{4}\s+)?(?:[\p{L}\d]+\s+){0,3}remaster(?:ed)?(?:\s+\d{4})?)\s*[\])]\s*|\s+-\s+(?:(?:\d{4}\s+)?(?:[\p{L}\d]+\s+){0,3}remaster(?:ed)?(?:\s+\d{4})?)\s*)$/iu;
+const collaboration=/\s*[\[(]\s*(?:feat\.?|ft\.?|with)\s+[^\])]+[\])]\s*$/iu;
+const musicalVersion=/\b(?:live|remix|acoustic|demo|instrumental|alternate|backing|unplugged|cover|radio|single|edit|version|mix|take|rehearsal|karaoke)\b/iu;
+function studioTitle(value:string){
+ let result=youtubeTitle(value);
+ while(true){const match=result.match(remaster);if(!match||musicalVersion.test(match[0]))return clean(result);result=result.slice(0,match.index).trim();}
+}
+export function isCompilationAlbumName(album:string):boolean{
+ return /\b(?:greatest hits|(?:the )?(?:very )?best of|the hits|hits\/the b-sides|the classics|the essentials?|essentials|anthology|(?:ultimate |platinum |gold |singles |complete )?collection|the highlights|number ones|masterpieces|19\d\d to 19\d\d|\d{4}\s*[-–]\s*\d{4})\b|(?:^|\s)#1s?\b/iu.test(album);
+}
+export const isCompilationAlbum=isCompilationAlbumName;
 const validText = (s:unknown):s is string => typeof s==='string' && s.trim().length>0 && s.length<=300;
 const hosts = new Set(['is1-ssl.mzstatic.com','is2-ssl.mzstatic.com','is3-ssl.mzstatic.com','is4-ssl.mzstatic.com','is5-ssl.mzstatic.com']);
 export function artworkUrl(value:unknown):string|null {
@@ -31,29 +45,78 @@ function validIdentity(q:PlayerArtworkQuery):boolean {
  if(q.musicbrainzReleaseId!==undefined)return MB_UUID.test(q.musicbrainzReleaseId)&&q.editionId===undefined&&q.trackId===undefined&&q.album!==null;
  return q.editionId===undefined&&q.trackId===undefined||Number.isSafeInteger(q.editionId)&&q.editionId!>0&&Number.isSafeInteger(q.trackId)&&q.trackId!>0;
 }
-/** Only a single catalog edition with a consistent cover is safe to show. */
+function validDuration(q:PlayerArtworkQuery):boolean {
+ return q.durationSeconds===null
+  ? q.editionId===undefined&&q.trackId===undefined&&q.musicbrainzReleaseId===undefined
+  : Number.isFinite(q.durationSeconds)&&q.durationSeconds>0&&q.durationSeconds<=86400;
+}
+
 export function selectPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit=50):PlayerArtworkMatch|null {
- if(q.musicbrainzReleaseId!==undefined||!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!Number.isFinite(q.durationSeconds)||q.durationSeconds<=0||q.durationSeconds>86400||q.album!==null&&!validText(q.album))return null;
- if(!data||typeof data!=='object'||Array.isArray(data))return null;
+ const selected=findPlayerArtwork(data,q,limit);return selected===invalid?null:selected??null;
+}
+
+const invalid=Symbol('invalid');
+// Undefined denotes a complete search with no matching candidate.
+function findPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit:number):PlayerArtworkMatch|null|undefined|typeof invalid {
+ if(q.musicbrainzReleaseId!==undefined||!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!validDuration(q)||q.album!==null&&!validText(q.album))return invalid;
+ if(!data||typeof data!=='object'||Array.isArray(data))return invalid;
  const d=data as Record<string,unknown>;
- if(!Array.isArray(d.results)||(d.results.length>limit||limit!==200&&d.results.length===limit)||d.resultCount!==d.results.length)return null;
- const matches: {id:number;album:string;url:string}[]=[];
- for(const item of d.results){
-  if(!item||typeof item!=='object'||Array.isArray(item))return null;
+ if(!Array.isArray(d.results)||d.results.length>limit||d.resultCount!==d.results.length)return invalid;
+ const matches: {id:number;album:string;url:string;released:number;duration:number;compilationName:boolean;variousArtists:boolean;featured:boolean;index:number}[]=[];
+ for(const [index,item] of d.results.entries()){
+  if(!item||typeof item!=='object'||Array.isArray(item))return invalid;
   const r=item as Record<string,unknown>;
   if(r.wrapperType!=='track'||r.kind!=='song'||!validText(r.trackName)||!validText(r.artistName))continue;
   if(q.editionId!==undefined&&(r.collectionId!==q.editionId||r.trackId!==q.trackId))continue;
-  const creditMatches=clean(r.artistName)===clean(q.artist)||q.editionId===undefined&&q.album!==null&&validText(r.collectionArtistName)&&clean(r.collectionArtistName)===clean(q.artist);
-  if(clean(r.trackName)!==clean(q.title)||!creditMatches)continue;
-  if(typeof r.trackTimeMillis!=='number'||!Number.isFinite(r.trackTimeMillis)||Math.abs(r.trackTimeMillis/1000-q.durationSeconds)>5)continue;
+  const artist=(v:string)=>clean(q.editionId===undefined?youtubeArtist(v):v);
+  const queryArtist=artist(q.artist),resultArtist=artist(r.artistName);
+  const creditMatches=resultArtist===queryArtist||q.editionId===undefined&&(!/\s(?:&|and)\s/u.test(queryArtist)&&(resultArtist.startsWith(queryArtist+' & ')||resultArtist.startsWith(queryArtist+' and '))||q.album!==null&&validText(r.collectionArtistName)&&artist(r.collectionArtistName)===queryArtist);
+  const queryTitle=q.editionId===undefined?studioTitle(q.title):clean(q.title);
+  let resultTitle=q.editionId===undefined?studioTitle(r.trackName):clean(r.trackName);
+  if(q.editionId===undefined&&!collaboration.test(queryTitle))resultTitle=studioTitle(resultTitle.replace(collaboration,''));
+  if(resultTitle!==queryTitle||!creditMatches)continue;
+  if(q.durationSeconds!==null&&(typeof r.trackTimeMillis!=='number'||!Number.isFinite(r.trackTimeMillis)||Math.abs(r.trackTimeMillis/1000-q.durationSeconds)>5))continue;
   if(!validText(r.collectionName)||q.album!==null&&clean(r.collectionName)!==clean(q.album))continue;
   const url=artworkImageUrl(r.artworkUrl100);
-  if(!Number.isSafeInteger(r.collectionId)||(r.collectionId as number)<=0||!url)return null;
-  matches.push({id:r.collectionId as number,album:r.collectionName,url});
+  if(!Number.isSafeInteger(r.collectionId)||(r.collectionId as number)<=0||!url)return invalid;
+  const date=typeof r.releaseDate==='string'?Date.parse(r.releaseDate):NaN;
+  matches.push({id:r.collectionId as number,album:r.collectionName,url,released:Number.isFinite(date)?date:Infinity,
+   duration:typeof r.trackTimeMillis==='number'?r.trackTimeMillis:NaN,
+   compilationName:isCompilationAlbum(r.collectionName),variousArtists:typeof r.collectionArtistName==='string'&&!!r.collectionArtistName.trim()&&artist(r.collectionArtistName)!==artist(q.artist),featured:collaboration.test(studioTitle(r.trackName)),index});
  }
- if(!matches.length)return null;
- const first=matches[0];
- if(matches.some(m=>(q.album===null&&m.id!==first.id)||clean(m.album)!==clean(first.album)||m.url!==first.url))return null;
+ if(!matches.length)return undefined;
+ const chooseEdition=q.album===null&&q.editionId===undefined;
+ const multipleCollections=matches.some(match=>match.id!==matches[0].id);
+ const shortRelease=(album:string)=>/\s-\s(?:single|ep)\s*$/iu.test(album);
+ const special=(album:string)=>/[\[(](?:super deluxe|deluxe|expanded|anniversary)\b/iu.test(album);
+ const base=(album:string)=>clean(album.replace(/\s*[\[(](?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|super deluxe.*|deluxe.*|expanded.*|anniversary.*)[\])]\s*$/iu,''));
+ let candidates=matches;
+ let eligible=matches;
+ if(chooseEdition){
+  const plain=candidates.filter(m=>!m.featured);if(plain.length)candidates=plain;
+  if(multipleCollections){
+   const artistOwned=candidates.filter(m=>!m.variousArtists);if(!artistOwned.length)return null;
+   candidates=artistOwned;
+   const studio=candidates.filter(m=>!m.compilationName);if(studio.length)candidates=studio;
+  }
+  eligible=candidates;
+  const representatives=new Map<string,typeof candidates[number]>();
+  const dateOrder=(a:number,b:number)=>a===b?0:a-b;
+  for(const candidate of candidates){
+   const key=base(candidate.album),previous=representatives.get(key);
+   if(!previous||Number(special(candidate.album))-Number(special(previous.album))<0||
+    special(candidate.album)===special(previous.album)&&(dateOrder(candidate.released,previous.released)||candidate.index-previous.index)<0)representatives.set(key,candidate);
+  }
+  candidates=[...representatives.values()];
+  const hasNamedAlbum=candidates.some(m=>!shortRelease(m.album)&&base(m.album)!==clean(youtubeArtist(q.artist)));
+  candidates.sort((a,b)=>Number(shortRelease(a.album))-Number(shortRelease(b.album))||
+   (hasNamedAlbum?Number(base(a.album)===clean(youtubeArtist(q.artist)))-Number(base(b.album)===clean(youtubeArtist(q.artist))):0)||
+   dateOrder(a.released,b.released)||a.index-b.index);
+ }
+ const first=candidates[0];
+ if(q.durationSeconds===null&&eligible.some(match=>match.id!==first.id)&&
+  eligible.some(match=>!Number.isFinite(match.duration)||Math.abs(match.duration-first.duration)>5000))return null;
+ if(eligible.some(m=>(!chooseEdition||m.id===first.id)&&(clean(m.album)!==clean(first.album)||m.url!==first.url)))return null;
  return {album:first.album,url:first.url};
 }
 let nextRequest=0;
@@ -68,44 +131,65 @@ async function bytes(response:Response,limit:number,signal:AbortSignal):Promise<
 }
 export class PlayerArtworkProvider {
  constructor(private fetcher:typeof fetch=fetch){}
- async load(q:PlayerArtworkQuery,request:{signal:AbortSignal;current:()=>boolean}):Promise<{album:string;image:ValidatedArtwork}|null>{
-  if(!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!Number.isFinite(q.durationSeconds)||q.durationSeconds<=0||q.durationSeconds>86400||q.album!==null&&!validText(q.album))return null;
+ async loadDetailed(q:PlayerArtworkQuery,request:{signal:AbortSignal;current:()=>boolean;onLookup?:()=>void}):Promise<ProviderOutcome>{
+  if(!validIdentity(q)||!validText(q.title)||!validText(q.artist)||!validDuration(q)||q.album!==null&&!validText(q.album))return {state:'miss'};
   const active=()=>{try{return !request.signal.aborted&&request.current();}catch{return false;}};
-  if(!active())return null;
+  if(!active())return {state:'transient'};
   const online=()=>globalThis.navigator?.onLine!==false;
-  if(!online())return null;
+  if(!online())return {state:'transient'};
   const fetchOnline:typeof fetch=(...args)=>online()?this.fetcher(...args):Promise.reject(new Error('offline'));
   const controller=new AbortController(); const abort=()=>controller.abort();request.signal.addEventListener('abort',abort,{once:true});
   const timer=setTimeout(abort,15000); if(request.signal.aborted)abort();
   const live=()=>active()&&!controller.signal.aborted;
   const previous=tail;
-  const task=(async()=>{
-   await previous;if(!live()||!online())return null;
+  const task:Promise<ProviderOutcome>=(async():Promise<ProviderOutcome>=>{
+   await previous;if(!live()||!online())return {state:'transient'} as ProviderOutcome;
    const options:RequestInit={signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store'};
    let match:PlayerArtworkMatch|null=null;
-   if(q.musicbrainzReleaseId){const url=musicBrainzArtwork(`musicbrainz:${q.musicbrainzReleaseId}`);if(!url||!q.album)return null;match={album:q.album,url};}
+   if(q.musicbrainzReleaseId){const url=musicBrainzArtwork(`musicbrainz:${q.musicbrainzReleaseId}`);if(!url||!q.album)return {state:'miss'} as ProviderOutcome;match={album:q.album,url};}
    else{
    const delay=Math.max(0,nextRequest-Date.now());
    if(delay)await new Promise<void>(resolve=>{const finish=()=>{clearTimeout(t);controller.signal.removeEventListener('abort',finish);resolve();};const t=setTimeout(finish,delay);controller.signal.addEventListener('abort',finish,{once:true});if(controller.signal.aborted)finish();});
-   if(!live()||!online())return null;nextRequest=Date.now()+3100;
+   if(!live()||!online())return {state:'transient'} as ProviderOutcome;nextRequest=Date.now()+3100;
    const exact=q.editionId!==undefined;
-   const query=new URLSearchParams(exact?{id:String(q.editionId),country:'US',entity:'song',limit:'200'}:{term:`${q.title} ${q.artist}`,country:'US',media:'music',entity:'song',limit:'50'});
-   const response=await catalogFetch(`https://itunes.apple.com/${exact?'lookup':'search'}?${query}`,options,fetchOnline);
-   if(response.status===429||response.status===503){nextRequest=Math.max(nextRequest,Date.now()+60000);await response.body?.cancel();return null;}
-   const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await bytes(response,1048576,controller.signal))) as unknown;
-   if(!live())return null;match=selectPlayerArtwork(data,q,exact?201:50);if(!match)return null;
+   const query=new URLSearchParams(exact?{id:String(q.editionId),country:'US',entity:'song',limit:'200'}:{term:`${youtubeTitle(q.title)} ${youtubeArtist(q.artist)}`,country:'US',media:'music',entity:'song',limit:'50'});
+   const fetchMetadata:typeof fetch=exact&&request.onLookup?(...args)=>{
+    if(online()&&!controller.signal.aborted)request.onLookup?.();
+    return fetchOnline(...args);
+   }:fetchOnline;
+   const response=await catalogFetch(`https://itunes.apple.com/${exact?'lookup':'search'}?${query}`,options,fetchMetadata);
+   if(response.status===400||response.status===404){void response.body?.cancel().catch(()=>{});return {state:'miss'} as ProviderOutcome;}
+   if(response.status===429||response.status===503){nextRequest=Math.max(nextRequest,Date.now()+60000);void response.body?.cancel().catch(()=>{});return {state:'transient',retryAfterMs:60000} as ProviderOutcome;}
+   if(!response.ok){void response.body?.cancel().catch(()=>{});return {state:'transient'} as ProviderOutcome;}
+   let data:unknown;try{data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await bytes(response,1048576,controller.signal))) as unknown;}catch{return {state:'transient'} as ProviderOutcome;}
+   if(!live())return {state:'transient'} as ProviderOutcome;
+   const selected=findPlayerArtwork(data,q,exact?201:50);
+   if(selected===invalid)return {state:'miss'};
+   if(!selected)return response.status===200?{state:'miss',definitive:true}:{state:'miss'};
+   match=selected;
 
    }
-   if(!match||!online())return null;
-   const image=await fetchArtworkVariant(match.url,url=>catalogFetch(url,options,fetchOnline));const mime=image.headers.get('content-type')?.split(';')[0].trim().toLowerCase()??'';
-   if(!['image/png','image/jpeg','image/webp'].includes(mime)){await image.body?.cancel();return null;}
-   const raw=await bytes(image,MAX_ARTWORK_BYTES,controller.signal);if(!live())return null;
-   const validated=await validateArtwork(new Blob([new Uint8Array(raw)],{type:mime}));if(!live())return null;
-   return {album:match.album,image:validated};
-  })().catch(()=>null);
-  const outcome=Promise.race([task,new Promise<null>(resolve=>{if(controller.signal.aborted)resolve(null);else controller.signal.addEventListener('abort',()=>resolve(null),{once:true});})]);
+   if(!match)return {state:'miss'} as ProviderOutcome;
+   if(!live()||!online())return {state:'transient'} as ProviderOutcome;
+   let image:Response;try{image=await fetchArtworkVariant(match.url,url=>catalogFetch(url,options,fetchOnline));}catch{return {state:'transient'} as ProviderOutcome;}
+   if(image.status===404){void image.body?.cancel().catch(()=>{});return {state:'miss'} as ProviderOutcome;}
+   if(image.status===429||image.status===503){void image.body?.cancel().catch(()=>{});return {state:'transient',retryAfterMs:60000} as ProviderOutcome;}
+   if(!image.ok){void image.body?.cancel().catch(()=>{});return {state:'transient'} as ProviderOutcome;}
+   const mime=image.headers.get('content-type')?.split(';')[0].trim().toLowerCase()??'';
+   if(!['image/png','image/jpeg','image/webp'].includes(mime)){void image.body?.cancel().catch(()=>{});return {state:'miss'} as ProviderOutcome;}
+   let raw:Uint8Array;try{raw=await bytes(image,MAX_ARTWORK_BYTES,controller.signal);}catch{return {state:'transient'} as ProviderOutcome;}
+   if(!live())return {state:'transient'} as ProviderOutcome;
+   try{const validated=await validateArtwork(new Blob([new Uint8Array(raw)],{type:mime}));if(!live())return {state:'transient'} as ProviderOutcome;return {state:'hit',album:match.album,image:validated} as ProviderOutcome;}
+   catch{return {state:'transient'} as ProviderOutcome;}
+  })().catch(()=>({state:'transient'} as ProviderOutcome));
+  const outcome=Promise.race([task,new Promise<ProviderOutcome>(resolve=>{const stopped=()=>resolve({state:'transient'});if(controller.signal.aborted)stopped();else controller.signal.addEventListener('abort',stopped,{once:true});})]);
   tail=outcome.then(()=>{},()=>{});
   try {return await outcome;}
   finally{clearTimeout(timer);request.signal.removeEventListener('abort',abort);}
+ }
+
+ async load(q:PlayerArtworkQuery,request:{signal:AbortSignal;current:()=>boolean}):Promise<{album:string;image:ValidatedArtwork}|null>{
+  const result=await this.loadDetailed(q,request);
+  return result.state==='hit'?{album:result.album,image:result.image}:null;
  }
 }
