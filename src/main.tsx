@@ -1361,9 +1361,9 @@ function artworkAccountBoundary(next:string|null,status:ReturnType<typeof accoun
  if(next&&status==='signed-in')void retainArtworkAccount(next,artworkCache.signal);
 }
 function accountBoundary(){
- const {user,status:accountStatus,confirmed}=accountController.getSnapshot(),next=user?.id??null;
+ const {user,status:accountStatus}=accountController.getSnapshot(),next=user?.id??null;
  artworkAccountBoundary(next,accountStatus);
- if(next===activeAccount){if(next!==null&&accountStatus==='signed-in'&&confirmed)librarySync.sessionConfirmed();return;}
+ if(next===activeAccount)return;
  continuousCollection.clear();pendingCollectionContext=null;
  const previous=activeAccount;activeAccount=next;libraryLoadedFor=null;libraryRevision=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();
  if(previous){
@@ -1380,7 +1380,9 @@ function accountBoundary(){
  }
  emit();
 }
-accountController.subscribe(accountBoundary);accountBoundary();void accountController.load();reuseInstalledWindow(window);
+accountController.subscribe(accountBoundary);
+accountController.subscribeConfirmed(user=>{if(user.id===activeAccount)librarySync.sessionConfirmed();});
+accountBoundary();void accountController.load();reuseInstalledWindow(window);
 const prefetchCardKey=(card:PrefetchCard)=>albumArtworkKey({editionId:card.editionId,album:card.label,artist:card.artist});
 
 function App(){

@@ -23,7 +23,7 @@ Configuración muestra el recuento local, la revisión disponible y un aviso ant
 | T47-U2 | Unidad | Una revisión 3 frente a una base 5 produce `stale-revision` sin escribir. |
 | T47-U3 | Unidad | Una revisión 6 frente a una base 5 puede eliminar una playlist y transmite 6 a `apply`. |
 | T47-U4 | Unidad | Con revisión y documento iguales, publica `saved` y `noop` sin escribir. |
-| T47-U5 | Unidad | Un perfil recordado requiere una sesión en vivo y la confirmación de un perfil idéntico notifica. Cubre fallo de red, invalidación, recuperación inmediata del 401 y respeto de `Retry-After`. |
+| T47-U5 | Unidad | Un perfil recordado requiere una sesión en vivo. Tras HTTP 401, reconfirmar el mismo usuario (`true → true`) emite el evento de confirmación, conserva la deduplicación del estado y reintenta con el reloj congelado. Reconfirmar en `saved` provoca cero consultas adicionales. Cubre fallo de red, invalidación y respeto de `Retry-After`. |
 | T47-B1 | Chromium y WebKit | La revisión 2 conserva dos playlists, un álbum local y una descarga agrupada por playlist. Una respuesta nula activa el aviso y mantiene los registros de organización en IndexedDB. Un reintento manual con revisión 3 incorpora la tercera playlist. |
 | T47-B2 | Chromium y WebKit | Con la respuesta de sesión retenida al menos 600 ms, Inicio muestra las playlists persistidas en menos de tres segundos y la API de biblioteca recibe cero consultas prematuras. Tras confirmar, la biblioteca sincroniza de inmediato. |
 
@@ -43,7 +43,35 @@ La comprobación de memoria previa a los cambios verificó 41/41 tareas en modo 
 
 La primera ejecución de v81 coincidió con la batería local y WebKit excedió el umbral de 3 s. La repetición aislada con carga inicial inferior a 1,5 pasó en ambos motores.
 
-Las pruebas de navegador usan una cuenta de fixture, un servidor de loopback y audio sintético del repositorio. La ronda de implementación queda pendiente de revisión independiente y de la batería de publicación.
+Las pruebas de navegador usan una cuenta de fixture, un servidor de loopback y audio sintético del repositorio. Al cierre de Ronda 1 quedaban pendientes la revisión independiente y la batería de publicación.
+
+## Cierre de los hallazgos de Ronda 2
+
+- CodeRabbit, `minor`. `subscribeConfirmed` recibe la confirmación de un usuario vivo después de publicar el estado. La biblioteca usa el evento para recuperarse de un HTTP 401 con el mismo usuario. T47-U5 cubre la reconfirmación, la deduplicación del estado y el enfriamiento en `saved`.
+- CodeRabbit, `major`. Falso positivo verificado. [El proveedor Neon](../../src/accounts/neon-provider.ts#L43) ya lee el perfil recordado con `initialSession: () => cache.read()`. T47-B1 y B2 pasaron en Chromium y WebKit en la ronda anterior.
+- Gemini, `nit`. T47-B2 limpia `waitingForSession` dentro de la ruta, tras resolver `sessionGate` y antes de `route.fallback()`.
+
+La lectura de Engram de Ronda 3 terminó con `KeyError` por falta del recibo de T47. Los otros 41 recibos coinciden con el SHA-256 de sus archivos. T47 queda pendiente de sincronizar.
+
+## Batería completa de Ronda 3 · 2026-12-02
+
+| Comando | Resultado |
+| --- | --- |
+| `npm run check` | PASS · tipos y lint, 1205/1205 unitarias, 89/89 de servidor y 10/10 de Python |
+| `npm run typecheck:tests` | PASS |
+| `npm run build` | PASS |
+| `npm run test:browser` | PASS · compilación del fixture de navegador |
+| `npm run test:browser:run` | PASS · Chromium 16/16 |
+| `PULSO_BROWSER_ENGINE=webkit npm run test:browser:run` | PASS · WebKit 16/16 |
+| `node tests/integration/check-v82-local-first-sync.mjs` | PASS · 2/2 Chromium y 2/2 WebKit |
+| `node tests/integration/check-v81-library-sync-startup.mjs` | PASS · 2/2 Chromium y 2/2 WebKit |
+| `node tests/integration/check-v80-original-album-artwork.mjs` | PASS · 2/2 Chromium y 2/2 WebKit |
+| `node tests/integration/check-v79-download-uncertain-recovery.mjs` | PASS · 4/4 Chromium y 4/4 WebKit |
+| `node tests/integration/check-v78-album-artwork-and-lockscreen.mjs` | PASS · 3/3 Chromium y 3/3 WebKit |
+| `node tests/integration/check-v77-account-and-artwork.mjs` | PASS · 4/4 Chromium y 4/4 WebKit, incluidos I1, I3 y el enfriamiento |
+| `git diff --check` | PASS |
+
+`/data` tenía 7 667 175 424 bytes libres al inicio y 7 663 263 744 justo antes de limpiar. Se retiraron 16 134 144 bytes asignados en builds, logs y los temporales de las rondas 1–3. Al terminar quedaron 7 679 397 888 bytes libres. Se conservaron los informes locales de v78 y v79, de 2 138 bytes en total, con el desglose por motor.
 
 ## Aceptación física en iPhone
 

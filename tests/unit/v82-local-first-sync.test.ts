@@ -79,28 +79,42 @@ test('T47-U5 confirms a remembered profile only from a live session and recovers
  reachable=true;
  await account.load();
  assert.deepEqual(observed,[true]);
- account.invalidate();
- assert.equal(account.getSnapshot().confirmed,false);
- await account.load();
+ assert.equal(account.getSnapshot().confirmed,true);
 
  const {sync,calls,setRemote}=fixture(t,5,5,base,base,base);
+ const confirmations:boolean[]=[];
+ account.subscribeConfirmed(confirmedUser=>{
+  if(confirmedUser.id!==id)return;
+  confirmations.push(account.getSnapshot().confirmed);
+  sync.sessionConfirmed();
+ });
+ const now=Date.now();
+ t.mock.method(Date,'now',()=>now);
  let response=new Response(null,{status:401});
  setRemote((id,signal)=>accountLibraryRequest(id,signal,undefined,async()=>response));
  await sync.sync();
  assert.equal(sync.getSnapshot(),'unavailable');
  assert.equal(sync.getDiagnostics().lastReason,'http-401');
- sync.nudge();
+ await sync.sync();
  assert.equal(calls.remote,1);
  const remote:AccountLibraryRemote={accountId:id,revision:5,document:base};
  response=Response.json(remote);
- sync.sessionConfirmed();
+ const stateBefore=account.getSnapshot();
+ const notificationsBefore=observed.length;
+ await account.load();
+ assert.equal(account.getSnapshot(),stateBefore);
+ assert.equal(observed.length,notificationsBefore);
+ assert.deepEqual(confirmations,[true]);
+ assert.equal(sync.getSnapshot(),'syncing');
  await sync.sync();
  assert.equal(calls.remote,2);
  assert.equal(sync.getSnapshot(),'saved');
+ await account.load();
+ assert.equal(observed.length,notificationsBefore);
+ assert.deepEqual(confirmations,[true,true]);
+ assert.equal(calls.remote,2);
 
  response=new Response(null,{status:429,headers:{'Retry-After':'37'}});
- const now=Date.now();
- t.mock.method(Date,'now',()=>now);
  await sync.sync();
  assert.equal(sync.getSnapshot(),'rateLimited');
  sync.sessionConfirmed();
@@ -112,4 +126,12 @@ test('T47-U5 confirms a remembered profile only from a live session and recovers
  await sync.sync();
  assert.equal(calls.remote,4);
  assert.equal(sync.getSnapshot(),'saved');
+
+ const reconfirmed=new Promise<void>(resolve=>{
+  const unsubscribe=account.subscribeConfirmed(()=>{unsubscribe();resolve();});
+ });
+ account.invalidate();
+ assert.equal(account.getSnapshot().confirmed,false);
+ await reconfirmed;
+ assert.equal(account.getSnapshot().confirmed,true);
 });

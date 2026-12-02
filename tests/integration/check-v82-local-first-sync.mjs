@@ -194,10 +194,10 @@ async function checkEngine(engine,origin){
   const sessionPath=origin+'/api/account-auth/get-session';
   await page.route(sessionPath,async route=>{
    await Promise.all([delay(600),sessionGate]);
+   waitingForSession=false;
    await route.fallback();
   });
   waitingForSession=true;
-  page.on('response',response=>{if(response.url()===sessionPath)waitingForSession=false;});
   const getsBefore=gets;
   const started=Date.now();
   const sessionRequest=page.waitForRequest(sessionPath);
