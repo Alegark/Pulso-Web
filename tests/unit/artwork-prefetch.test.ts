@@ -279,7 +279,7 @@ test('T41 · los misses sobreviven otra cola y otra sesión hasta los siete día
  let session=open();
  try{
   session.prefetcher.schedule(jobs);await session.prefetcher.resume();
-  assert.deepEqual([...stored],[[key,{until:now+ttl,signature:'v2:'+JSON.stringify(jobs[0].query)}]]);
+  assert.deepEqual([...stored],[[key,{until:now+ttl,signature:'v3:'+JSON.stringify(jobs[0].query)}]]);
   assert.equal(writes,1);
   session.prefetcher.schedule([...jobs].reverse());await session.prefetcher.resume();
   assert.equal(provider.calls,2);
@@ -291,7 +291,7 @@ test('T41 · los misses sobreviven otra cola y otra sesión hasta los siete día
   session.close();session=open();now++;
   session.prefetcher.schedule(jobs);await session.prefetcher.resume();
   assert.equal(provider.calls,5);
-  assert.deepEqual([...stored],[[key,{until:now+ttl,signature:'v2:'+JSON.stringify(jobs[0].query)}]]);
+  assert.deepEqual([...stored],[[key,{until:now+ttl,signature:'v3:'+JSON.stringify(jobs[0].query)}]]);
   session.prefetcher.schedule([]);await session.prefetcher.resume();
   assert.equal(stored.size,1);
  }finally{session.close();}
@@ -398,7 +398,7 @@ test('T41-B3 · la cola vacía no lee ni poda el miss vigente',async()=>{
  const pending=job(1),cachedUntil=Date.now()+60_000;
  let reads=0;
  const cache=new PlayerArtworkCache(),provider=fakeProvider(()=>({state:'hit',album:'Disco',image}));
- const misses=new Map([[pending.key,{until:cachedUntil,signature:'v2:'+JSON.stringify(pending.query)}]]);
+ const misses=new Map([[pending.key,{until:cachedUntil,signature:'v3:'+JSON.stringify(pending.query)}]]);
  cache.providerMisses=async keys=>{
   reads++;
   if(!keys.size)misses.clear();

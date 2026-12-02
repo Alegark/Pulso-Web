@@ -91,7 +91,7 @@ export class ArtworkPrefetcher {
   const byKey=new Map<string,PrefetchJob>();for(const job of jobs)if(!byKey.has(job.key))byKey.set(job.key,job);
   const nextJobs=[...byKey.values()],nextSignatures=new Map(nextJobs.map(job=>[job.key,JSON.stringify(job)]));
   if(this.jobs.length===nextJobs.length&&this.jobs.every((job,index)=>job.key===nextJobs[index]?.key&&this.jobSignatures.get(job.key)===nextSignatures.get(job.key)))return;
-  const queries=new Map(nextJobs.filter(job=>job.query&&!job.catalogUrl).map(job=>[job.key,'v2:'+JSON.stringify(job.query)]));
+  const queries=new Map(nextJobs.filter(job=>job.query&&!job.catalogUrl).map(job=>[job.key,'v3:'+JSON.stringify(job.query)]));
   for(const key of this.jobSignatures.keys()){
    if(nextSignatures.has(key)&&queries.get(key)===this.querySignatures.get(key))continue;
    this.done.delete(key);this.attempts.delete(key);this.lookupAttempts.delete(key);this.retryAt.delete(key);
@@ -208,7 +208,7 @@ export class ArtworkPrefetcher {
         (alias.startsWith('[')&&!!sharedSha&&keys.get(alias)!==sharedSha));
        const existing=await this.cache.peekProvider(job.key);
        if(!this.current())return;
-       if(existing&&job.query?.album===null&&job.query.editionId===undefined&&isCompilationAlbumName(existing.album)&&this.compilationChecks.get(job.key)?.signature!==this.querySignatures.get(job.key)){refreshCompilation=true;}
+       if(existing&&job.query?.album===null&&job.query.editionId===undefined&&this.compilationChecks.get(job.key)?.signature!==this.querySignatures.get(job.key)){refreshCompilation=true;}
        else if(!missingAliases.length){this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;}
       }
      }
@@ -248,7 +248,7 @@ export class ArtworkPrefetcher {
       }
      }catch{/* Invalid cache data does not block a fresh provider result. */}
     }
-    const signature=job.query?'v2:'+JSON.stringify(job.query):undefined;
+    const signature=job.query?'v3:'+JSON.stringify(job.query):undefined;
     if(!this.jobSignatures.has(job.key)||signature!==this.querySignatures.get(job.key))continue;
     if(!job.query||signature===undefined){this.done.set(job.key,'miss');this.retryAt.delete(job.key);continue;}
     if((this.missUntil(job.key)??0)>this.now()){
@@ -264,9 +264,14 @@ export class ArtworkPrefetcher {
     catch{outcome={state:'transient'};}
     if(!this.current())return;
     if(signature!==this.querySignatures.get(job.key))continue;
-    if(outcome.state==='hit'){
+    const markChecked=async()=>{
+     const time=this.now(),checked={until:Number.MAX_SAFE_INTEGER,signature};
+     this.compilationChecks.set(job.key,checked);
+     await this.cache.saveProviderMiss(`compilation:${job.key}`,checked,time);
+    };
+    if(outcome.state==="hit"){
      if(refreshCompilation&&isCompilationAlbumName(outcome.album)){
-      const time=this.now(),miss={until:Number.MAX_SAFE_INTEGER,signature};this.compilationChecks.set(job.key,miss);await this.cache.saveProviderMiss(`compilation:${job.key}`,miss,time);
+      await markChecked();
       if(missingAliases.length){const existing=await this.cache.peekProvider(job.key);if(existing)await this.cache.saveProviderAliases(existing.album,await validateArtwork(existing.blob),missingAliases);}
       this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;}
      const present=await this.cache.matchingProviderKeys(job.aliasKeys);
@@ -274,10 +279,11 @@ export class ArtworkPrefetcher {
      if(!this.current())return;
      const saved=await this.cache.saveProvider(job.key,outcome.album,outcome.image,aliases);
      if(!saved)return;
+     if(job.query.album===null&&job.query.editionId===undefined)await markChecked();
      this.written+=1+aliases.length;this.done.set(job.key,'hit');this.retryAt.delete(job.key);continue;
     }
     if(outcome.state==='miss'){
-     if(refreshCompilation){const time=this.now(),checked={until:Number.MAX_SAFE_INTEGER,signature};this.compilationChecks.set(job.key,checked);await this.cache.saveProviderMiss(`compilation:${job.key}`,checked,time);}
+     if(refreshCompilation)await markChecked();
      if(refreshCompilation&&missingAliases.length){const existing=await this.cache.peekProvider(job.key);if(existing)await this.cache.saveProviderAliases(existing.album,await validateArtwork(existing.blob),missingAliases);}
      this.done.set(job.key,'miss');this.retryAt.delete(job.key);
      if(outcome.definitive&&!refreshCompilation){

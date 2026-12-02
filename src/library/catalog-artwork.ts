@@ -1,7 +1,8 @@
 import {musicBrainzArtworkUrl,spotifyArtworkUrl} from './catalog-id';
 import {catalogFetch} from './catalog-fetch';
 import {MAX_ARTWORK_BYTES,validateArtwork} from '../imports/artwork';
-import {artworkImageUrl,fetchArtworkVariant,selectPlayerArtwork,type PlayerArtworkQuery} from './player-artwork-provider';
+import {annotateArtworkCollections,artworkCollections,artworkImageUrl,clearCollectionLookupCache,fetchArtworkVariant,lookupArtworkCollections,selectPlayerArtwork,type PlayerArtworkQuery} from './player-artwork-provider';
+import {musicCatalogKey} from "./music-search-catalog";
 import {PlayerArtworkCache} from './player-artwork-cache';
 import type {ValidatedArtwork} from '../cache/thumbnail';
 
@@ -14,6 +15,24 @@ const fetchOnline:typeof fetch=async(...args)=>{
  if(!online())throw Error('offline');
  return fetch(...args);
 };
+function competingSongCollectionIds(data:object):number[]{
+ const {results,resultCount}=data as Record<string,unknown>;
+ if(!Array.isArray(results)||results.length>200||resultCount!==results.length)return [];
+ const recordings=new Map<string,Set<number>>();
+ const ordered:{key:string;id:number}[]=[];
+ for(const row of results){
+  if(!row||typeof row!=="object"||Array.isArray(row))return [];
+  const {wrapperType,kind,trackName,artistName,collectionId}=row;
+  if(wrapperType!=="track"||kind!=="song"||typeof trackName!=="string"||typeof artistName!=="string"||
+   trackName.length>300||artistName.length>300||!Number.isSafeInteger(collectionId)||collectionId<=0)continue;
+  const title=musicCatalogKey(trackName),artist=musicCatalogKey(artistName);
+  if(!title||!artist)continue;
+  const key=JSON.stringify([title,artist]),ids=recordings.get(key)??new Set<number>();
+  ids.add(collectionId);recordings.set(key,ids);
+  ordered.push({key,id:collectionId});
+ }
+ return [...new Set(ordered.filter(({key})=>recordings.get(key)!.size>1).map(({id})=>id))].slice(0,20);
+}
 export async function searchArtwork(query:string,signal:AbortSignal):Promise<unknown|null>{
  if(query.trim().length<3||query.length>160)return null;
  const hit=searchCache.get(query);if(hit&&hit.expires>Date.now())return signal.aborted?null:hit.data;if(hit)searchCache.delete(query);
@@ -29,10 +48,17 @@ export async function searchArtwork(query:string,signal:AbortSignal):Promise<unk
   if(r.status===429||r.status===503)nextSearch=Math.max(nextSearch,Date.now()+60000);
   if(!r.ok){await r.body?.cancel();return null;}
   const raw=await limited(r,1048576,controller.signal);const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw)) as unknown;if(controller.signal.aborted)return null;
+  if(data&&typeof data==="object"){
+   const ids=competingSongCollectionIds(data);
+   const collections=await lookupArtworkCollections(ids,url=>fetchResponse(url,controller.signal),controller.signal,
+    ()=>!controller.signal.aborted&&online(),()=>{nextSearch=Math.max(nextSearch,Date.now()+60000);});
+   if(controller.signal.aborted)return null;
+   annotateArtworkCollections(data,collections);
+  }
   searchCache.set(query,{data,expires:Date.now()+300000});while(searchCache.size>30)searchCache.delete(searchCache.keys().next().value!);return data;
  }catch{return null;}finally{clearTimeout(timer);signal.removeEventListener('abort',abort);releaseSearch();}
 }
-export function songArtwork(data:unknown,query:PlayerArtworkQuery):string|null{return selectPlayerArtwork(data,query,200)?.url??null;}
+export function songArtwork(data:unknown,query:PlayerArtworkQuery):string|null{return selectPlayerArtwork(data,query,200,artworkCollections(data))?.url??null;}
 async function fetchResponse(url:string,signal:AbortSignal):Promise<Response>{
  if(!online())throw Error('offline');
  // The relay capability probe may settle after connectivity changes.
@@ -50,7 +76,7 @@ async function limited(r:Response,max:number,signal:AbortSignal):Promise<Uint8Ar
  finally{signal.removeEventListener('abort',cancel);if(!done)cancel();try{reader.releaseLock();}catch{/* An outstanding read can settle later. */}}
 }
 let transientArtwork=new PlayerArtworkCache();
-export function clearCatalogArtworkCaches(){searchCache.clear();transientArtwork.retire();transientArtwork=new PlayerArtworkCache();}
+export function clearCatalogArtworkCaches(){searchCache.clear();clearCollectionLookupCache();transientArtwork.retire();transientArtwork=new PlayerArtworkCache();}
 let running=0;const queue:(()=>void)[]=[];
 async function acquire(){if(running>=2){await new Promise<void>(resolve=>queue.push(resolve));return;}running++;}
 function release(){const next=queue.shift();if(next)next();else running--;}
