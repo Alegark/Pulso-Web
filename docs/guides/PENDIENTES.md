@@ -1,8 +1,8 @@
 # Pendientes abiertos · 2026-11-29
 
-## Estado tras v78
+## Estado tras v79
 
-Publicada v78 (`/releases/c447048fa99af693.html`), rama `fix/v78-portadas-album-y-lockscreen`: portadas de álbum y pantalla de bloqueo. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
+Publicada v79 (`/releases/69872a0fa8ed1baf.html`), rama `fix/v79-descargas-uncertain-y-parciales`: recuperación de descargas inciertas, limpieza de parciales y fallback de bots. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
 
 ### Antecedentes de v76
 

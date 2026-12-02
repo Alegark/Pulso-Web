@@ -1,6 +1,6 @@
 # T44 · v79 · Reintento de descargas y recuperación de parciales
 
-Ronda 1 · 2026-12-02 · Base pública v78 (`/releases/c447048fa99af693.html`) · Rama `fix/v79-descargas-uncertain-y-parciales` · USD 0.
+Publicada v79 · 2026-12-02 · Base pública v78 (`/releases/c447048fa99af693.html`) · Rama `fix/v79-descargas-uncertain-y-parciales` · USD 0.
 
 ## Problema observado
 
@@ -103,3 +103,11 @@ Se conservaron los informes y las capturas de reanudación en `.local/test-evide
 Se retiraron `dist/` (11 162 697 bytes), `.local/browser-tests/` (4 021 445 bytes) y `.local/tmp/v79-r3/` (448 512 bytes), un total de 15 632 654 bytes de artefactos. El espacio libre de `/data` fue de 7 751 704 576 bytes al inicio, 7 730 216 960 antes de limpiar y 7 746 310 144 después. La limpieza recuperó 16 093 184 bytes libres medidos.
 
 La verificación de Engram en solo lectura encontró recibos con SHA-256 coincidente para 38 de los 39 archivos ODD y se detuvo por falta del recibo de T44. La revisión final del delta, el push y la PR, la publicación en Cloudflare, la sincronización de Engram y las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS. P0-W permanece abierto.
+
+## Ronda 4 — revisión independiente final
+
+Antigravity `gemini-4-neon` medio, solo lectura sobre `b4c51c6..c15aebb`: **Seguro publicar v79**, 0 bloqueantes y 0 altos. CodeRabbit CLI privado: 0 Critical, 0 Major y 1 Minor cerrado en `c15aebb`.
+
+## Publicación v79 (2026-12-02)
+
+Cloudflare Workers Free (USD 0), código `c15aebb`, entrada `/releases/69872a0fa8ed1baf.html`, despliegue `c69ae878-ce1c-44d8-afa3-39dfdabe18be`, versión `8aea19d2-da3a-4a6c-8f68-097bfed260e6` (83). MCP y HTTPS PASS: 14 bindings, 15 reglas, observability null y logpush false preservados; latest, 52 rutas, meta, CSP, Turnstile y perfil/biblioteca anónimos 401. Chromium público escritorio y móvil: meta correcta y cero errores de consola/página. Manifiesto promovido `.local/test-evidence/publish-v79/site-manifest.json`, 9.893 bytes, SHA-256 `34e7dced655359bda4d282b35f45c3b962a4ce8b3c67c7638f4074a25c59fb28`. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.
