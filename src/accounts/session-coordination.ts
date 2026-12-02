@@ -13,18 +13,19 @@ export function accountNotice(value:unknown):value is {version:1;type:'changed';
  if(!value||typeof value!=='object'||Array.isArray(value))return false;
  const v=value as Record<string,unknown>;return Object.keys(v).length===3&&v.version===1&&v.type==='changed'&&typeof v.source==='string'&&v.source.length>0&&v.source.length<=100;
 }
-export function coordinateAccountSessions(controller:{invalidate():void;load():Promise<void>},host:{window:Window;document:Document;channel:BroadcastChannel|null;store:Store|null}){
- let live=true,lastResume=0;const seen=new Set<string>();
+export function coordinateAccountSessions(controller:{invalidate():void;load():Promise<void>},host:{window:Window;document:Document;channel:BroadcastChannel|null;store:Store|null;resumeCooldownMs?:number}){
+ let live=true,lastResume=Date.now();const seen=new Set<string>();
  const remember=(id:string)=>{seen.add(id);if(seen.size>128)seen.delete(seen.values().next().value!);};
  const receive=(value:unknown)=>{if(live&&accountNotice(value)&&!seen.has(value.source)){remember(value.source);controller.invalidate();}};
  const message=(event:MessageEvent)=>receive(event.data);
  const storage=(event:StorageEvent)=>{if(event.key!==noticeKey||!event.newValue)return;try{receive(JSON.parse(event.newValue));}catch{/* Not an account hint. */}};
- const resume=()=>{if(!live||host.document.visibilityState==='hidden'||Date.now()-lastResume<1500)return;lastResume=Date.now();void controller.load();};
- host.channel?.addEventListener('message',message);host.window.addEventListener('storage',storage);host.window.addEventListener('focus',resume);host.window.addEventListener('pageshow',resume);host.window.addEventListener('online',resume);
+ const online=()=>{if(live)void controller.load();};
+ const resume=()=>{if(!live||host.document.visibilityState==='hidden'||Date.now()-lastResume<(host.resumeCooldownMs??5*60_000))return;lastResume=Date.now();void controller.load();};
+ host.channel?.addEventListener('message',message);host.window.addEventListener('storage',storage);host.window.addEventListener('focus',resume);host.window.addEventListener('pageshow',resume);host.window.addEventListener('online',online);
  // Visibility is only a session check, never playback or download permission.
  host.document.addEventListener('visibilitychange',resume);
  return {
   notify(){if(!live)return;const notice={version:1,type:'changed',source:crypto.randomUUID()};remember(notice.source);try{host.channel?.postMessage(notice);}catch{/* Storage/focus fallback. */}try{host.store?.setItem(noticeKey,JSON.stringify(notice));host.store?.removeItem(noticeKey);}catch{/* Focus still revalidates. */}},
-  dispose(){live=false;host.channel?.removeEventListener('message',message);host.channel?.close();host.window.removeEventListener('storage',storage);host.window.removeEventListener('focus',resume);host.window.removeEventListener('pageshow',resume);host.window.removeEventListener('online',resume);host.document.removeEventListener('visibilitychange',resume);},
+  dispose(){live=false;host.channel?.removeEventListener('message',message);host.channel?.close();host.window.removeEventListener('storage',storage);host.window.removeEventListener('focus',resume);host.window.removeEventListener('pageshow',resume);host.window.removeEventListener('online',online);host.document.removeEventListener('visibilitychange',resume);},
  };
 }

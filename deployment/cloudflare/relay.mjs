@@ -15,7 +15,13 @@ export function upstream(path,query){
  if(!['/catalog/itunes/search','/catalog/itunes/lookup'].includes(path))throw new RelayError(404);
  const search=path.endsWith('/search'),allowed=search?['term','country','media','entity','limit']:['id','country','media','entity','limit'];
  if(pairs.some(([k])=>!allowed.includes(k)))throw new RelayError(400);
- if(search?(!p.term||p.term.length>300||/[\x00-\x1f]/.test(p.term)):(!/^[0-9]{1,16}$/.test(p.id??'')||!Number.isSafeInteger(Number(p.id))||Number(p.id)<=0))throw new RelayError(400);
+ const validId=id=>/^[0-9]{1,16}$/.test(id)&&Number.isSafeInteger(Number(id))&&Number(id)>0;
+ if(search){
+  if(!p.term||p.term.length>300||/[\x00-\x1f]/.test(p.term))throw new RelayError(400);
+ }else{
+  const ids=(p.id??"").split(",");
+  if(ids.length>20||!ids.every(validId)||ids.length>1&&(p.entity!==undefined||p.media!==undefined||p.limit!==undefined))throw new RelayError(400);
+ }
  if(p.country!==undefined&&p.country!=='US'||p.media!==undefined&&p.media!=='music'||p.entity!==undefined&&!(search?['album','song','musicArtist']:['album','song']).includes(p.entity)||p.limit!==undefined&&(!/^[0-9]{1,3}$/.test(p.limit)||Number(p.limit)<1||Number(p.limit)>200))throw new RelayError(400);
  p.country='US';return {url:'https://itunes.apple.com/'+(search?'search':'lookup')+'?'+new URLSearchParams(Object.entries(p).sort()).toString(),image:false};
 }
