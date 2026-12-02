@@ -50,6 +50,7 @@ export async function openTemporaryTelegram(identity:unknown,signal:AbortSignal)
     if(input._!=='inputPeerUser')throw Error('Unexpected fixture peer');peer=input.userId;
     const found=/Pista [1-4]|Consulta manual/.exec(query);if(!found)throw Error('Unexpected fixture query');
     title=found[0];const reply=await report('search',{title,peer});mode=reply.mode;
+    if(reply.invalidAck)return {};
     return {_:'updateShortSentMessage',out:true,id:10,date:1,pts:1,ptsCount:1};
    },
    async readKnown(){return history([message()]);},
@@ -60,7 +61,7 @@ export async function openTemporaryTelegram(identity:unknown,signal:AbortSignal)
     if(reply.flood==='unknown')throw {text:'FLOOD_WAIT'};
     if(reply.flood)throw {text:'FLOOD_WAIT',seconds:reply.flood};
     if(title==='Pista 3'&&mode==='cooldown'&&!flooded){flooded=true;throw {errorMessage:'FLOOD_WAIT_2'};}
-    if(title==='Pista 3'&&!['autoheal','single','cooldown','ack-lost','long-cooldown','unknown-cooldown','reconnect','suspend','notifications-off','stop','bot-timeout','bot-unsupported','manual-lane'].includes(mode))return new Uint8Array(0);
+    if(title==='Pista 3'&&!['v79','autoheal','single','cooldown','ack-lost','long-cooldown','unknown-cooldown','reconnect','suspend','notifications-off','stop','bot-timeout','bot-unsupported','manual-lane'].includes(mode))return new Uint8Array(0);
     // Real worker rejects the invalid header; the second bot offers good bytes.
     if(title==='Pista 3'&&['autoheal','single'].includes(mode)&&peer===101)return new Uint8Array(Math.min(limit,bytes.length-offset));
     bytes[bytes.length-1]=Number(title.at(-1))+10;

@@ -19,7 +19,7 @@ const visible=()=>typeof document==='undefined'||document.visibilityState==='vis
 export function createLibrarySync(host:LibrarySyncHost){
  let account:string|null=null,epoch=0,run:Promise<void>|null=null,abort:AbortController|null=null;
  let timer:ReturnType<typeof setTimeout>|null=null,poll:ReturnType<typeof setInterval>|null=null;
- let queued=false,failures=0,retryAt=0;
+ let queued=false,failures=0,retryAt=0,readinessRetries=0;
  let status:keyof typeof librarySyncMessage='idle';const listeners=new Set<()=>void>();
  const publish=(s:keyof typeof librarySyncMessage)=>{status=s;for(const fn of listeners)fn();};
  const rejected=()=>status==='tooLarge'||status==='invalid';
@@ -30,15 +30,15 @@ export function createLibrarySync(host:LibrarySyncHost){
   timer=setTimeout(()=>{
    timer=null;
    if(!visible()||offline())return;
-   if(host.ready())void sync();
-   else schedule(5000);
+   if(host.ready()){readinessRetries=0;void sync();}
+   else schedule([1000,2500,5000][Math.min(readinessRetries++,2)]);
   },Math.max(delay,retryAt-Date.now()));
  }
  async function sync(){
   if(run)return run;
   if(!account||rejected()||status==='reloadRequired'||!host.ready()||Date.now()<retryAt)return;
   if(offline()){publish('pending');return;}
-  clearTimer();queued=false;
+  clearTimer();queued=false;readinessRetries=0;
   const id=account,generation=epoch;abort=new AbortController();const signal=abort.signal;
   const sameAccount=()=>generation===epoch&&!signal.aborted;
   const current=()=>sameAccount()&&host.ready();publish('syncing');
@@ -76,7 +76,7 @@ export function createLibrarySync(host:LibrarySyncHost){
  return {getSnapshot:()=>status,subscribe(fn:()=>void){listeners.add(fn);return()=>{listeners.delete(fn);};},
   account(id:string|null){
    if(id===account)return;
-   account=id;epoch++;abort?.abort();failures=0;retryAt=0;queued=id!==null;publish('idle');schedule();
+   account=id;readinessRetries=0;epoch++;abort?.abort();failures=0;retryAt=0;queued=id!==null;publish('idle');schedule();
   },
   changed(){if(!account)return;queued=true;if(rejected())publish('idle');schedule();},
   retry(){if(status==='conflict'||status==='unavailable')retryAt=0;return sync();},

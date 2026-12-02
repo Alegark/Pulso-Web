@@ -4,7 +4,7 @@ Pulso Web es una biblioteca musical personal para buscar música en fuentes de T
 
 ## Estado
 
-La instancia pública está en **v70**: [pulso-web.pruebassoftware.workers.dev](https://pulso-web.pruebassoftware.workers.dev/). El proyecto continúa en desarrollo. La aceptación física en iPhone sigue pendiente: las 16 pruebas reservadas al propietario están descritas en [docs/guides/IPHONE-ACEPTACION.md](docs/guides/IPHONE-ACEPTACION.md). Un build o una prueba automatizada no sustituye esa revisión en el teléfono.
+La instancia pública está en **v79**: [pulso-web.pruebassoftware.workers.dev](https://pulso-web.pruebassoftware.workers.dev/releases/69872a0fa8ed1baf.html), rama `fix/v79-descargas-uncertain-y-parciales`. El proyecto continúa en desarrollo. La aceptación física en iPhone sigue pendiente: las 16 pruebas reservadas al propietario están descritas en [docs/guides/IPHONE-ACEPTACION.md](docs/guides/IPHONE-ACEPTACION.md). Un build o una prueba automatizada no sustituye esa revisión en el teléfono.
 
 La app permite conectar fuentes de bots de Telegram y buscar en las fuentes seleccionadas. En **Configuración → Conexiones** se pueden importar playlists de Spotify y YouTube/YouTube Music desde una URL o un identificador; importar la lista no inicia descargas masivas. La disponibilidad depende de la fuente, la configuración y las condiciones de cada servicio.
 
