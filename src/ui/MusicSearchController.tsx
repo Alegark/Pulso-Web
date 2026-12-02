@@ -59,7 +59,7 @@ interface Props {
  albumSaveBlockedReason?:string;
  saveAlbum?:React.ComponentProps<typeof AlbumPageController>['saveAlbum'];
  savedArtists?:readonly CatalogArtist[];canSaveArtist?:boolean;saveArtist?:(artist:CatalogArtist,save:boolean)=>Promise<boolean>;
- recoverPendingCacheDownloads?:(signal:AbortSignal)=>Promise<boolean>;
+ recoverPendingCacheDownloads?:(signal:AbortSignal,playbackIntent?:boolean)=>Promise<boolean>;
  captureSongPlayback?:()=>SongPlaybackAttempt|null;captureSongDownload?:()=>SongPlaybackAttempt|null;captureSongCopyInspection?:()=>SongCopyInspection|null;
  libraryTrackIds?:ReadonlySet<string>;playlists?:readonly Playlist[];playerTrackId?:string|null;playerPlaying?:boolean;captureSongManagement?:(id:string)=>SongManagement|null;
  visible:boolean;scopeKey:string;client:TelegramSessionClient|null;phase:SessionState['phase'];
@@ -297,7 +297,7 @@ export function MusicSearchController(props:Props){
    const valid=()=>mounted.current&&latest.current.visible&&!abort.signal.aborted&&singleAttempt.current===abort&&latest.current.scopeKey===scope&&latest.current.client===client;
    try{
     let playbackAttempt=props.captureSongPlayback?.();
-    if(!playbackAttempt?.current()&&await props.recoverPendingCacheDownloads?.(abort.signal)&&valid())playbackAttempt=latest.current.captureSongPlayback?.();
+    if(!playbackAttempt?.current()&&await props.recoverPendingCacheDownloads?.(abort.signal,true)&&valid())playbackAttempt=latest.current.captureSongPlayback?.();
     if(!valid())return;
     if(!playbackAttempt?.current()){setNotice('La biblioteca está ocupada o requiere revisión. Comprueba Almacenamiento.');return;}
     const attempt=playbackAttempt;
@@ -342,13 +342,13 @@ export function MusicSearchController(props:Props){
    let attempt=capturedAttempt??capture();
    if(!attempt?.current()&&!capturedAttempt&&props.recoverPendingCacheDownloads){
     await prefetchSettled;
-    if(gestureCurrent()&&await props.recoverPendingCacheDownloads(abort.signal)&&gestureCurrent())attempt=capture();
+    if(gestureCurrent()&&await props.recoverPendingCacheDownloads(abort.signal,!saveOnly)&&gestureCurrent())attempt=capture();
    }
    if(!capturedAttempt&&!gestureCurrent())return;
    if(!attempt?.current()){setNotice('La biblioteca está ocupada o requiere revisión. Comprueba Almacenamiento.');return;}
    const f:SongFlight={key,choice,target:chosen,attempt,abort,scope:props.scopeKey,client,networkCurrent:null,revision:props.bots?.revision,queryId:null,saveOnly,queueSlots,chosenIndex,collectionSlots,phase:'lookup'};
    activeFlight=f;flight.current=f;
-   catalogAbort.current?.abort();setCatalogPending(false);revokeMetadata();bump();chosenDraft.current=query;setChosenId(id);setDownload(null);setSongError(null);setSelectedResult(null);setNotice('Comprobando si ya tienes esta canción…');
+   catalogAbort.current?.abort();setCatalogPending(false);revokeMetadata();bump();chosenDraft.current=query;setChosenId(id);setDownload(null);setSongError(null);setSelectedResult(null);setDisplayedQuery(null);setNotice('Comprobando si ya tienes esta canción…');
    const local=await attempt.lookup(choice,abort.signal,true);if(!live(f))return;
    if(local){
     await attempt.rememberAlias?.(choice,local,abort.signal);

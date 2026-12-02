@@ -224,12 +224,12 @@ export function AlbumPageController(props:Props){
    const canStart=()=>sameEdition()&&!props.coordinator.running&&!props.coordinator.dispatching&&!props.coordinator.songFlight;
    const queued=!!saved&&!!props.coordinator.requestAlbum&&!restoring;
    if(!queued&&(!canStart()||!await downloadWithCurrentApp(props.accountId,{kind:'album',editionId,title,artist},canStart)))return;
-   const p=latest.current;
-   let attempt=canStart()?p.capture():null;
-   if(!attempt?.current()&&canStart()&&p.recoverPendingCacheDownloads){
+   const recoverPendingCacheDownloads=latest.current.recoverPendingCacheDownloads;
+   let attempt=canStart()?latest.current.capture():null;
+   if(!attempt?.current()&&canStart()&&recoverPendingCacheDownloads){
     const abort=new AbortController();recovery.current=abort;
     try{
-     if(await p.recoverPendingCacheDownloads(abort.signal)&&canStart()&&!abort.signal.aborted)attempt=latest.current.capture();
+     if(await recoverPendingCacheDownloads(abort.signal)&&canStart()&&!abort.signal.aborted)attempt=latest.current.capture();
     }finally{recovery.current=null;}
    }
    if(saved&&props.coordinator.requestAlbum&&!restoring){
@@ -238,6 +238,7 @@ export function AlbumPageController(props:Props){
    }
    if(!canStart())return;
    if(!attempt?.current()){announceDownloadMessage('La biblioteca está ocupada o requiere revisión en Almacenamiento.');return;}
+   const p=latest.current;
    void runAlbumDownload({...p,detail,saved,attempt}).catch(()=>announceDownloadMessage('No se pudo completar la descarga del álbum.'));
   }finally{savingRef.current=false;if(mounted.current)setSaving(false);}
  }

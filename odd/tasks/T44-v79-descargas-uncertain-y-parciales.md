@@ -68,3 +68,38 @@ La app compilada ejecutó los recorridos de navegador con el cliente y el worker
 Se retiraron `dist/`, `.local/tmp/v79-r1/` y la evidencia intermedia reemplazada, 12 213 536 bytes de artefactos. `.local/browser-tests/` estaba ausente. `/data` tenía 7 729 741 824 bytes libres al inicio, 7 726 075 904 antes de limpiar y 7 738 134 528 después. La limpieza recuperó 12 058 624 bytes libres medidos.
 
 La ejecución de la batería completa de publicación (16/16), CodeRabbit CLI con contexto privado, la revisión independiente, el push/PR, Cloudflare, la sincronización de Engram y las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS. P0-W permanece abierto.
+
+## Ronda 2 · Revisiones
+
+- Revisión independiente con Gemini `gemini-4-neon` (esfuerzo medio). Resultado «Seguro avanzar», con 0 bloqueantes, 0 altos, 0 medios, 1 bajo y 1 nit.
+- Revisión profunda local en privado con CodeRabbit CLI (`--deep --base-commit b4c51c6`). Resultado de 0 Critical, 0 Major y 1 Minor.
+
+## Ronda 3 · Cierre de hallazgos y batería de publicación
+
+| Hallazgo | Cambio | Evidencia |
+| --- | --- | --- |
+| Minor · CodeRabbit | Una pausa o un cambio de pista durante la recuperación de caché revoca la intención de reproducción. El guardado conserva su propia admisión. | `download-recovery-v79.test.ts` ejecuta el controlador con revocación durante la reconciliación y durante el refresco, y comprueba el caso sin revocación. |
+| Bajo · Gemini | Al iniciar la comprobación de una canción se limpia la consulta mostrada, incluso si la pista se resuelve localmente. | Revisión del estado en `chooseChoice`; regresiones de búsqueda y controles en `check-v79-download-uncertain-recovery.mjs` y `check-download-feedback.mjs`. |
+| Nit · Gemini | El inicio de la descarga del álbum toma las props más recientes tras la recuperación. | Revisión del punto de captura en `addAlbum`; regresiones de álbum y reanudación en `check-playlist-resume-main.mjs`. |
+
+| Comprobación en serie | Resultado |
+| --- | --- |
+| `npm run check` | PASS · 1183/1183 unitarias, 88/88 de servidor, 10/10 de Python |
+| `npm run typecheck:tests` | PASS |
+| `npm run build` | PASS |
+| `npm run test:browser` | PASS · build del runner |
+| `PULSO_BROWSER_ENGINE=chromium node scripts/run-browser-tests.mjs` | PASS · 16/16 |
+| `PULSO_BROWSER_ENGINE=webkit node scripts/run-browser-tests.mjs` | PASS · 16/16 |
+| `node tests/integration/check-v79-download-uncertain-recovery.mjs` · 1.ª corrida | PASS · Chromium 4/4 y WebKit 4/4 |
+| `node tests/integration/check-v79-download-uncertain-recovery.mjs` · 2.ª corrida | PASS · Chromium 4/4 y WebKit 4/4 |
+| `node tests/integration/check-playlist-resume-main.mjs` | PASS · Chromium 46/46 y WebKit 46/46 |
+| `node tests/integration/check-download-feedback.mjs` | PASS · Chromium 8/8 y WebKit 8/8 |
+| `node tests/integration/check-v78-album-artwork-and-lockscreen.mjs` | PASS · Chromium 3/3 y WebKit 3/3 |
+| `node tests/integration/check-v77-account-and-artwork.mjs` | PASS · Chromium 4/4 y WebKit 4/4 |
+| `git diff --check` | PASS |
+
+Se conservaron los informes y las capturas de reanudación en `.local/test-evidence/`: `background-resume-lkAfYc/` y `background-resume-irwm2o/` para T44, `background-resume-u3gMtb/` para reanudación, `download-dock-ui-tIGtFa/` para avisos y `v78-lockscreen-partial-k0so5K/` para pantalla bloqueada.
+
+Se retiraron `dist/` (11 162 697 bytes), `.local/browser-tests/` (4 021 445 bytes) y `.local/tmp/v79-r3/` (448 512 bytes), un total de 15 632 654 bytes de artefactos. El espacio libre de `/data` fue de 7 751 704 576 bytes al inicio, 7 730 216 960 antes de limpiar y 7 746 310 144 después. La limpieza recuperó 16 093 184 bytes libres medidos.
+
+La verificación de Engram en solo lectura encontró recibos con SHA-256 coincidente para 38 de los 39 archivos ODD y se detuvo por falta del recibo de T44. La revisión final del delta, el push y la PR, la publicación en Cloudflare, la sincronización de Engram y las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS. P0-W permanece abierto.

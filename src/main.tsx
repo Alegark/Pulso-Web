@@ -577,7 +577,8 @@ function cancelSelectedSongIntent(){++selectedSongIntent;emit();}
 async function rememberCurrentSongAlias(...args:Parameters<typeof rememberSongAlias>){
  if(await rememberSongAlias(...args))await refresh(false,false,null);
 }
-async function recoverPendingCacheDownloads(signal:AbortSignal):Promise<boolean>{
+async function recoverPendingCacheDownloads(signal:AbortSignal,playbackIntent=false):Promise<boolean>{
+ const intent=playbackIntent?++selectedSongIntent:selectedSongIntent;
  const accountId=accountController.getSnapshot().user?.id;
  const admitted=captureForeignMutationCurrent(),raw=captureRemovalRaw();
  if(signal.aborted||!accountId||!admitted()||metadataRescanBlocked||copyRemovalPending||botImportActive)return false;
@@ -585,14 +586,14 @@ async function recoverPendingCacheDownloads(signal:AbortSignal):Promise<boolean>
  if(!pending.size)return !importRecoveryPending();
  if(importRecoveryPending(pending)||!songAdmissionIdle(pending))return false;
  const token=control.activity.begin();if(!token)return false;
- const live=()=>!signal.aborted&&raw()&&token.current()&&!busy&&!metadataRescanBlocked&&!copyRemovalPending&&!botImportActive&&!collectionBlocked()&&!queueForeignBlocked()&&!sourceReview.hasReservation();
+ const live=()=>!signal.aborted&&(!playbackIntent||intent===selectedSongIntent)&&raw()&&token.current()&&!busy&&!metadataRescanBlocked&&!copyRemovalPending&&!botImportActive&&!collectionBlocked()&&!queueForeignBlocked()&&!sourceReview.hasReservation();
  try{
   const {resolvedIds,remainingUncertain}=await reconcilePendingCacheDownloads(accountId,operations,signal,live);
   if(raw()&&token.current()&&resolvedIds.length){
    for(const id of resolvedIds)verifiedResponse(id);
    await refresh(false,false,null);
   }
-  return live()&&!remainingUncertain.length&&!importRecoveryPending();
+  return (!playbackIntent||intent===selectedSongIntent)&&live()&&!remainingUncertain.length&&!importRecoveryPending();
  }catch{return false;}
  finally{token.end();}
 }

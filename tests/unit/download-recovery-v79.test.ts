@@ -1,7 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {build} from 'esbuild';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {build,transformSync} from 'esbuild';
 import {chromium} from 'playwright-core';
 import {chromiumPath,chromiumSkipReason} from '../../scripts/chromium-path.mjs';
 import {albumRunKey,runAlbumDownload,type AlbumCoordinator} from '../../src/library/album-download';
@@ -18,6 +20,47 @@ const detail:AlbumDetail={edition:{id:1,title:'Album',artist:'Artist',trackCount
 const providers=[{providerRef:'one',label:'One'},{providerRef:'two',label:'Two'}];
 const attempt:SongPlaybackAttempt={current:()=>true,lookup:async()=>null,save:async()=>({state:'saved',trackId:'saved-track'}),
  addToLibrary:async()=>true,play:async()=>{throw Error('Unexpected playback');}};
+
+test('pausing during cache recovery revokes playback through reconciliation and refresh',async()=>{
+ const main=readFileSync('src/main.tsx','utf8');
+ const start=main.indexOf('function cancelSelectedSongIntent(');
+ const end=main.indexOf('function captureSongDownload(',start);
+ const {code}=transformSync(main.slice(start,end),{loader:'ts'});
+ for(const stage of ['reconcile','refresh','none']){
+  const owner=()=>true;
+  let isLive:(()=>boolean)|undefined;
+  const checks:boolean[]=[];
+  const {recoverPendingCacheDownloads,cancelSelectedSongIntent}=runInNewContext(
+   `let selectedSongIntent=0; ${code}; ({recoverPendingCacheDownloads,cancelSelectedSongIntent})`,{
+    accountController:{getSnapshot:()=>({user:{id:'test'}})},captureForeignMutationCurrent:()=>owner,
+    captureRemovalRaw:()=>owner,metadataRescanBlocked:false,copyRemovalPending:false,botImportActive:false,
+    operations:[{libraryMode:'cache',accountId:'test',operationId:'pending'}],terminal:()=>false,
+    importRecoveryPending:()=>false,songAdmissionIdle:owner,control:{activity:{begin:()=>({current:owner,end:()=>{}})}},
+    busy:false,collectionBlocked:()=>false,queueForeignBlocked:()=>false,sourceReview:{hasReservation:()=>false},
+    emit:()=>{},verifiedResponse:()=>{},
+    reconcilePendingCacheDownloads:async(_account:unknown,_jobs:unknown,_signal:unknown,live:()=>boolean)=>{
+     isLive=live;
+     checks.push(live());
+     if(stage==='reconcile'){
+      await Promise.resolve();
+      cancelSelectedSongIntent();
+      checks.push(live());
+     }
+     return {resolvedIds:['pending'],remainingUncertain:[]};
+    },
+    refresh:async()=>{
+     if(stage==='refresh'){
+      await Promise.resolve();
+      cancelSelectedSongIntent();
+      checks.push(isLive?.()??true);
+     }
+    },
+   });
+  assert.equal(await recoverPendingCacheDownloads(new AbortController().signal,true),stage==='none',stage);
+  assert.deepEqual(checks,stage==='none'?[true]:[true,false],stage);
+ }
+});
+
 function botFixture(failFirst=false){
  let search={available:true,pending:false,cancelling:false,retryAt:null,retryBlocked:false,queryId:null,rows:[],
   error:failFirst?null:'uncertain',delivery:'uncertain',providerRevision:1} as unknown as BotSearchSnapshot;
