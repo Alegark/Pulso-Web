@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {ArtworkPrefetcher} from '../../src/library/artwork-prefetch';
 import {PlayerArtworkCache} from '../../src/library/player-artwork-cache';
-import {PlayerArtworkProvider} from '../../src/library/player-artwork-provider';
+import {lookupArtworkCollections,PlayerArtworkProvider} from '../../src/library/player-artwork-provider';
 import {clearCatalogArtworkCaches,searchArtwork,songArtwork} from '../../src/library/catalog-artwork';
 import {catalogSongsFromBatch} from '../../src/library/album-catalog';
 import {musicSearchCatalog} from '../../src/library/music-search-catalog';
@@ -106,4 +106,85 @@ test('T45-U9 · T26 actualiza Infinito una vez y conserva aliases tras recarga',
   assert.equal(reopened.get(alias)?.album,'Amor Amarillo');
   assert.equal(calls,1);
  }finally{cache.retire();reopened.retire();}
+});
+
+test('T45-U10 · un lookup 503 guarda la portada sin sellar la comprobación en T26',async t=>{
+ const originalNow=Date.now,originalBitmap=globalThis.createImageBitmap;
+ let now=2_000_001_000_000;
+ Date.now=()=>now;
+ globalThis.createImageBitmap=(async()=>({width:192,height:192,close(){}})) as typeof createImageBitmap;
+ t.after(()=>{Date.now=originalNow;globalThis.createImageBitmap=originalBitmap;clearCatalogArtworkCaches();});
+ const key='cerati',alias=JSON.stringify([title,artist]),q=query(title,artist);
+ const marks=new Map<string,ProviderMiss>(),calls:string[]=[];
+ let lookupStatus=503;
+ const provider=new PlayerArtworkProvider(async input=>{
+  const {pathname}=new URL(String(input));
+  calls.push(pathname);
+  if(pathname==='/search')return batch(cerati);
+  if(pathname==='/lookup')return lookupStatus===503?new Response(null,{status:503}):batch(dates);
+  return new Response(png);
+ });
+ const job={key,aliasKeys:[alias],trackIds:['cerati'],query:q,fuzzy:true,tier:'visible' as const};
+ const open=async(previous?:PlayerArtworkCache)=>{
+  const cache=new PlayerArtworkCache();
+  t.after(()=>cache.retire());
+  cache.providerMisses=async keys=>new Map([...marks].filter(([key])=>keys.has(key)));
+  cache.saveProviderMiss=async(key,mark)=>{marks.set(key,mark);};
+  const existing=previous?.get(key);
+  if(existing)await cache.saveProvider(key,existing.album,await validateArtwork(existing.blob),[alias]);
+  const prefetcher=new ArtworkPrefetcher({cache,provider:{
+   async loadDetailed(...args){
+    const result=await provider.loadDetailed(...args);
+    if(lookupStatus===503){
+     assert.equal(result.state,'hit');
+     assert.equal(result.collectionLookupDegraded,true);
+    }
+    return result;
+   },
+  },readLocal:async()=>({state:'unrecorded',revision:0}),online:()=>true,visible:()=>true,idle:()=>true});
+  try{
+   prefetcher.schedule([job]);
+   await prefetcher.resume();
+   const count=calls.length;
+   prefetcher.schedule([job]);
+   await prefetcher.resume();
+   assert.equal(calls.length,count);
+  }finally{prefetcher.dispose();}
+  return cache;
+ };
+ const fallback=await open();
+ assert.equal(fallback.get(key)?.album,'Infinito');
+ assert.equal(fallback.get(alias)?.album,'Infinito');
+ assert.equal(marks.has(`compilation:${key}`),false);
+ assert.equal(calls.filter(path=>path==='/lookup').length,1);
+
+ now+=61_000;
+ lookupStatus=200;
+ const updated=await open(fallback);
+ assert.equal(updated.get(key)?.album,'Amor Amarillo');
+ assert.equal(updated.get(alias)?.album,'Amor Amarillo');
+ assert.deepEqual(marks.get(`compilation:${key}`),{until:Number.MAX_SAFE_INTEGER,signature:'v3:'+JSON.stringify(q)});
+ assert.equal(calls.filter(path=>path==='/lookup').length,2);
+
+ now+=61_000;
+ calls.length=0;
+ const reopened=await open(updated);
+ assert.equal(reopened.get(key)?.album,'Amor Amarillo');
+ assert.deepEqual(calls,[]);
+});
+
+test('T45-U11 · el lookup filtra IDs inválidos, elimina duplicados y limita el lote a 20',async t=>{
+ clearCatalogArtworkCaches();
+ t.after(clearCatalogArtworkCaches);
+ const ids=Array.from({length:21},(_,index)=>index+1);
+ const {collections,degraded}=await lookupArtworkCollections(
+  [0,-1,1.5,Number.MAX_SAFE_INTEGER+1,1,1,...ids],
+  async url=>{
+   assert.equal(new URL(url).searchParams.get('id'),ids.slice(0,20).join(','));
+   return batch(ids.slice(0,19).map(id=>collection(id,'1993-11-01')));
+  },
+  request().signal,()=>true,()=>{},
+ );
+ assert.deepEqual([...collections.keys()],ids.slice(0,19));
+ assert.equal(degraded,true);
 });

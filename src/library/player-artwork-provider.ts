@@ -5,7 +5,7 @@ import type {ValidatedArtwork} from '../cache/thumbnail';
 
 export interface PlayerArtworkQuery { title:string; artist:string; album:string|null; durationSeconds:number|null; editionId?:number; trackId?:number; musicbrainzReleaseId?:string }
 export interface PlayerArtworkMatch { album:string; url:string }
-export type ProviderOutcome={state:'hit';album:string;image:ValidatedArtwork}|{state:'miss';definitive?:true}|{state:'transient';retryAfterMs?:number};
+export type ProviderOutcome={state:'hit';album:string;image:ValidatedArtwork;collectionLookupDegraded?:true}|{state:'miss';definitive?:true}|{state:'transient';retryAfterMs?:number};
 const clean = (s:string) => s.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('en-US');
 const youtubeTitle=(s:string)=>{for(let i=0;i<20;i++){const next=s.replace(/\s*[\[(]\s*(?:official (?:music )?video|official audio|official lyric video|lyric video|lyrics|visualizer|audio|hd|4k)\s*[\])]\s*$/iu,'').trim();if(next===s)return next;s=next;}return s;};
 const youtubeArtist=(s:string)=>s.replace(/\s+-\s*topic\s*$/iu,'').trim();
@@ -178,23 +178,25 @@ let collectionCacheGeneration=0;
 export function clearCollectionLookupCache():void{
  collectionCache.clear();collectionCacheGeneration++;
 }
-export async function lookupArtworkCollections(ids:readonly number[],fetchResponse:(url:string)=>Promise<Response>,signal:AbortSignal,canFetch:()=>boolean,onRateLimit:()=>void):Promise<ReadonlyMap<number,CollectionArtworkMeta>>{
+export async function lookupArtworkCollections(ids:readonly number[],fetchResponse:(url:string)=>Promise<Response>,signal:AbortSignal,canFetch:()=>boolean,onRateLimit:()=>void):Promise<{collections:Map<number,CollectionArtworkMeta>;degraded:boolean}>{
  const collections=new Map<number,CollectionArtworkMeta>();
- if(ids.length<2)return collections;
+ const collectionIds=[...new Set(ids.filter(id=>Number.isSafeInteger(id)&&id>0))].slice(0,20);
+ if(collectionIds.length<2)return {collections,degraded:false};
  const now=Date.now();
- const missing=ids.filter(id=>{
+ const missing=collectionIds.filter(id=>{
   const hit=collectionCache.get(id);
   if(hit&&hit.expires>now){collections.set(id,hit.meta);return false;}
   collectionCache.delete(id);return true;
  });
- if(!missing.length||!canFetch())return collections;
+ if(!missing.length)return {collections,degraded:false};
+ if(!canFetch())return {collections,degraded:true};
  const generation=collectionCacheGeneration;
  try{
   const response=await fetchResponse(`https://itunes.apple.com/lookup?id=${missing.join(",")}&country=US`);
   if(response.status===429||response.status===503)onRateLimit();
-  if(!response.ok){void response.body?.cancel().catch(()=>{});return collections;}
+  if(!response.ok){void response.body?.cancel().catch(()=>{});return {collections,degraded:true};}
   const data:unknown=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(await bytes(response,1048576,signal)));
-  if(signal.aborted)return collections;
+  if(signal.aborted)return {collections,degraded:true};
   const parsed=parseCollectionLookup(data),expires=Date.now()+30*60*1000;
   for(const id of missing){
    const meta=parsed.get(id);
@@ -205,8 +207,8 @@ export async function lookupArtworkCollections(ids:readonly number[],fetchRespon
    collectionCache.set(id,{meta,expires});
    if(collectionCache.size>500)collectionCache.delete(collectionCache.keys().next().value!);
   }
- }catch{/* The search results still provide a fallback. */}
- return collections;
+ }catch{return {collections,degraded:true};}
+ return {collections,degraded:collections.size!==collectionIds.length};
 }
 
 const batchCollections=new WeakMap<object,ReadonlyMap<number,CollectionArtworkMeta>>();
@@ -233,6 +235,7 @@ export class PlayerArtworkProvider {
    await previous;if(!live()||!online())return {state:'transient'} as ProviderOutcome;
    const options:RequestInit={signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store'};
    let match:PlayerArtworkMatch|null=null;
+   let collectionLookupDegraded=false;
    if(q.musicbrainzReleaseId){const url=musicBrainzArtwork(`musicbrainz:${q.musicbrainzReleaseId}`);if(!url||!q.album)return {state:'miss'} as ProviderOutcome;match={album:q.album,url};}
    else{
    const delay=Math.max(0,nextRequest-Date.now());
@@ -251,8 +254,9 @@ export class PlayerArtworkProvider {
    let data:unknown;try{data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await bytes(response,1048576,controller.signal))) as unknown;}catch{return {state:'transient'} as ProviderOutcome;}
    if(!live())return {state:'transient'} as ProviderOutcome;
    const ids=competingArtworkCollectionIds(data,q);
-   const collections=await lookupArtworkCollections(ids,url=>catalogFetch(url,options,fetchOnline),controller.signal,
+   const {collections,degraded}=await lookupArtworkCollections(ids,url=>catalogFetch(url,options,fetchOnline),controller.signal,
     ()=>live()&&online(),()=>{nextRequest=Math.max(nextRequest,Date.now()+60000);});
+   collectionLookupDegraded=degraded;
    if(!live())return {state:"transient"};
    const selected=findPlayerArtwork(data,q,exact?201:50,collections);
    if(selected===invalid)return {state:'miss'};
@@ -270,7 +274,12 @@ export class PlayerArtworkProvider {
    if(!['image/png','image/jpeg','image/webp'].includes(mime)){void image.body?.cancel().catch(()=>{});return {state:'miss'} as ProviderOutcome;}
    let raw:Uint8Array;try{raw=await bytes(image,MAX_ARTWORK_BYTES,controller.signal);}catch{return {state:'transient'} as ProviderOutcome;}
    if(!live())return {state:'transient'} as ProviderOutcome;
-   try{const validated=await validateArtwork(new Blob([new Uint8Array(raw)],{type:mime}));if(!live())return {state:'transient'} as ProviderOutcome;return {state:'hit',album:match.album,image:validated} as ProviderOutcome;}
+   try{
+    const validated=await validateArtwork(new Blob([new Uint8Array(raw)],{type:mime}));
+    if(!live())return {state:'transient'};
+    if(collectionLookupDegraded)return {state:'hit',album:match.album,image:validated,collectionLookupDegraded:true};
+    return {state:'hit',album:match.album,image:validated};
+   }
    catch{return {state:'transient'} as ProviderOutcome;}
   })().catch(()=>({state:'transient'} as ProviderOutcome));
   const outcome=Promise.race([task,new Promise<ProviderOutcome>(resolve=>{const stopped=()=>resolve({state:'transient'});if(controller.signal.aborted)stopped();else controller.signal.addEventListener('abort',stopped,{once:true});})]);

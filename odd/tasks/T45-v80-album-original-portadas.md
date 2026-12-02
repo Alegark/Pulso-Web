@@ -46,3 +46,18 @@ La captura del propietario muestra dos resultados de iTunes `/search?entity=song
 Engram de entrada, en solo lectura, verificó proyecto, contenido completo, byte count y SHA-256 de 39/39 archivos ODD. La batería completa de publicación de 16 suites por motor, CodeRabbit CLI, revisión independiente, sincronización de Engram, PR y publicación de v80 siguen **PENDIENTES / NO EJECUTADAS**. La aceptación física corresponde al propietario y sigue **PENDIENTE / NO EJECUTADA**.
 
 En /data había 7 748 378 624 bytes libres al inicio, 7 727 280 128 antes de limpiar y 7 739 002 880 después. Se retiraron 11 546 726 bytes de artefactos medidos, 11 166 924 de `dist/` y 379 802 de `.local/tmp/v80-r1/`. El espacio libre aumentó 11 722 752 bytes durante la limpieza. `.local/browser-tests/` estaba ausente. Se conservaron los informes de V78 y T26 en `.local/test-evidence/` y el informe del primer V75 en `.local/tmp/v75-covers/R1-report.json` para documentar el timeout.
+
+## Ronda 2 — revisiones privadas (CodeRabbit CLI y revisión independiente)
+
+- **Revisión independiente (`gemini-4-neon` medio, solo lectura sobre `2232bd4..991b4a4`):** `Seguro avanzar` (0 Bloqueantes, 0 Altos, 0 Medios, 0 Bajos, 1 Nit: deduplicar y acotar `ids` a 20 dentro de `lookupArtworkCollections`).
+- **Revisión profunda local en privado con CodeRabbit CLI (`--agent --deep --base-commit 2232bd4`, sin comentarios en GitHub):** 0 Critical, **1 Major** (`markChecked` en `src/library/artwork-prefetch.ts` sellaba `compilation:<key>` con `MAX_SAFE_INTEGER` aunque `lookupArtworkCollections` hubiera degradado por 429/503/red).
+
+## Ronda 3 — cierre de hallazgos y batería completa PASS
+
+- Cerrados el **Major** de CodeRabbit (`lookupArtworkCollections` devuelve `{ collections, degraded }`, `ProviderOutcome` expone `collectionLookupDegraded?: true` y `ArtworkPrefetcher` no persiste `markChecked` cuando `collectionLookupDegraded` es verdadero, con prueba unitaria de recuperación tras `503` → `200` → recarga con `0` peticiones) y el **Nit** de la revisión independiente (deduplicación y tope de 20 enteros seguros dentro de `lookupArtworkCollections`).
+- `npm run check`: **PASS** (`1.195/1.195` unitarias, `89/89` servidor, `10/10` Python); `typecheck:tests`, `build`, `test:browser` y `git diff --check`: **PASS**.
+- Matrices de navegador: **Chromium 16/16 PASS**, **WebKit 16/16 PASS**.
+- Integración: `check-v80-original-album-artwork.mjs` **4/4 ×2 PASS**, `check-v79-download-uncertain-recovery.mjs` **8/8 PASS**, `check-v78-album-artwork-and-lockscreen.mjs` **6/6 PASS**, `check-v75-covers-main.mjs` **2/2 PASS**, `check-v77-account-and-artwork.mjs` **8/8 PASS**.
+- `check-persistent-cache-main.mjs`: en la primera pasada WebKit dio 14/14 y Chromium 13/14 por C05 (`7` peticiones en el servidor con `0` bytes, `0` imágenes y `0` intentos en la página offline durante el cierre de la página anterior); al repetir sobre el mismo árbol limpio dio **28/28 PASS** (`14/14` Chromium y `14/14` WebKit, `reopen-offline` con `requests: 0, attempts: 0, count: 30` en ambos motores).
+- Limpieza: retirados `dist/`, `.local/browser-tests/`, `.local/tmp/v80-r3/` (`15.562.681` bytes) y carpetas temporales de evidencia T26.
+- Pendientes: revisión independiente final sobre el delta (Ronda 4), publicación Cloudflare + verificación pública + sincronización Engram + PR (Ronda 5) y las **16 pruebas físicas de iPhone** de `docs/guides/IPHONE-ACEPTACION.md` (**PENDIENTES / NO EJECUTADAS**).

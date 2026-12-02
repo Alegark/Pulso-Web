@@ -50,7 +50,7 @@ export async function searchArtwork(query:string,signal:AbortSignal):Promise<unk
   const raw=await limited(r,1048576,controller.signal);const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw)) as unknown;if(controller.signal.aborted)return null;
   if(data&&typeof data==="object"){
    const ids=competingSongCollectionIds(data);
-   const collections=await lookupArtworkCollections(ids,url=>fetchResponse(url,controller.signal),controller.signal,
+   const {collections}=await lookupArtworkCollections(ids,url=>fetchResponse(url,controller.signal),controller.signal,
     ()=>!controller.signal.aborted&&online(),()=>{nextSearch=Math.max(nextSearch,Date.now()+60000);});
    if(controller.signal.aborted)return null;
    annotateArtworkCollections(data,collections);

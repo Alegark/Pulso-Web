@@ -271,15 +271,15 @@ export class ArtworkPrefetcher {
     };
     if(outcome.state==="hit"){
      if(refreshCompilation&&isCompilationAlbumName(outcome.album)){
-      await markChecked();
+      if(!outcome.collectionLookupDegraded)await markChecked();
       if(missingAliases.length){const existing=await this.cache.peekProvider(job.key);if(existing)await this.cache.saveProviderAliases(existing.album,await validateArtwork(existing.blob),missingAliases);}
-      this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;}
+      this.done.set(job.key,outcome.collectionLookupDegraded?'hit':'cached');this.retryAt.delete(job.key);continue;}
      const present=await this.cache.matchingProviderKeys(job.aliasKeys);
      const aliases=job.aliasKeys.filter(alias=>alias.startsWith('[')||!present.has(alias));
      if(!this.current())return;
      const saved=await this.cache.saveProvider(job.key,outcome.album,outcome.image,aliases);
      if(!saved)return;
-     if(job.query.album===null&&job.query.editionId===undefined)await markChecked();
+     if(!outcome.collectionLookupDegraded&&job.query.album===null&&job.query.editionId===undefined)await markChecked();
      this.written+=1+aliases.length;this.done.set(job.key,'hit');this.retryAt.delete(job.key);continue;
     }
     if(outcome.state==='miss'){
