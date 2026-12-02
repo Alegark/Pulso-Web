@@ -16,7 +16,7 @@ try{
  for(const [engine,launcher] of [['chromium',chromium],['webkit',webkit]]){
   const browser=engine==='chromium'?await launcher.launch({headless:true,executablePath:'/usr/bin/chromium',chromiumSandbox:true}):null;const context=browser?await browser.newContext({serviceWorkers:'block'}):await launcher.launchPersistentContext(resolve(ws.dir,'profile-webkit'),{headless:true,serviceWorkers:'block'});let page;
   try{
-   await context.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.goto(origin);await page.waitForFunction(()=>!!window.v78Priority,undefined,{timeout:5000}).catch(()=>{throw Error('fixture: '+errors.join('; '));});await page.evaluate(()=>window.v78Priority.seed());
+   await context.route(/^https?:\/\//,r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.goto(origin);await page.waitForFunction(()=>!!window.v78Priority,undefined,{timeout:5000}).catch(()=>{throw Error('fixture: '+errors.join('; '));});await page.evaluate(()=>window.v78Priority.seed());
    const before=imageRequests;assert.equal(await page.evaluate(()=>window.v78Priority.prefetchManual()),0,'manual visible y oculta no disparan precarga');
    await page.evaluate(()=>window.v78Priority.render());
    async function color(selector){return page.locator(selector).evaluate(img=>{const c=document.createElement('canvas');c.width=c.height=1;const ctx=c.getContext('2d');ctx.drawImage(img,0,0,1,1);return [...ctx.getImageData(0,0,1,1).data];});}

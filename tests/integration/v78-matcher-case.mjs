@@ -4,9 +4,13 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {resolve,extname} from 'node:path';
 import {chromium,webkit} from 'playwright-core';
+import {build} from 'vite';
+import tailwindcss from '@tailwindcss/vite';
+import {createTestWorkspace} from './test-workspace.mjs';
 import {installRequiredAccountFixture} from './required-account-fixture.mjs';
 
-const site=resolve('dist'),png=await readFile(resolve('public/icons/pulso-192.png'));
+const ws=await createTestWorkspace('v78-matcher'),site=resolve(ws.dir,'bundle');
+const png=await readFile(resolve('public/icons/pulso-192.png'));
 const rows=[
  {title:'Every Breath You Take',artist:'The Police',albums:['Greatest Hits','The Police (Remastered)','Synchronicity (Remastered 2003)'],chosen:'Synchronicity (Remastered 2003)'},
  {title:'Purple Rain',artist:'Prince',performer:'Prince & The Revolution',albums:['The Hits','Purple Rain'],chosen:'Purple Rain'},
@@ -18,17 +22,18 @@ const tracks=rows.map((r,i)=>({id:`0000000${i+1}-1111-4111-8111-111111111111`,ti
 const localTracks=[1,2].map(n=>({id:`0000000${n+5}-1111-4111-8111-111111111111`,title:`Local ${n}`,artist:'Artista local',album:'Álbum local',duration:45,favorite:false,inLibrary:true,createdAt:'2026-11-17T00:00:00Z',localAlbum:null,catalog:{source:'itunes',id:`itunes:777:1:${n}:10${n}`,title:`Local ${n}`,artist:'Artista local',album:'Álbum local',duration:45}}));
 const document={version:1,tracks:[...tracks,...localTracks],playlists:[{id:'00000050-1111-4111-8111-111111111111',name:'T43 synthetic',entries:tracks.map((t,i)=>({id:`0000006${i}-1111-4111-8111-111111111111`,trackId:t.id}))}]};
 const server=createServer(async(req,res)=>{try{const path=new URL(req.url,'http://localhost').pathname,file=resolve(site,'.'+(path==='/'?'/index.html':path));if(!file.startsWith(site+'/'))throw Error('path');const bytes=await readFile(file);res.writeHead(200,{'content-type':({'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json'})[extname(file)]??'application/octet-stream','cache-control':'no-store'});res.end(bytes);}catch{res.writeHead(404);res.end();}});
-await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin=`http://127.0.0.1:${server.address().port}`,results=[];
 try{
+ await build({configFile:false,plugins:[tailwindcss()],logLevel:'error',build:{outDir:site}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin=`http://127.0.0.1:${server.address().port}`,results=[];
  for(const [engine,launcher] of [['chromium',chromium],['webkit',webkit]]){
   const browser=await launcher.launch(engine==='chromium'?{executablePath:'/usr/bin/chromium',headless:true,chromiumSandbox:true}:{headless:true});let context;
   try{
    context=await browser.newContext({serviceWorkers:'block'});await installRequiredAccountFixture(context,origin);
-   await context.route('**/*',route=>{const u=new URL(route.request().url());return u.origin===origin||u.protocol==='blob:'?route.fallback():route.abort();});
+   await context.route(/^https?:\/\//,route=>{const u=new URL(route.request().url());return u.origin===origin||u.protocol==='blob:'?route.fallback():route.abort();});
    await context.route(origin+'/seed',r=>r.fulfill({contentType:'text/html',body:'<title>seed</title>'}));
    await context.route(origin+'/catalog-config.json',r=>r.fulfill({json:{version:1,itunes:true,artwork:true}}));
    let release;const gate=new Promise(resolve=>{release=resolve;});
-   await context.route(origin+'/catalog/itunes/**',async r=>{const u=new URL(r.request().url());if(u.pathname.endsWith('/lookup'))return r.fulfill({json:{resultCount:0,results:[]}});await gate;const term=u.searchParams.get('term')??'',item=rows.find(row=>term.startsWith(row.title));const matches=item?item.albums.map((album,i)=>({wrapperType:'track',kind:'song',trackName:item.resultTitle??item.title,artistName:item.performer??item.artist,collectionArtistName:item.performer??item.artist,collectionName:album,collectionId:1000+rows.indexOf(item)*10+i,trackId:2000+rows.indexOf(item),trackTimeMillis:45000,releaseDate:album==='The Police (Remastered)'?'1983-01-01T00:00:00Z':'1983-05-30T00:00:00Z',artworkUrl100:`https://is1-ssl.mzstatic.com/image/thumb/Music/t43/${1000+rows.indexOf(item)*10+i}/100x100bb.png`})):[];return r.fulfill({json:{resultCount:matches.length,results:matches}});});
+   await context.route(origin+'/catalog/itunes/**',async r=>{const u=new URL(r.request().url());if(u.pathname.endsWith('/lookup'))return r.fulfill({json:{resultCount:0,results:[]}});await gate;const term=u.searchParams.get('term')??'',item=rows.find(row=>term.startsWith(row.title));const matches=item?item.albums.map((album,i)=>({wrapperType:'track',kind:'song',trackName:item.resultTitle??item.title,artistName:item.performer??item.artist,collectionArtistName:item.artist,collectionName:album,collectionId:1000+rows.indexOf(item)*10+i,trackId:2000+rows.indexOf(item),trackTimeMillis:45000,releaseDate:album==='The Police (Remastered)'?'1983-01-01T00:00:00Z':'1983-05-30T00:00:00Z',artworkUrl100:`https://is1-ssl.mzstatic.com/image/thumb/Music/t43/${1000+rows.indexOf(item)*10+i}/100x100bb.png`})):[];return r.fulfill({json:{resultCount:matches.length,results:matches}});});
    const imageUrls=[];await context.route(origin+'/catalog/artwork**',r=>{imageUrls.push(new URL(r.request().url()).searchParams.get('u')??'');return r.fulfill({body:png,contentType:'image/png'});});
    let cloud={accountId,revision:1,document};await context.route(origin+'/api/account-library',async r=>{if(r.request().method()!=='GET'){const input=r.request().postDataJSON();cloud={accountId,revision:cloud.revision+1,document:input.document};}await r.fulfill({json:cloud});});
    await context.route(origin+'/telegram-config.json',r=>r.fulfill({json:{}}));
@@ -48,4 +53,4 @@ try{
   }finally{await context?.close();await browser.close();}
  }
  console.log(results.join('\n'));
-}finally{await new Promise(resolve=>server.close(resolve));}
+}finally{if(server.listening)await new Promise(resolve=>server.close(resolve));await ws.cleanup();}

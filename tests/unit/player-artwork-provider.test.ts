@@ -127,6 +127,7 @@ test('T41 · elige la publicación original y desempata por relevancia',()=>{
 test('T41 · sin álbum descarta recopilatorios, créditos de colección, versiones y truncados',()=>{
  const query={...q,durationSeconds:null};
  for(const results of [
+  [{...row,collectionArtistName:'Various Artists'}, {...row,collectionId:2,collectionArtistName:'Various Artists'}],
   [{...row,artistName:'Someone else',collectionArtistName:q.artist}],
   [{...row,trackName:'Song (Remix)'}],
  ])assert.equal(selectPlayerArtwork(data(results),query),null);
@@ -190,7 +191,7 @@ test('T43 · álbumes de estudio, remasterizaciones y créditos',()=>{
   ['Wish You Were Here','Pink Floyd','Wish You Were Here','Pink Floyd','Wish You Were Here','Echoes: The Best of Pink Floyd'],
  ];
  for(const [title,artist,trackName,artistName,album,compilation] of cases){
-  const base={...row,trackName,artistName,collectionArtistName:artistName,releaseDate:'1975-01-01'};
+  const base={...row,trackName,artistName,collectionArtistName:artist,releaseDate:'1975-01-01'};
   const studio={...base,collectionName:album,collectionId:1};
   const hits={...base,collectionName:compilation,collectionId:2,releaseDate:'2000-01-01'};
   assert.equal(selectPlayerArtwork(data([studio,hits]),{title,artist,album:null,durationSeconds:null})?.album,album,title);
@@ -212,4 +213,15 @@ test('v78 prefers plain recording, named studio album and standard edition',()=>
  assert.equal(pick('The Police','Every Breath You Take',[candidate('The Police','Every Breath You Take','The Police (Remastered)',1,254,'1983-01-06'),candidate('The Police','Every Breath You Take','Greatest Hits',2,254,'1992-01-01'),candidate('The Police','Every Breath You Take','Synchronicity',3,254,'1983-05-30')]),'Synchronicity');
  assert.equal(pick('Pink Floyd','Wish You Were Here',[candidate('Pink Floyd','Wish You Were Here (feat. Stéphane Grappelli)','Other',4,370,'1974-01-01'),candidate('Pink Floyd','Wish You Were Here','Wish You Were Here',5,338,'1975-01-01')]),'Wish You Were Here');
  assert.equal(pick('The Weeknd','Starboy',[candidate('The Weeknd','Starboy (feat. Daft Punk)','Starboy (Deluxe)',6,230,'2016-01-01'),candidate('The Weeknd','Starboy (feat. Daft Punk)','Starboy',7,230,'2016-01-02')]),'Starboy');
+});
+
+
+test('ediciones base tienen orden transitivo y feat remasterizado no gana al original',()=>{
+ const query={...q,durationSeconds:100};
+ const xdeluxe={...row,collectionName:'X (Deluxe)',collectionId:11,releaseDate:'1982-01-01'};
+ const y={...row,collectionName:'Y',collectionId:12,releaseDate:'1985-01-01'};
+ const x={...row,collectionName:'X',collectionId:13,releaseDate:'2001-01-01'};
+ for(const rows of [[xdeluxe,y,x],[x,y,xdeluxe],[y,xdeluxe,x]])assert.equal(selectPlayerArtwork(data(rows),query)?.album,'Y');
+ const featured={...row,trackName:'Song (Live) (feat. Guest) (2015 Remaster)',collectionName:'Featured',collectionId:14,releaseDate:'1980-01-01'};
+ assert.equal(selectPlayerArtwork(data([featured,y]),query)?.album,'Y');
 });

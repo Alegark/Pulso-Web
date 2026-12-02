@@ -457,3 +457,24 @@ test('T42 · lectura local por lote respeta portadas manuales listas y omitidas'
  const prefetcher=new ArtworkPrefetcher({cache,provider,readLocalBatch:async ids=>{calls++;assert.deepEqual(ids,['ready','hidden']);return new Map([['ready',{state:'ready' as const,manual:true}],['hidden',{state:'omitted' as const,manual:true}]]);},fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
  try{prefetcher.schedule([job(99,{trackIds:['ready','hidden']})]);await prefetcher.resume();assert.equal(calls,1);assert.equal(provider.calls,0);}finally{prefetcher.dispose();cache.retire();}
 });
+
+
+test('recopilatorio comprobado una vez conserva alias y respeta identidad explícita',async()=>{
+ const originalBitmap=globalThis.createImageBitmap;globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
+ const stored=new Map<string,ProviderMiss>(),cache=new PlayerArtworkCache();
+ cache.providerMisses=async keys=>new Map([...stored].filter(([key])=>keys.has(key)));
+ cache.saveProviderMiss=async(key,value)=>{stored.set(key,value);};
+ const provider=fakeProvider(()=>({state:'hit',album:'Greatest Hits',image}));
+ const q:PlayerArtworkQuery={title:'Song',artist:'Artist',album:null,durationSeconds:100};
+ const first=job(999,{query:q,aliasKeys:['alias']});
+ const open=()=>new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded()});
+ let prefetcher=open();
+ try{
+  await cache.saveProvider(first.key,'Greatest Hits',image);prefetcher.schedule([first]);await prefetcher.resume();
+  assert.equal(provider.calls,1);assert.ok(await cache.peekProvider('alias'));
+  prefetcher.dispose();prefetcher=open();prefetcher.schedule([first]);await prefetcher.resume();assert.equal(provider.calls,1);
+  for(const explicit of [{...q,album:'Greatest Hits'},{...q,editionId:3,trackId:4}]){
+   prefetcher.dispose();prefetcher=open();prefetcher.schedule([{...first,query:explicit}]);await prefetcher.resume();assert.equal(provider.calls,1);
+  }
+ }finally{prefetcher.dispose();cache.retire();globalThis.createImageBitmap=originalBitmap;}
+});

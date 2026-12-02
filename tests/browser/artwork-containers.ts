@@ -194,8 +194,12 @@ for(const repetitions of [2,500])await check(`${88*repetitions} chunks AAC propi
  assert(Math.abs(r.track.duration-4.046439909297052*repetitions)<0.00001,`duration ${r.track.duration}`);
  const metadata=await parseBlob(await audioMetadataView(file,'audio/mp4'),{duration:true,skipCovers:true,maxMemoryAllocation:MAX_ID3_BYTES,maxMetadataEntries:MAX_AUDIO_TABLE_ENTRIES});
  assert(metadata.format.codec?.includes('AAC')&&Math.abs(metadata.format.duration!-r.track.duration)<.00001,'codec/duración AAC detectados');
- const audio=new Audio(),url=URL.createObjectURL(file);audio.src=url;audio.muted=true;
- try{try{await audio.play();}catch(e){throw new Error(`play: ${String(e)}`);}await new Promise<void>((resolve,reject)=>{
+ const audio=new Audio();let url:string|undefined,registered=false;
+ // Large files use loopback HTTP Range to avoid WebKitGTK BlobResourceHandle/queue2 failures.
+ if(file.size>2*1024*1024){try{const response=await fetch('/__test-media',{method:'POST',headers:{'Content-Type':'audio/mp4'},body:file});if(response.ok){url=await response.text();registered=true;}}catch{/* Outside the runner, retain blob playback. */}}
+ url??=URL.createObjectURL(file);audio.src=url;audio.muted=true;
+ try{await audio.play();
+ await new Promise<void>((resolve,reject)=>{
   const timeout=setTimeout(()=>reject(new Error('decode timeout')),5000);
   const done=()=>{if(audio.currentTime>0.1){clearTimeout(timeout);audio.removeEventListener('timeupdate',done);resolve();}};
   audio.addEventListener('timeupdate',done);audio.onerror=()=>{clearTimeout(timeout);reject(new Error('decode error'));};
@@ -206,7 +210,7 @@ for(const repetitions of [2,500])await check(`${88*repetitions} chunks AAC propi
   const done=()=>{if(!audio.seeking&&audio.readyState>=2&&audio.currentTime>target+.1){clearTimeout(timeout);audio.removeEventListener('timeupdate',done);resolve();}};
   audio.addEventListener('timeupdate',done);audio.currentTime=target;
  });assert(Math.abs(audio.currentTime-target)<1,'seek cerca del final');
- }finally{audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url);}
+ }finally{audio.pause();audio.removeAttribute('src');audio.load();if(registered)await fetch(url,{method:'DELETE'});else URL.revokeObjectURL(url);}
  assert((await verifiedAsset(r.track.assetId,true))?.sha256===await hash(file),'hash original');
  detail=` [${file.size} bytes; codec ${metadata.format.codec}; duración ${r.track.duration}; seek final; ${(performance.now()-started).toFixed(0)} ms]`;
 });

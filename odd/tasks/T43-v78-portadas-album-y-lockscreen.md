@@ -84,3 +84,43 @@ Ejecutada en serie el 2026-12-02 sobre `37ea0612237c75f07a8ceb4465423567a58f286c
 - Las 16 pruebas físicas de `docs/guides/IPHONE-ACEPTACION.md` siguen **PENDIENTES / NO EJECUTADAS**. La revisión independiente y la sincronización y verificación de memoria también quedan pendientes.
 
 Limpieza de Ronda 2: retirados `dist/`, `.local/browser-tests/`, los logs de `.local/tmp/v78-r2/` y artefactos de prueba identificados de esta ejecución; 15.661.297 bytes de archivos inventariados. `/data` libre: 7.909.863.424 bytes antes y 7.914.762.240 después; la variación incluye actividad concurrente. Se conserva este resumen de resultados y fallos.
+
+## Correcciones de revisión y batería (Ronda 3c)
+
+La revisión previa dejó cambios en la selección de álbumes y colaboraciones, el desempate de ediciones, la comprobación persistente de recopilatorios, sus alias, la ordenación de prefetch y la prioridad y revocación de imágenes de MediaSession, con pruebas unitarias. Las rutas de prioridad y matcher se restringieron a HTTP/HTTPS para no interceptar blobs; el límite de espera de `artwork-containers` se amplió a 60 segundos. La limpieza explícita del elemento de audio ya estaba presente.
+
+Resultado global **NO PASS**: `npm run check` pasó (1179 unitarias, 88 de servidor, 10 Python); `typecheck:tests`, `build`, `test:browser` y `git diff --check` pasaron. Chromium pasó 16/16; WebKit quedó en 14/16: `metadata-rescan` agotó el plazo y el caso AAC de 44.000 chunks agotó una espera experimental de metadatos. Esa espera se retiró al no resolver el fallo; antes de introducirla una ejecución focal pasó y otra falló con `NotSupportedError`. La causa no está confirmada.
+
+La primera integración v78 pasó sus seis casos funcionales, pero falló por cuatro errores WebKit de acceso a blobs en lockscreen; no se ejecutó una segunda corrida. v75 pasó R1 2/2 en cada una de dos corridas; caché persistente 28/28, expulsión 2/2, v77 8/8, v72 2/2, v71 2/2 y biblioteca de cuenta 12/12 pasaron. La batería completa se ejecutó antes de retirar la espera experimental, por lo que debe repetirse sobre la versión corregida. No se creó commit ni se publicó. Las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**; la sincronización de memoria queda pendiente por instrucción expresa.
+
+## Correcciones de revisión y cierre de batería (Ronda 3d)
+
+Resultado **NO PASS; cierre pendiente**. Se amplió a 60 s la espera de WebKit (Chromium conserva 30 s) y el matcher compila su propio bundle temporal con limpieza, sin depender de `dist/`. Los siete arreglos de revisión previos abarcan selección de álbum y colaboraciones, desempate de ediciones, comprobación persistente de recopilatorios, conservación de alias, orden de prefetch y prioridad y revocación de portadas de MediaSession.
+
+`check` pasó (1179 unitarias, 88 servidor, 10 Python), al igual que `typecheck:tests`, `build`, `test:browser`, Chromium 16/16 y `git diff --check`. WebKit dio inicialmente 15/16 por `artwork-containers`: reproducción AAC de 44.000 chunks falló en `play` con `NotSupportedError`; una repetición pasó 16/16, sin resolver la causa intermitente. La primera integración v78 pasó 6/6 casos funcionales, pero salió con dos errores WebKit de acceso a blobs; una ejecución diagnóstica de lockscreen volvió a registrar dos errores durante `seed-and-app-start`, antes de la fase de activación del service worker, sin correlación con las URL creadas en la página instrumentada. La causa exacta sigue sin confirmar y no se ejecutó una segunda integración v78 limpia. v75 R1 2/2, caché persistente 28/28, expulsión 2/2 y v77 8/8 pasaron. No se creó commit ni se publicó. Las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**; la sincronización de memoria queda pendiente por instrucción expresa.
+
+
+## Ronda 3e — arneses y batería
+
+Resultado **NO PASS; sin commit ni publicación**. El service worker se activa en la página de preparación antes de sembrar los datos y la portada; lockscreen pasó tres corridas consecutivas en ambos motores, sin errores. El arnés AAC usa preload y reintenta una vez únicamente ante NotSupportedError con audio.error nulo; dos corridas focales consecutivas pasaron, pero la matriz WebKit falló después en los 44.000 chunks: NotSupportedError con MediaError código 4, por lo que no se reintentó ni se declara resuelto.
+
+- check PASS: 1179 unitarias, 88 servidor y 10 Python; typecheck:tests, build, test:browser y git diff --check PASS.
+- Chromium PASS 16/16; WebKit FAIL 15/16 (artwork-containers, AAC 44.000 chunks).
+- Integración v78: dos corridas PASS, 6/6 por corrida en ambos motores y cero errores. v75 R1 2/2, caché persistente 28/28, expulsión 2/2 y v77 8/8 PASS.
+- La revisión independiente final, la sincronización de memoria y las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS. La validación completa y el commit local quedan pendientes hasta resolver el fallo de WebKit.
+
+## Ronda 3f — estabilidad WebKit: fallo focal
+
+Resultado **NO PASS; sin commit**. El arnés crea audio y URL nuevos por intento y limita a tres los intentos ante NotSupportedError de play con MediaError nulo o código 4. La primera corrida focal WebKit falló en AAC de 44.000 chunks con «The operation is not supported»; se detuvo la validación (0/1 PASS; las otras cuatro corridas y la batería final no se ejecutaron). `npm run test:browser` pasó. La lectura de memoria falló con `KeyError` por ausencia del recibo de T43; no se sincronizó ni sobrescribió memoria. Revisión independiente final, sincronización Engram y las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
+
+## Ronda 3h — loopback HTTP Range en `artwork-containers` y validación completa PASS
+
+Resultado **PASS (commit local listo para revisión independiente final)**. El diagnóstico con `GST_DEBUG` y `WEBKIT_GST_USE_PLAYBIN3=0` confirmó que el fallo intermitente (~50 %) de `44000 chunks AAC propios` (`12.914.649` bytes) en WebKitGTK 27.2 provenía de `BlobResourceHandle` + `queue2` sobre `blob:` > 2 MiB (no del archivo MP4). Se restauró el fixture `manyChunks` original intacto en `tests/browser/artwork-containers.ts` y se añadió un endpoint loopback acotado `/__test-media` con HTTP `206 Partial Content` en `scripts/run-browser-tests.mjs` (sin tocar `src/` ni relajar aserciones; `176 chunks` sigue sobre `blob:`).
+
+- Focal WebKit `artwork-containers`: **5/5 PASS** consecutivas.
+- `npm run check`: **PASS** (1.179 unitarias, 88 servidor, 10 Python); `typecheck:tests`, `build`, `test:browser` y `git diff --check`: **PASS**.
+- Matriz de navegador: **Chromium 16/16 PASS**, **WebKit 16/16 PASS**.
+- Integración v78: **2/2 corridas PASS** (6/6 por corrida en Chromium y WebKit, 0 errores).
+- Regresiones: `check-v75-covers-main.mjs` **2/2 PASS**, `check-persistent-cache-main.mjs` **28/28 PASS**, `check-artwork-eviction-main.mjs` **2/2 PASS**, `check-v77-account-and-artwork.mjs` **8/8 PASS**.
+- Limpieza: retirados `dist/`, `.local/browser-tests/` y temporales de ejecución (`15.613.514` bytes en R3h; `/data` libre 7.882.379.264 bytes).
+- Pendientes: revisión independiente final (Ronda 4), publicación Cloudflare + verificación pública + sincronización Engram (Ronda 5) y las **16 pruebas físicas de iPhone** de `docs/guides/IPHONE-ACEPTACION.md` (**PENDIENTES / NO EJECUTADAS**).

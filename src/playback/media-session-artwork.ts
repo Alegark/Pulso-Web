@@ -34,7 +34,7 @@ export class MediaSessionArtworkWindow {
   await Promise.all([...keep].map(async id=>{
    try{
     const blob=await resolver(id);if(generation!==this.generation)return;
-    const old=this.entries.get(id);if(!blob){if(old){if('image' in old)URL.revokeObjectURL(old.image.src);this.entries.delete(id);onReady?.();}return;}
+    const old=this.entries.get(id);if(!blob){if(old){this.entries.delete(id);onReady?.();if('image' in old)URL.revokeObjectURL(old.image.src);}return;}
     if(blob==='hidden'){if(old&&'hidden' in old)return;this.entries.set(id,{hidden:true});onReady?.();if(old&&'image' in old)URL.revokeObjectURL(old.image.src);return;}
     if(old&&'blob' in old&&old.blob===blob)return;
     const image={src:URL.createObjectURL(blob),type:blob.type};this.entries.set(id,{blob,image});
@@ -47,7 +47,7 @@ export class MediaSessionArtworkWindow {
 /** Resolve the first synchronous metadata write without bypassing an explicit hide. */
 export function mediaSessionImages(window:MediaSessionArtworkWindow,id:string,current:MediaImage|undefined,readCached:()=>Blob|undefined):MediaImage[]{
  let entry=window.get(id);if(entry&&'hidden' in entry)return [];
- let image=entry?.image??current;
+ let image=current??entry?.image;
  if(!entry&&!image){const blob=readCached();if(blob){entry=window.fallback(id,blob);if('image' in entry)image=entry.image;}}
  return image?[image]:[];
 }

@@ -135,3 +135,12 @@ test('la primera metadata de B usa portada precalentada y una ocultación no con
  try{const window=new MediaSessionArtworkWindow(),a=new Blob(['a']),b=new Blob(['b']);await window.retain(['a','b','hidden'],async id=>id==='hidden'?'hidden':id==='a'?a:b);const cached=()=>{reads++;return b;};const writes=[{title:'A',artwork:mediaSessionImages(window,'a',undefined,cached)},{title:'B',artwork:mediaSessionImages(window,'b',undefined,cached)}];assert.equal(writes[1].artwork.length,1);assert.equal(writes[1].artwork[0].src,'blob:metadata-2');assert.deepEqual(mediaSessionImages(window,'hidden',undefined,cached),[]);assert.equal(reads,0);window.clear();}
  finally{URL.createObjectURL=create;URL.revokeObjectURL=revoke;}
 });
+
+
+test('la imagen activa prevalece sobre la precalentada excepto al ocultar',async()=>{
+ const {MediaSessionArtworkWindow,mediaSessionImages}=await import('../../src/playback/media-session-artwork.ts');
+ const window=new MediaSessionArtworkWindow();await window.retain(['hidden'],async()=> 'hidden');
+ const current={src:'blob:live'};assert.deepEqual(mediaSessionImages(window,'hidden',current,()=>undefined),[]);
+ await window.retain(['track'],async()=>new Blob(['embedded']));
+ assert.deepEqual(mediaSessionImages(window,'track',current,()=>undefined),[current]);window.clear();
+});

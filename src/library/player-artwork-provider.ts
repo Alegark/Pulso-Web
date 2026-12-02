@@ -62,7 +62,7 @@ function findPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit:number):Playe
  if(!data||typeof data!=='object'||Array.isArray(data))return invalid;
  const d=data as Record<string,unknown>;
  if(!Array.isArray(d.results)||d.results.length>limit||d.resultCount!==d.results.length)return invalid;
- const matches: {id:number;album:string;url:string;released:number;duration:number;compilation:boolean;featured:boolean;index:number}[]=[];
+ const matches: {id:number;album:string;url:string;released:number;duration:number;compilationName:boolean;variousArtists:boolean;featured:boolean;index:number}[]=[];
  for(const [index,item] of d.results.entries()){
   if(!item||typeof item!=='object'||Array.isArray(item))return invalid;
   const r=item as Record<string,unknown>;
@@ -82,7 +82,7 @@ function findPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit:number):Playe
   const date=typeof r.releaseDate==='string'?Date.parse(r.releaseDate):NaN;
   matches.push({id:r.collectionId as number,album:r.collectionName,url,released:Number.isFinite(date)?date:Infinity,
    duration:typeof r.trackTimeMillis==='number'?r.trackTimeMillis:NaN,
-   compilation:isCompilationAlbum(r.collectionName)||typeof r.collectionArtistName==='string'&&!!r.collectionArtistName.trim()&&artist(r.collectionArtistName)!==artist(q.artist)&&artist(r.collectionArtistName)!==artist(r.artistName),featured:collaboration.test(r.trackName),index});
+   compilationName:isCompilationAlbum(r.collectionName),variousArtists:typeof r.collectionArtistName==='string'&&!!r.collectionArtistName.trim()&&artist(r.collectionArtistName)!==artist(q.artist),featured:collaboration.test(studioTitle(r.trackName)),index});
  }
  if(!matches.length)return undefined;
  const chooseEdition=q.album===null&&q.editionId===undefined;
@@ -91,19 +91,32 @@ function findPlayerArtwork(data:unknown,q:PlayerArtworkQuery,limit:number):Playe
  const special=(album:string)=>/[\[(](?:super deluxe|deluxe|expanded|anniversary)\b/iu.test(album);
  const base=(album:string)=>clean(album.replace(/\s*[\[(](?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|super deluxe.*|deluxe.*|expanded.*|anniversary.*)[\])]\s*$/iu,''));
  let candidates=matches;
+ let eligible=matches;
  if(chooseEdition){
   const plain=candidates.filter(m=>!m.featured);if(plain.length)candidates=plain;
-  const nonCompilations=candidates.filter(m=>!m.compilation);if(multipleCollections&&nonCompilations.length)candidates=nonCompilations;
+  if(multipleCollections){
+   const artistOwned=candidates.filter(m=>!m.variousArtists);if(!artistOwned.length)return null;
+   candidates=artistOwned;
+   const studio=candidates.filter(m=>!m.compilationName);if(studio.length)candidates=studio;
+  }
+  eligible=candidates;
+  const representatives=new Map<string,typeof candidates[number]>();
+  const dateOrder=(a:number,b:number)=>a===b?0:a-b;
+  for(const candidate of candidates){
+   const key=base(candidate.album),previous=representatives.get(key);
+   if(!previous||Number(special(candidate.album))-Number(special(previous.album))<0||
+    special(candidate.album)===special(previous.album)&&(dateOrder(candidate.released,previous.released)||candidate.index-previous.index)<0)representatives.set(key,candidate);
+  }
+  candidates=[...representatives.values()];
   const hasNamedAlbum=candidates.some(m=>!shortRelease(m.album)&&base(m.album)!==clean(youtubeArtist(q.artist)));
   candidates.sort((a,b)=>Number(shortRelease(a.album))-Number(shortRelease(b.album))||
    (hasNamedAlbum?Number(base(a.album)===clean(youtubeArtist(q.artist)))-Number(base(b.album)===clean(youtubeArtist(q.artist))):0)||
-   (base(a.album)===base(b.album)?Number(special(a.album))-Number(special(b.album)):0)||
-   (a.released-b.released)||Number(special(a.album))-Number(special(b.album))||a.index-b.index);
+   dateOrder(a.released,b.released)||a.index-b.index);
  }
  const first=candidates[0];
- if(q.durationSeconds===null&&candidates.some(match=>match.id!==first.id)&&
-  candidates.some(match=>!Number.isFinite(match.duration)||Math.abs(match.duration-first.duration)>5000))return null;
- if(candidates.some(m=>(!chooseEdition||m.id===first.id)&&(clean(m.album)!==clean(first.album)||m.url!==first.url)))return null;
+ if(q.durationSeconds===null&&eligible.some(match=>match.id!==first.id)&&
+  eligible.some(match=>!Number.isFinite(match.duration)||Math.abs(match.duration-first.duration)>5000))return null;
+ if(eligible.some(m=>(!chooseEdition||m.id===first.id)&&(clean(m.album)!==clean(first.album)||m.url!==first.url)))return null;
  return {album:first.album,url:first.url};
 }
 let nextRequest=0;

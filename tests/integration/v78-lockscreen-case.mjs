@@ -157,7 +157,7 @@ async function runEngine(engine,launcher,origin){
  else{context=await launcher.launchPersistentContext(resolve(ws.dir,`profile-${engine}`),{headless:true,viewport:{width:390,height:844}});}
  context.setDefaultTimeout(20000);let stage='routes';
  try{
-  await context.route('**/*',route=>{
+  await context.route(/^https?:\/\//,route=>{
    const url=new URL(route.request().url());
    if(url.origin===origin&&url.pathname==='/catalog-config.json'){report.catalog.push({engine,path:url.pathname});return route.fulfill({json:{version:1,itunes:true,artwork:true,musicbrainz:false}});}
    if(url.origin===origin&&url.pathname.startsWith('/catalog/')){
@@ -192,11 +192,12 @@ async function runEngine(engine,launcher,origin){
   await context.addInitScript(()=>Object.defineProperty(navigator,'onLine',{configurable:true,value:false}));
   await context.addInitScript(instrument);
   page=context.pages()[0]??await context.newPage();page.on('pageerror',error=>report.errors.push(`${engine}: ${error.name}: ${error.message.slice(0,240)}`));
-  stage='seed-and-app-start';await page.goto(`${origin}/seed.html`);const fixture=fixtureIds();await seedPage(page,fixture);
+  stage='seed-and-app-start';await page.goto(`${origin}/seed.html`);const fixture=fixtureIds();
+  stage='sw-controller';await page.evaluate(async()=>{await navigator.serviceWorker.register('/sw.js',{type:'module'});await navigator.serviceWorker.ready;});
+  await page.waitForFunction(()=>!!navigator.serviceWorker.controller,undefined,{timeout:20000});
+  stage='seed-cache';await seedPage(page,fixture);
   await page.evaluate(async({accountId,bytes,sha})=>{const req=indexedDB.open('pulso-web-cache-v1',1);req.onupgradeneeded=()=>{const a=req.result.createObjectStore('artwork',{keyPath:['accountId','artworkKey']});a.createIndex('by_account','accountId');a.createIndex('by_account_lru',['accountId','lastAccessedAt']);req.result.createObjectStore('catalog',{keyPath:['accountId','kind','cacheKey']}).createIndex('by_account','accountId');req.result.createObjectStore('meta',{keyPath:'accountId'});};const db=await new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});const raw=new Uint8Array(bytes),now=Date.now();await new Promise((resolve,reject)=>{const tx=db.transaction('artwork','readwrite');tx.objectStore('artwork').put({version:1,accountId,artworkKey:'provider:album:prueba sintética:cola b',providerKey:'album:prueba sintética:cola b',album:'Cola B',bytes:raw.buffer,mime:'image/png',width:192,height:192,sha256:sha,byteLength:raw.length,fetchedAt:now,lastAccessedAt:now});tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});db.close();},{accountId:fixture.accountId,bytes:[...artworkImage],sha:createHash('sha256').update(artworkImage).digest('hex')});await page.goto(origin);
   stage='shell-visible';await page.locator('.shell-nav').waitFor();
-  stage='sw-controller';await page.waitForFunction(async()=>!!navigator.serviceWorker?.controller||(await navigator.serviceWorker?.getRegistrations()??[]).some(registration=>registration.active?.state==='activated'),undefined,{timeout:20000});
-  if(!await page.evaluate(()=>!!navigator.serviceWorker?.controller)){await page.reload();await page.waitForFunction(()=>!!navigator.serviceWorker?.controller,undefined,{timeout:20000});}
   stage='startup-queue';await page.getByRole('status').filter({hasText:'Cola lista y pausada.'}).waitFor({timeout:20000});
   await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();await page.getByRole('button',{name:'Playlists',exact:true}).click();
   stage='initial-track';await page.locator('.library-grid').getByRole('button',{name:/^T37 colección activa\b/}).click();
