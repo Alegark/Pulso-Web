@@ -1,6 +1,6 @@
 # T43 — v78: portadas de álbum y pantalla bloqueada
 
-Estado: EN CURSO. Implementación y validación focal completas; faltan batería completa, revisión independiente y aceptación física. No publicar todavía.
+Estado: EN CURSO. Implementación y validación focal completas; batería completa ejecutada con fallos, revisión independiente y aceptación física pendientes. No publicar todavía.
 
 ## Causas y objetivo
 
@@ -14,7 +14,7 @@ La prioridad prevista es **Manual > Álbum iTunes/catálogo > Incrustada**; una 
 - I3: no cambiar la agrupación de álbumes ni ejecutar `enrichSpotifyPlaylist` desde prefetch.
 - Presupuesto USD 0; no se habilitan mecanismos prohibidos en SPEC §I.player o §I.background.
 - Las 16 pruebas físicas de `docs/guides/IPHONE-ACEPTACION.md` siguen **PENDIENTES / NO EJECUTADAS**; solo el propietario puede realizarlas.
-- La validación focal de esta ronda está completa; siguen pendientes la batería completa 16/16, la revisión independiente y la aceptación física del propietario.
+- La validación focal de la ronda 1c está completa; la batería completa de la ronda 2 no pasó, y siguen pendientes la revisión independiente y la aceptación física del propietario.
 
 ## Evidencia histórica de implementación parcial (antes de Ronda 1c)
 
@@ -47,3 +47,40 @@ La batería completa 16/16, la revisión independiente y las 16 pruebas físicas
 - `check-v71-lockscreen-continuity.mjs`: PASS 2/2 (Chromium y WebKit), sin errores de navegador ni destinos externos.
 
 Limpieza de Ronda 1c: se retiraron el `dist/` generado, los logs y perfiles/evidencias temporales de esta ronda, incluidos dos directorios de pruebas interrumpidas; 20.325.889 bytes aparentes inventariados. `/data` tenía 7.896.993.792 bytes disponibles al comenzar y 7.913.955.328 al finalizar la limpieza; la variación del espacio libre incluye actividad concurrente del sistema. Se conserva este resumen versionado; no se tocaron Engram, credenciales, sesiones ni datos reales.
+
+## Batería completa pre-publicación (Ronda 2)
+
+Ejecutada en serie el 2026-12-02 sobre `37ea0612237c75f07a8ceb4465423567a58f286c`. Resultado global **NO PASS**; no autoriza publicación.
+
+| Comprobación | Resultado |
+| --- | --- |
+| `npm run check` | PASS: 1176 unitarias, 88 servidor, 10 Python |
+| `npm run typecheck:tests`, `npm run build`, `git diff --check`, `npm run test:browser` | PASS (4/4) |
+| Matriz Chromium | PASS: `passed: true`, 16/16 |
+| Matriz WebKit | FAIL: `passed: false`, 15/16 |
+| `check-v78-album-artwork-and-lockscreen.mjs` | FAIL (salida 1) |
+| `check-v77-account-and-artwork.mjs` | PASS |
+| `check-v75-covers-main.mjs` | FAIL (salida 1) |
+| `check-artwork-eviction-main.mjs` | PASS |
+| `check-persistent-cache-main.mjs` | PASS |
+| `check-account-library-main.mjs` | PASS |
+| `check-startup-splash.mjs` | PASS |
+| `check-v74-logo.mjs` | PASS |
+| `check-v72-lockscreen-track-controls.mjs` | PASS |
+| `check-v71-lockscreen-continuity.mjs` | PASS |
+| `check-youtube-import.mjs` | PASS |
+| `check-spotify-import.mjs` | PASS |
+| `check-v69-album-during-download.mjs` | PASS |
+| `check-v68-continuous-and-album.mjs` | PASS |
+| `check-v67-storage-removal.mjs` | PASS |
+| `check-v66-polish.mjs` | PASS |
+| `check-ux-v65.mjs` | PASS |
+| `check-sw-media-ranges.mjs` | PASS |
+| `check-download-feedback.mjs` | PASS |
+
+- WebKit `artwork-containers`: `44000 chunks AAC propios` falló en reproducción con `play: NotSupportedError: The operation is not supported.`
+- v78: las seis comprobaciones funcionales de prioridad, matcher y lockscreen pasaron (tres por motor), pero la suite salió 1 por tres errores WebKit `Cannot load blob ... due to access control checks` en lockscreen.
+- v75: 1/2; `chromium:V75-R1` falló con `TimeoutError: page.waitForFunction: Timeout 45000ms exceeded.`; WebKit PASS.
+- Las 16 pruebas físicas de `docs/guides/IPHONE-ACEPTACION.md` siguen **PENDIENTES / NO EJECUTADAS**. La revisión independiente y la sincronización y verificación de memoria también quedan pendientes.
+
+Limpieza de Ronda 2: retirados `dist/`, `.local/browser-tests/`, los logs de `.local/tmp/v78-r2/` y artefactos de prueba identificados de esta ejecución; 15.661.297 bytes de archivos inventariados. `/data` libre: 7.909.863.424 bytes antes y 7.914.762.240 después; la variación incluye actividad concurrente. Se conserva este resumen de resultados y fallos.
