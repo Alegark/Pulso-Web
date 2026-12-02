@@ -43,7 +43,7 @@ La captura del propietario muestra dos resultados de iTunes `/search?entity=song
 | `node tests/integration/check-v77-account-and-artwork.mjs` | PASS · 4/4 Chromium y 4/4 WebKit |
 | `git diff --check` | PASS |
 
-Engram de entrada, en solo lectura, verificó proyecto, contenido completo, byte count y SHA-256 de 39/39 archivos ODD. La batería completa de publicación de 16 suites por motor, CodeRabbit CLI, revisión independiente, sincronización de Engram, PR y publicación de v80 siguen **PENDIENTES / NO EJECUTADAS**. La aceptación física corresponde al propietario y sigue **PENDIENTE / NO EJECUTADA**.
+Engram de entrada, en solo lectura, verificó proyecto, contenido completo, byte count y SHA-256 de 39/39 archivos ODD. La batería completa de publicación, las revisiones y la publicación se registran en las rondas posteriores. La aceptación física corresponde al propietario y sigue **PENDIENTE / NO EJECUTADA**.
 
 En /data había 7 748 378 624 bytes libres al inicio, 7 727 280 128 antes de limpiar y 7 739 002 880 después. Se retiraron 11 546 726 bytes de artefactos medidos, 11 166 924 de `dist/` y 379 802 de `.local/tmp/v80-r1/`. El espacio libre aumentó 11 722 752 bytes durante la limpieza. `.local/browser-tests/` estaba ausente. Se conservaron los informes de V78 y T26 en `.local/test-evidence/` y el informe del primer V75 en `.local/tmp/v75-covers/R1-report.json` para documentar el timeout.
 
@@ -61,3 +61,13 @@ En /data había 7 748 378 624 bytes libres al inicio, 7 727 280 128 antes de lim
 - `check-persistent-cache-main.mjs`: en la primera pasada WebKit dio 14/14 y Chromium 13/14 por C05 (`7` peticiones en el servidor con `0` bytes, `0` imágenes y `0` intentos en la página offline durante el cierre de la página anterior); al repetir sobre el mismo árbol limpio dio **28/28 PASS** (`14/14` Chromium y `14/14` WebKit, `reopen-offline` con `requests: 0, attempts: 0, count: 30` en ambos motores).
 - Limpieza: retirados `dist/`, `.local/browser-tests/`, `.local/tmp/v80-r3/` (`15.562.681` bytes) y carpetas temporales de evidencia T26.
 - Pendientes: revisión independiente final sobre el delta (Ronda 4), publicación Cloudflare + verificación pública + sincronización Engram + PR (Ronda 5) y las **16 pruebas físicas de iPhone** de `docs/guides/IPHONE-ACEPTACION.md` (**PENDIENTES / NO EJECUTADAS**).
+
+## Ronda 4 — revisión independiente final
+
+Revisión independiente `gemini-4-neon` medio, solo lectura sobre `2232bd4..f22d00f`: **Seguro publicar v80**, 0 Bloqueantes y 0 Altos. CodeRabbit CLI privado: 0 Critical y 1 Major, cerrado en `f22d00f` con T45-U10.
+
+## Publicación v80 (2026-12-02)
+
+Cloudflare Workers Free (USD 0) publicó código `f22d00f`, entrada `/releases/89ef8f4f8016cc75.html`, deployment `4498b25f-7889-4a8c-862e-37354dbcb91a`, versión `55e78b6e-3eb3-44d9-b6cd-12ac376da2f8` (84). MCP y HTTPS PASS: 14 bindings, 15 reglas, `observability: null`, `logpush: false`, 52 rutas estáticas, latest, meta, CSP, Turnstile y 401 anónimo; Chromium escritorio y móvil sin errores de consola o página. La primera lectura HTTPS tras el PUT devolvió el puntero anterior; la verificación posterior pasó. Manifiesto promovido: 9.893 bytes, SHA-256 `cc16a68b357a94be653b93ea101c67ef13692a62f72d9f0d4a459e53323d1169`.
+
+El GET real del relay para las dos colecciones devolvió **403**, no 200: el coordinador verificó bloqueo de Apple al egress de Cloudflare, también para un ID; la validación de lotes acepta dos IDs y rechaza inválidos y 21 IDs. El navegador consulta iTunes directamente y recibió 200. Las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**; P0-W permanece abierto.

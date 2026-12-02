@@ -1,8 +1,8 @@
 # Pendientes abiertos · 2026-11-29
 
-## Estado tras v79
+## Estado tras v80
 
-Publicada v79 (`/releases/69872a0fa8ed1baf.html`), rama `fix/v79-descargas-uncertain-y-parciales`: recuperación de descargas inciertas, limpieza de parciales y fallback de bots. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
+Publicada v80 (`/releases/89ef8f4f8016cc75.html`), rama `fix/v80-album-original-portadas`: selección de portadas del álbum original de estudio por fecha de colección. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
 
 ### Antecedentes de v76
 
