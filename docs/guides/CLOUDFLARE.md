@@ -289,3 +289,7 @@ Para publicar un commit validado en Workers Free (USD 0), usa el manifiesto prom
    ```
 
    Registra en ODD el commit, la entrada, versión y despliegue, los resultados y el SHA-256 del manifiesto promovido. Conserva ese manifiesto y los JSON de freeze, transferencia, PUT y lecturas, y limpia el checkout temporal, el sitio congelado, el módulo y los registros regenerables tras guardar los totales.
+
+## Publicación v81 · 2026-12-02
+
+Cloudflare Workers Free (USD 0) sirve [v81](https://pulso-web.pruebassoftware.workers.dev/releases/4b0ce31be3a447d5.html), código `2f0c9a332fbbac333d9e4ee883bc86b506f9e2d8`, deployment `a0070970-3bc7-45a0-9827-4d481f12b677`, versión `cf4cce21-78eb-43f7-9640-039d2d8e9bc9` (85), tráfico 100 %. MCP confirmó 14 bindings, 15 reglas, `observability: null` y `logpush: false`; HTTPS verificó 52 rutas, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil confirmó el meta y cero errores de consola/página. Manifiesto promovido: 9.893 bytes, SHA-256 `81ff4aaee769fc3c1f3bf4a528ec973bd66da059c8a15a67bbee75e3561c7767`; recibos en `.local/test-evidence/publish-v81/`. Revisión privada CodeRabbit completada; revisión independiente final: seguro publicar, sin hallazgos bloqueantes, altos, medios, bajos ni nits. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.

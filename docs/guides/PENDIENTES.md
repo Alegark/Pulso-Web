@@ -1,8 +1,8 @@
 # Pendientes abiertos · 2026-11-29
 
-## Estado tras v80
+## Estado tras v81
 
-Publicada v80 (`/releases/89ef8f4f8016cc75.html`), rama `fix/v80-album-original-portadas`: selección de portadas del álbum original de estudio por fecha de colección. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
+Publicada v81 (`/releases/4b0ce31be3a447d5.html`), rama `fix/v81-sincronizacion-biblioteca-persistente`: sincronización persistente de biblioteca y playlists al iniciar y volver a primer plano. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
 
 ### Antecedentes de v76
 

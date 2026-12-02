@@ -50,7 +50,7 @@ En `/data` había 7 697 244 160 bytes libres al inicio, 7 713 869 824 antes de l
 - Gemini `NIT`: T46-B2 ordena por `id` las filas de IndexedDB y las esperadas antes de comparar.
 - Gemini `BAJO` opcional: se mantiene el estado inicial simple de `HomeView`. Puede existir un destello antes de conocer el estado de la biblioteca. Cuando la sincronización está activa, Inicio muestra «Sincronizando playlists…».
 
-La verificación Engram de solo lectura de Ronda 3 se detuvo porque falta el recibo de T46 (`KeyError`). La sincronización autorizada y su verificación posterior quedan pendientes, junto con la revisión final en solo lectura, la PR y la publicación en Cloudflare.
+La verificación Engram de solo lectura de Ronda 3 se detuvo porque faltaba el recibo de T46 (`KeyError`). En Ronda 5 se verificó íntegramente la base previa de 40 archivos y se autorizó la incorporación de T46.
 
 ## Batería completa de Ronda 3
 
@@ -74,3 +74,7 @@ En `/data` había 7 708 360 704 bytes libres al inicio, 7 701 647 360 antes de l
 ## Aceptación física en iPhone
 
 **PENDIENTE / NO EJECUTADA** para cada una de las 16 pruebas A1, A2, B1, B2, C1, C2, C3, C4, C5, C6, C7, D1, D2, D3, D4 y E1 del [protocolo de iPhone](../../docs/guides/IPHONE-ACEPTACION.md). P0-W permanece abierto.
+
+## 2026-12-02 · Publicación de v81
+
+Cloudflare Workers Free (USD 0) sirve [v81](https://pulso-web.pruebassoftware.workers.dev/releases/4b0ce31be3a447d5.html), código `2f0c9a332fbbac333d9e4ee883bc86b506f9e2d8`, deployment `a0070970-3bc7-45a0-9827-4d481f12b677`, versión `cf4cce21-78eb-43f7-9640-039d2d8e9bc9` (85), tráfico 100 %. MCP confirmó 14 bindings, 15 reglas, `observability: null` y `logpush: false`; HTTPS verificó 52 rutas, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil confirmó el meta y cero errores de consola/página. Manifiesto promovido: 9.893 bytes, SHA-256 `81ff4aaee769fc3c1f3bf4a528ec973bd66da059c8a15a67bbee75e3561c7767`; recibos en `.local/test-evidence/publish-v81/`. Revisión privada CodeRabbit completada; revisión independiente final: seguro publicar, sin hallazgos bloqueantes, altos, medios, bajos ni nits. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.
