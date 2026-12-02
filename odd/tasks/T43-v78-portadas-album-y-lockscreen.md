@@ -1,6 +1,6 @@
 # T43 — v78: portadas de álbum y pantalla bloqueada
 
-Estado: EN CURSO. Implementación y validación focal completas; batería completa ejecutada con fallos, revisión independiente y aceptación física pendientes. No publicar todavía.
+Estado: validación PASS y revisión independiente Seguro publicar v78; publicada v78 en Cloudflare Workers Free. Aceptación física en iPhone pendiente.
 
 ## Causas y objetivo
 
@@ -124,3 +124,11 @@ Resultado **PASS (commit local listo para revisión independiente final)**. El d
 - Regresiones: `check-v75-covers-main.mjs` **2/2 PASS**, `check-persistent-cache-main.mjs` **28/28 PASS**, `check-artwork-eviction-main.mjs` **2/2 PASS**, `check-v77-account-and-artwork.mjs` **8/8 PASS**.
 - Limpieza: retirados `dist/`, `.local/browser-tests/` y temporales de ejecución (`15.613.514` bytes en R3h; `/data` libre 7.882.379.264 bytes).
 - Pendientes: revisión independiente final (Ronda 4), publicación Cloudflare + verificación pública + sincronización Engram (Ronda 5) y las **16 pruebas físicas de iPhone** de `docs/guides/IPHONE-ACEPTACION.md` (**PENDIENTES / NO EJECUTADAS**).
+
+## Ronda 4 — revisión independiente final
+
+`gemini-4-neon` medio, solo lectura sobre `e016aa4..54656e0`: **Seguro publicar v78**; 0 Bloqueantes, 0 Altos, 0 Medios, 0 Bajos y 2 NITs. Cerrados 7/7 hallazgos de Ronda 3.
+
+## Publicación v78 (2026-12-02)
+
+Cloudflare Workers Free (USD 0): entrada `/releases/c447048fa99af693.html`, código `54656e0`, despliegue `a18ee754-2298-4539-ab97-defa63c1a49d`, versión `caaaa286-36ac-43ca-b12c-c3aa0ca87bd2` (82). MCP verificó 14 bindings, 15 reglas, `observability: null` y logpush desactivado; HTTPS verificó latest, meta, 52 rutas estáticas, CSP, Turnstile y 401 anónimo en `/api/account-profile` y `/api/account-library`. Primera lectura de un asset 404 tras PUT, repetición de verificación PASS. Chromium público escritorio y móvil: meta v78 y cero errores de consola y página; la URL visible final permanece en `/`. Manifiesto promovido: 9.893 bytes, SHA-256 `d6ee6e383cf81bc63b2a0bcacbd0cedf43b6be884d22222e78d2c3ce437970d1`. Las 16 pruebas físicas de iPhone siguen **PENDIENTES / NO EJECUTADAS**.
