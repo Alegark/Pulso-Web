@@ -8,7 +8,7 @@ export interface SelectedSongActionsProps {
  inLibrary:boolean; canAdd:boolean; canPlay:boolean;
  playlists:readonly {id:string;name:string}[]; canAddToPlaylist:boolean;
  onAdd:()=>void; onPlay:()=>void; onAddToPlaylist:(id:string)=>void;
- onCancel:()=>void; current:()=>boolean;
+ onCancel:()=>void; onRetry?:()=>void; current:()=>boolean;
 }
 
 /** Product state and side effects belong to the caller. */
@@ -23,6 +23,7 @@ export function SelectedSongActions(props:SelectedSongActionsProps){
  if(!props.pending&&!props.error)return null;
  return <section className="selected-song-actions">
   {props.error&&<p role="alert">{props.error}</p>}
+  {!props.pending&&props.error&&props.onRetry&&<button className="song-load-retry" type="button" onClick={()=>{if(active())props.onRetry?.();}}>Reintentar</button>}
   {props.pending&&<><p className="selected-song-feedback">{feedback||'Obteniendo la canción…'}</p><progress aria-label={`Carga de ${props.title}`} value={validProgress?Math.min(progress.bytes,progress.total):undefined} max={validProgress?progress.total:undefined}/><button className="song-load-cancel" type="button" onClick={()=>{if(active())props.onCancel();}}>Cancelar carga</button></>}
  </section>;
 }
