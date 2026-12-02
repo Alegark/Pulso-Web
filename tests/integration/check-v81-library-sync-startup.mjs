@@ -153,7 +153,11 @@ async function checkEngine(engine,origin){
     request.onerror=()=>{db.close();reject(request.error);};
    };
   }));
-  assert.deepEqual(stored.map(({accountId,name,entries})=>({accountId,name,entries})),document.playlists.map(({name,entries})=>({accountId,name,entries})));
+  const byId=(a,b)=>a.id.localeCompare(b.id);
+  assert.deepEqual(
+   stored.sort(byId).map(({id,accountId,name,entries})=>({id,accountId,name,entries})),
+   [...document.playlists].sort(byId).map(({id,name,entries})=>({id,accountId,name,entries})),
+  );
   console.log(`${engine} T46-B2 PASS`);
  }finally{
   releaseTelegram();

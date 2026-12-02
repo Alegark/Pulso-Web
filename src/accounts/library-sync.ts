@@ -83,7 +83,9 @@ export function createLibrarySync(host:LibrarySyncHost){
   retry(){if(status==='conflict'||status==='unavailable')retryAt=0;return sync();},
   startPolling(){if(poll===null)poll=setInterval(()=>{if(visible())void sync();},pollMs);},
   nudge(){
-   if(!account||run||!queued||rejected()||status==='reloadRequired'||!visible()||offline()||Date.now()<retryAt)return;
+   const pendingRetry=status==='pending'||retryAt!==0&&(status==='unavailable'||status==='conflict'||status==='rateLimited');
+   if(!account||run||(!queued&&!pendingRetry)||rejected()||status==='reloadRequired'||!visible()||offline())return;
+   if(Date.now()<retryAt){schedule();return;}
    if(host.ready()){readinessRetries=0;void sync();}
    else schedule();
   },

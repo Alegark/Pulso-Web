@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createLibrarySync,type LibrarySyncHost} from '../../src/accounts/library-sync';
+import {accountLibraryRequest,createLibrarySync,type LibrarySyncHost} from '../../src/accounts/library-sync';
 import type {AccountLibraryDocument} from '../../src/accounts/library-document.mjs';
 
 const accountId='11111111-1111-4111-8111-111111111111';
@@ -102,6 +102,75 @@ test('T46-U4 resumes a hidden startup once and ignores redundant nudges',async()
   assert.equal(gets,1);
  }finally{
   sync.dispose();
+  if(previous)Object.defineProperty(globalThis,'document',previous);
+  else Reflect.deleteProperty(globalThis,'document');
+ }
+});
+
+test('T46-U5 resumes retries on visibility and honors cooldown and terminal states',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout','setInterval']});
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'document');
+ const page={visibilityState:'visible'};
+ Object.defineProperty(globalThis,'document',{configurable:true,value:page});
+ try{
+  for(const [httpStatus,headers,status] of [
+   [503,{},'unavailable'],
+   [429,{'Retry-After':'60'},'rateLimited'],
+  ] as const){
+   let calls=0;
+   const {sync}=fixture({remote:async(id,signal)=>{
+    if(++calls===1){
+     return accountLibraryRequest(id,signal,undefined,async()=>new Response(null,{status:httpStatus,headers}));
+    }
+    return response;
+   }});
+   try{
+    if(status==='rateLimited')page.visibilityState='hidden';
+    await sync.sync();
+    assert.equal(sync.getSnapshot(),status);
+    page.visibilityState='hidden';
+    t.mock.timers.tick(status==='unavailable'?61_000:10_000);
+    assert.equal(calls,1);
+    page.visibilityState='visible';
+    sync.nudge();
+    if(status==='rateLimited'){
+     assert.equal(sync.getSnapshot(),'rateLimited');
+     t.mock.timers.tick(49_999);
+     assert.equal(calls,1);
+     assert.equal(sync.getSnapshot(),'rateLimited');
+     t.mock.timers.tick(1);
+    }
+    assert.equal(sync.getSnapshot(),'syncing');
+    await sync.sync();
+    assert.equal(calls,2);
+    assert.equal(sync.getSnapshot(),'saved');
+    for(let i=0;i<5;i++)sync.nudge();
+    t.mock.timers.tick(5_000);
+    await Promise.resolve();
+    assert.equal(calls,2);
+   }finally{sync.dispose();}
+  }
+  for(const [httpStatus,code,status] of [
+   [400,'LIBRARY_TOO_LARGE','tooLarge'],
+   [400,'LIBRARY_INVALID','invalid'],
+   [422,'LIBRARY_UNRECOGNIZED','reloadRequired'],
+  ] as const){
+   let calls=0;
+   const {sync}=fixture({remote:async(id,signal)=>{
+    calls++;
+    return accountLibraryRequest(id,signal,undefined,async()=>Response.json({code},{status:httpStatus}));
+   }});
+   try{
+    await sync.sync();
+    assert.equal(sync.getSnapshot(),status);
+    sync.nudge();
+    t.mock.timers.tick(60_000);
+    await Promise.resolve();
+    assert.equal(sync.getSnapshot(),status);
+    assert.equal(calls,1);
+   }finally{sync.dispose();}
+  }
+ }finally{
   if(previous)Object.defineProperty(globalThis,'document',previous);
   else Reflect.deleteProperty(globalThis,'document');
  }

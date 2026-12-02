@@ -21,6 +21,7 @@ La sincronización conserva las respuestas de la cuenta activa y comprueba la ad
 | T46-U2 | Unidad | Un cambio confirmado publica `saved` y notifica el cambio aunque caiga la admisión. | PASS |
 | T46-U3 | Unidad | Un resultado tardío de otra cuenta se descarta sin publicar ni notificar. | PASS |
 | T46-U4 | Unidad | La sincronización pendiente espera si la página está oculta y se reanuda al volver. Los avisos posteriores añaden 0 GET. | PASS |
+| T46-U5 | Unidad | El primer plano recupera un reintento vencido, respeta los 60 s de `Retry-After` y evita GET adicionales después de `saved` o en estados terminales. | Añadida en Ronda 3 |
 | T46-B1 | Navegador | Dos álbumes locales permanecen visibles durante la restauración de Telegram y la espera de playlists. Las dos playlists aparecen automáticamente y tras recarga se muestran desde IndexedDB en menos de 3 s con el servidor retrasado 5 s. | PASS Chromium y WebKit |
 | T46-B2 | Navegador | Las playlists con sus entradas persisten en IndexedDB y se muestran al recargar con APIs sin conexión simulada. Cinco eventos de visibilidad tras sincronizar añaden 0 GET. | PASS Chromium y WebKit |
 
@@ -41,7 +42,34 @@ La lectura inicial de Engram verificó el contenido completo de 41/41 archivos O
 
 En `/data` había 7 697 244 160 bytes libres al inicio, 7 713 869 824 antes de limpiar y 7 725 563 904 después. Se retiraron 11 503 617 bytes medidos en `dist/` y `.local/tmp/v81-r1/`, además de dos directorios de evidencia vacíos. El espacio libre aumentó 11 694 080 bytes durante la limpieza. Esta tarea conserva los totales de la validación.
 
-La batería completa de publicación, CodeRabbit, revisión independiente, sincronización de Engram, PR y Cloudflare quedan pendientes.
+## Cierre de los hallazgos de Ronda 2
+
+- CodeRabbit `minor`: al volver a primer plano, `nudge()` reconoce una sincronización pendiente aunque no haya ediciones locales en cola. Si el plazo venció, reintenta en cuanto haya admisión local. Si sigue vigente, rearma el temporizador respetando el plazo.
+- CodeRabbit `unverified`: T46-U5 comprueba con reloj simulado que cinco avisos después de `saved` añaden cero GET tras avanzar 5 s. T46-B2 conserva la comprobación de integración de los eventos de visibilidad.
+- Gemini `BAJO` de cobertura: T46-U5 verifica que `Retry-After: 60` evita peticiones prematuras y permite un solo reintento al vencer. También verifica cero reintentos en `tooLarge`, `invalid` y `reloadRequired`.
+- Gemini `NIT`: T46-B2 ordena por `id` las filas de IndexedDB y las esperadas antes de comparar.
+- Gemini `BAJO` opcional: se mantiene el estado inicial simple de `HomeView`. Puede existir un destello antes de conocer el estado de la biblioteca. Cuando la sincronización está activa, Inicio muestra «Sincronizando playlists…».
+
+La verificación Engram de solo lectura de Ronda 3 se detuvo porque falta el recibo de T46 (`KeyError`). La sincronización autorizada y su verificación posterior quedan pendientes, junto con la revisión final en solo lectura, la PR y la publicación en Cloudflare.
+
+## Batería completa de Ronda 3
+
+| Comando | Resultado |
+| --- | --- |
+| `npm run check` | PASS · tipado y lint de aplicación, 1200/1200 unitarias (incluidas T46-U1 a U5), 89/89 de servidor y 10/10 de Python |
+| `npm run typecheck:tests` | PASS |
+| `npm run build` | PASS |
+| `npm run test:browser` | PASS · compilación de pruebas |
+| `npm run test:browser:run` | PASS · Chromium 16/16 |
+| `PULSO_BROWSER_ENGINE=webkit npm run test:browser:run` | PASS · WebKit 16/16 |
+| `node tests/integration/check-v81-library-sync-startup.mjs` | PASS · Chromium 2/2, WebKit 2/2 |
+| `node tests/integration/check-v80-original-album-artwork.mjs` | PASS · Chromium 2/2, WebKit 2/2 |
+| `node tests/integration/check-v79-download-uncertain-recovery.mjs` | PASS · Chromium 4/4, WebKit 4/4 |
+| `node tests/integration/check-v78-album-artwork-and-lockscreen.mjs` | PASS · Chromium 3/3, WebKit 3/3 |
+| `node tests/integration/check-v77-account-and-artwork.mjs` | PASS · Chromium 4/4, WebKit 4/4 |
+| `git diff --check` | PASS |
+
+En `/data` había 7 708 360 704 bytes libres al inicio, 7 701 647 360 antes de limpiar y 7 717 773 312 después. Se retiraron 15 583 324 bytes medidos en las compilaciones, los temporales de Ronda 3 y los tres archivos de rondas anteriores, además de cinco carpetas de evidencia vacías. El espacio libre aumentó 16 125 952 bytes durante la limpieza. Se conservan dos resúmenes locales de v79 y v78 (2 138 bytes) y los totales de esta matriz.
 
 ## Aceptación física en iPhone
 
