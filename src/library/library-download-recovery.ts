@@ -3,7 +3,7 @@ import {issuedFailure} from '../errors/app-failure';
 import {WRITER_LOCK} from '../storage/asset-reader';
 import {admittedTransaction,closeDatabase,openDatabase,readRecord,request} from '../storage/database';
 import {transactionDone} from '../storage/transaction-done';
-import {importOperation,recoverImportOperation,terminal} from '../storage/import-operations';
+import {importOperation,recoverImportOperation,terminal,type ImportOperation} from '../storage/import-operations';
 import {validAudioFingerprint,verifiedAssetDetailed,type LocalAsset,type Track} from './library';
 
 /** The receipt must belong to this account and its bytes must still verify
@@ -106,7 +106,7 @@ export async function repairBatchLibraryDownload(accountId:string,operationId:st
   if(job.asset&&job.track){
    try{await recoverImportOperation(operationId,job.revision,'resume',live);}
    catch(error){
-    if(!live()||!['asset-missing','digest-mismatch','length-mismatch','local-corrupt','transaction-aborted','quota-exceeded'].includes(issuedFailure(error)?.code??''))return first;
+    if(!live()||!['asset-missing','digest-mismatch','length-mismatch','local-corrupt'].includes(issuedFailure(error)?.code??''))return first;
    }
   }
   const pending=await importOperation(operationId);
@@ -117,4 +117,14 @@ export async function repairBatchLibraryDownload(accountId:string,operationId:st
   }
   return reconcileLibraryDownload(accountId,operationId,trackId,signal,current);
  }catch{return first;}
+}
+
+export async function reconcilePendingCacheDownloads(accountId:string,operations:readonly ImportOperation[],signal:AbortSignal,live:()=>boolean){
+ const resolvedIds:string[]=[],remainingUncertain:string[]=[];
+ const pending=operations.filter(job=>!terminal(job)&&job.libraryMode==='cache'&&job.accountId===accountId);
+ for(const job of pending){
+  const result=await repairBatchLibraryDownload(accountId,job.operationId,undefined,signal,live);
+  (result.state==='uncertain'?remainingUncertain:resolvedIds).push(job.operationId);
+ }
+ return {resolvedIds,remainingUncertain};
 }

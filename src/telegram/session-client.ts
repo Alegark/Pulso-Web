@@ -134,7 +134,7 @@ export class TelegramSessionClient {
   const timeout=BOT_SEARCH_BOUNDS.downloadResolveMs+botDownloadTransferMs(BOT_DOWNLOAD_MAX_BYTES)+BOT_SEARCH_BOUNDS.settlementMs;
   const p:SearchPlan={worker,command,token,current:()=>root()&&token.current()&&this.worker===worker&&this.session===session&&this.botBinding?.accountRef===binding.accountRef&&this.botBinding?.accountEpoch===binding.accountEpoch&&(this.state.phase==='disconnecting'||this.bots.revision===revision),timer:setTimeout(()=>{if(this.searchPlan===p)this.cancelSearch(p,true);},timeout),until:Date.now()+timeout,cancelCommand:null,cancelAck:false,done:false,cancelled:false,resolveDownload,timing};
   if(callbackBudgetMs!==undefined&&this.search.expiresAt!==null){
-   p.menu={expiresAt:this.search.expiresAt,rows:this.search.rows.filter(row=>row.kind==='option'&&row.rowRef!==rowRef)};
+   p.menu={expiresAt:this.search.expiresAt,rows:this.search.rows.filter(row=>row.kind==='option')};
    p.menuAfterSuccess=menuAfterSuccess;
   }
   this.searchPlan=p;this.search={...this.search,error:null,delivery:'not-dispatched',expiresAt:null,providerNotice:null,downloadProgress:{bytes:0,total:0}};if(this.searchExpiry!==null)clearTimeout(this.searchExpiry);this.searchExpiry=null;
@@ -168,15 +168,18 @@ export class TelegramSessionClient {
    if(reply.type==='bot-search.sending'){this.search={...this.search,delivery:'uncertain'};this.publishSearch();return true;}
    if(reply.type==='bot-search.download-progress'){const prev=this.search.downloadProgress;if(prev&&reply.bytes<prev.bytes){this.quarantineSearch('protocol');return true;}this.search={...this.search,downloadProgress:{bytes:reply.bytes,total:reply.total}};this.publishSearch();return true;}
    p.done=true;
-   const menu=!p.cancelled&&p.menu?.rows.length&&p.menu.expiresAt>Date.now()?p.menu:null;
+   // A rejection before dispatch leaves the selected option eligible for another click.
+   const retainedMenu=!p.cancelled&&p.menu?.rows.length&&p.menu.expiresAt>Date.now()?p.menu:null;
+   const selectedRow=p.command.type==='bot-search.download'?p.command.rowRef:null;
+   const menu=retainedMenu&&{...retainedMenu,rows:retainedMenu.rows.filter(row=>row.rowRef!==selectedRow)};
    if(reply.type==='bot-search.downloaded'){if(p.command.type!=='bot-search.download'){this.quarantineSearch('protocol');return true;}if(!p.cancelled&&Date.now()<p.until){p.audio=reply.audio;this.search={...this.search,error:null,rows:[],downloadProgress:null};}}
    if(this.state.phase==='connected'){
     if(reply.type==='bot-search.error')this.search={...this.search,delivery:reply.delivery,error:p.cancelled?this.search.error:reply.error,
-     ...(menu&&isBotSearchFileError(reply.error)?menu:p.menu?{rows:[]}:{})};
+     ...(reply.delivery==='not-dispatched'&&retainedMenu?retainedMenu:menu?.rows.length&&isBotSearchFileError(reply.error)?menu:p.menu?{rows:[]}:{})};
     else if(reply.type==='bot-search.result'){
      const valid=!p.cancelled&&Date.now()<p.until&&Date.now()<reply.expiresAt&&reply.expiresAt<=Date.now()+BOT_SEARCH_BOUNDS.resultTtlMs;
-     this.search={...this.search,delivery:reply.delivery,rows:valid?[...(menu?.rows??[]),...reply.rows].slice(0,BOT_SEARCH_BOUNDS.rows):[],expiresAt:valid?(menu?Math.min(menu.expiresAt,reply.expiresAt):reply.expiresAt):null,error:valid?null:p.cancelled?this.search.error:'expired'};
-    }else if(reply.type==='bot-search.downloaded'&&p.audio&&menu&&p.menuAfterSuccess==='retain')this.search={...this.search,...menu,delivery:'acknowledged'};
+     this.search={...this.search,delivery:reply.delivery,rows:valid?[...(menu?.rows??[]),...reply.rows].slice(0,BOT_SEARCH_BOUNDS.rows):[],expiresAt:valid?(menu?.rows.length?Math.min(menu.expiresAt,reply.expiresAt):reply.expiresAt):null,error:valid?null:p.cancelled?this.search.error:'expired'};
+    }else if(reply.type==='bot-search.downloaded'&&p.audio&&menu?.rows.length&&p.menuAfterSuccess==='retain')this.search={...this.search,...menu,delivery:'acknowledged'};
     if(this.search.expiresAt!==null){
      const epoch=this.searchEpoch;
      this.searchExpiry=setTimeout(()=>{if(this.searchEpoch===epoch)this.expireSearch();},Math.max(0,this.search.expiresAt-Date.now()));

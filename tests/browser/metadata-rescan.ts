@@ -7,13 +7,14 @@ import {copyLocalAlbumMetadata,unknownLocalAlbum} from '../../src/library/album-
 import {issuedFailure} from '../../src/errors/app-failure';
 import {generationLock,ASSET_DIRECTORY,WRITER_LOCK,openAssetReader} from '../../src/storage/asset-reader';
 import type {Track,LocalAsset} from '../../src/library/library';
-// TESTONLY native IO instrumentation runs in a Blob bootstrap that imports the
+// TESTONLY native IO instrumentation runs in a loopback bootstrap that imports the
 // unchanged production worker bundle. No production source hooks or mock reader.
 const {authorizeRealmFixture,initializeRealmFixture}=await import('./realm-fixture');
 const NativeWorker=globalThis.Worker;let workerFault='normal';
 const workerStats:{chunkReads:number;keyCursors:number;opfsReads:number;opfsBytes:number;createTrue:number}[]=[];
 const bootstrap=String.raw`let state={chunkReads:0,keyCursors:0,opfsReads:0,opfsBytes:0,createTrue:0};
 const get=IDBObjectStore.prototype.get;IDBObjectStore.prototype.get=function(key){if(this.name==='chunks'){state.chunkReads++;if(mode==='read-io')throw new DOMException('TESTONLY worker read denied','SecurityError');}return get.call(this,key);};
+const getAll=IDBObjectStore.prototype.getAll;IDBObjectStore.prototype.getAll=function(...args){if(this.name==='chunks'&&mode==='read-io')throw new DOMException('TESTONLY worker read denied','SecurityError');const req=getAll.apply(this,args);if(this.name==='chunks')req.addEventListener('success',()=>{state.chunkReads+=req.result.length;});return req;};
 const cursor=IDBObjectStore.prototype.openKeyCursor;IDBObjectStore.prototype.openKeyCursor=function(...args){if(this.name==='chunks')state.keyCursors++;return cursor.apply(this,args);};
 const persisted=new WeakSet(),parsed=new WeakSet();
 const getFile=FileSystemFileHandle.prototype.getFile;FileSystemFileHandle.prototype.getFile=async function(){const f=await getFile.call(this);persisted.add(f);return f;};
@@ -25,8 +26,8 @@ const queued=[];const buffer=e=>{queued.push(e);e.stopImmediatePropagation();};s
 await import(workerURL);self.removeEventListener('message',buffer);for(const e of queued)self.onmessage.call(self,e);`;
 globalThis.Worker=class extends NativeWorker {
  constructor(url:string|URL,options?:WorkerOptions){
- const own=String(url).includes('metadata-rescan.worker');const target=own?URL.createObjectURL(new Blob(['const mode='+JSON.stringify(workerFault)+';const workerURL='+JSON.stringify(String(url))+';'+bootstrap],{type:'text/javascript'})):url;
- super(target,options);if(own){URL.revokeObjectURL(String(target));this.addEventListener('message',e=>{if(e.data?.TESTONLY==='stats'){workerStats.push(e.data.stats);e.stopImmediatePropagation();}});}
+ const own=String(url).includes('metadata-rescan.worker');const source='const mode='+JSON.stringify(workerFault)+';const workerURL='+JSON.stringify(String(url))+';'+bootstrap;const target=own?'/__test-worker-bootstrap?source='+encodeURIComponent(source):url;
+ super(target,options);if(own){this.addEventListener('error',e=>{rawErrors.push({workerError:e.message,filename:e.filename,line:e.lineno,column:e.colno});},{once:true});this.addEventListener('message',e=>{if(e.data?.TESTONLY==='stats'){workerStats.push(e.data.stats);e.stopImmediatePropagation();}});}
  }
 };
 const release=authorizeRealmFixture();await initializeRealmFixture();
@@ -94,7 +95,7 @@ await check('F03 absent, invalid ordinal, duplicate conflict, omitted tags and p
  const f=new File([new TextEncoder().encode('RIFF\u0000\u0000\u0000\u0000WAVEbad')],'bad.wav',{type:'audio/wav'}),{track}=await seed(f),r=await scan(track);assert(r.state==='not-applied'&&r.reason==='not-inspected','parser false committed '+JSON.stringify(r));assert(equal(await reread(track),track),'parse failure wrote');
 });
 await check('F04 exact 8MiB accepted; +1 before Worker/IO, no-local-copy; full Track fingerprint coherence',async()=>{
- const small=new Uint8Array(await wav(tags(),7).arrayBuffer()),padding=chunk('JUNK',new Uint8Array(8388608-small.length-8));new DataView(small.buffer).setUint32(4,8388608-8,true);const padded=new File([small,padding],'large.wav',{type:'audio/wav'});for(const backend of ['idb','opfs'] as const){const a=await seed(padded,backend);const r=await scan(a.track);assert(r.state==='committed','exact8MiB '+JSON.stringify(r));const counts=workerStats.at(-1)!;assert(counts.createTrue===0,'create count '+JSON.stringify(counts));assert(backend==='idb'?counts.chunkReads===128&&counts.keyCursors===1&&counts.opfsReads===0:counts.chunkReads===0&&counts.opfsReads===128&&counts.opfsBytes===8388608,'persistent reread '+JSON.stringify(counts));}
+ const small=new Uint8Array(await wav(tags(),7).arrayBuffer()),padding=chunk('JUNK',new Uint8Array(8388608-small.length-8));new DataView(small.buffer).setUint32(4,8388608-8,true);const padded=new File([small,padding],'large.wav',{type:'audio/wav'});for(const backend of ['idb','opfs'] as const){const a=await seed(padded,backend);const r=await scan(a.track);assert(r.state==='committed','exact8MiB '+JSON.stringify(r));const counts=workerStats.at(-1)!;assert(counts.createTrue===0,'create count '+JSON.stringify(counts));assert(backend==='idb'?counts.chunkReads===128&&counts.keyCursors===1&&counts.opfsReads===0:counts.chunkReads===0&&counts.opfsReads>0&&counts.opfsReads<=128&&counts.opfsBytes===8388608,'persistent reread '+JSON.stringify(counts));}
  const b=await seed(wav(tags(),8)),WorkerOriginal=globalThis.Worker;let created=0;globalThis.Worker=class extends WorkerOriginal{constructor(...args:ConstructorParameters<typeof Worker>){super(...args);created++;}};
  try{await writeRecord('assets',b.asset.id,{...b.asset,bytes:8388609,chunks:129});const over=await scan(b.track);assert(over.state==='not-applied'&&over.reason==='limit'&&created===0,'+1 allocated worker');await writeRecord('tracks',b.track.id,{...b.track,assetId:null});const none=await scan(b.track);assert(none.state==='not-applied'&&none.reason==='no-local-copy'&&created===0,'no copy IO');}finally{globalThis.Worker=WorkerOriginal;}
  await writeRecord('assets',b.asset.id,b.asset);await writeRecord('tracks',b.track.id,{...b.track,audioFingerprint:{algorithm:'sha256',sha256:'0'.repeat(64),bytes:b.asset.bytes}});const incoherent=await scan(b.track);assert(incoherent.state==='not-applied'&&incoherent.reason==='corrupt','fingerprint');

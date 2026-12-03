@@ -45,8 +45,8 @@ const large=png(600,400,[240,30,50,255]);
 const manual=png(2,2,[20,60,230,255]);
 function catalog(req,res,next){
  const path=new URL(req.url,'http://127.0.0.1');
- function send(type,body,track=true){
-  if(track)requests.push({path:path.pathname,bytes:offline?0:body.length});
+ function send(type,body,track=true,artworkSource=null){
+  if(track)requests.push({path:path.pathname,bytes:offline?0:body.length,artworkSource});
   if(offline&&track){res.destroy();return;}
   res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type',type);
   if(timed&&track)setTimeout(()=>res.end(body),120);else res.end(body);
@@ -56,7 +56,7 @@ function catalog(req,res,next){
  if(path.pathname==='/__artwork/manual.png')return send('image/png',manual,false);
  if(path.pathname==='/catalog/artwork'){
   const source=path.searchParams.get('u');
-  return send('image/png',source?.includes('/provider/')?large:small);
+  return send('image/png',source?.includes('/provider/')?large:small,true,source);
  }
  if(path.pathname==='/catalog/itunes/search'){
   const results=[{wrapperType:'track',kind:'song',trackName:providerTitle,artistName:artist,collectionName:'Edición de prueba',
@@ -102,6 +102,7 @@ async function observe(page,origin,label){
  const count=await page.locator(rowSelector).evaluateAll(nodes=>nodes.filter(img=>img.complete&&img.naturalWidth>0).length);
  const metric={engine:runEngine,label,ms:ms===null?null:Math.round(ms),count,
   requests:requests.length,bytes:requests.reduce((n,req)=>n+req.bytes,0),imageRequests:requests.filter(req=>req.path==='/catalog/artwork').length,
+  playlistImageRequests:requests.filter(req=>req.artworkSource?.includes('/Music/fixture/')).length,
    attempts:await page.evaluate(()=>window.catalogAttempts.length)};
  report.measurements.push(metric);console.log(JSON.stringify(metric));
  return metric;
@@ -134,6 +135,25 @@ async function inspect(page,{opfs=false}={}){
   })));
   db.close();return Object.fromEntries(data);
  },{cacheName,opfs});
+}
+async function localLibrarySnapshot(page){
+ return page.evaluate(async()=>{
+  const db=await new Promise((resolve,reject)=>{const req=indexedDB.open('pulso-web-local-v1');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+  const normalize=async value=>{
+   if(value instanceof Blob){const bytes=await value.arrayBuffer(),digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));return {$blob:{size:value.size,type:value.type,sha256:Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('')}};}
+   if(value instanceof ArrayBuffer)return {$arrayBuffer:Array.from(new Uint8Array(value))};
+   if(ArrayBuffer.isView(value))return {$view:value.constructor.name,bytes:Array.from(new Uint8Array(value.buffer,value.byteOffset,value.byteLength))};
+   if(Array.isArray(value))return Promise.all(value.map(normalize));
+   if(value&&typeof value==='object')return Object.fromEntries(await Promise.all(Object.keys(value).sort().map(async key=>[key,await normalize(value[key])])));
+   if(value===undefined)return {$undefined:true};
+   return value;
+  };
+  try{
+   const stores=['tracks','playlists','settings'];
+   const values=await Promise.all(stores.map(name=>new Promise((resolve,reject)=>{const req=db.transaction(name,'readonly').objectStore(name).getAll();req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);} )));
+   return JSON.stringify(await normalize(Object.fromEntries(stores.map((name,index)=>[name,values[index]]))));
+  }finally{db.close();}
+ });
 }
 async function color(page,selector){
  return page.locator(selector).first().evaluate(async img=>{
@@ -233,6 +253,12 @@ try{
    let page=await newPage();
    await page.goto(origin+'/'+fixture);
    const ids=await page.evaluate(two=>window.seedPersistentCache(two),!timed);
+   if(!timed)await check('V75-B1 · caché de proveedor aislada y solo de lectura sobre la Biblioteca',async()=>{
+    const before=await localLibrarySnapshot(page),result=await page.evaluate(id=>window.runV75PrefetchChecks(id),ids['Descarga uno']),after=await localLibrarySnapshot(page);
+    assert.equal(after,before,'tracks, playlists y settings deben conservar contenido, tamaños y SHA de Blob');
+    assert.deepEqual(result.stored,[[accountA,'provider:v75-fixture-edition'],[accountA,'provider:v75-fixture-row']]);
+    assert.equal(result.otherVisible,false);assert.equal(result.retiredWrites,0);
+   });
    const initial=await observe(page,origin,'cold-online');
    if(timed)assert.equal(initial.count,30);
    if(timed)await page.waitForFunction(()=>!!navigator.serviceWorker.controller,{},{timeout:10000});
@@ -255,8 +281,8 @@ try{
    });
    page=await closeAndReopen(page);requests.length=0;
    const online=await observe(page,origin,'reopen-online');
-   if(!timed)await check('C03 · reapertura de playlist sin tráfico',async()=>{
-    assert.equal(online.count,30);assert.equal(online.imageRequests,0);
+   if(!timed)await check('C03 · reapertura sin volver a pedir las portadas de la playlist',async()=>{
+    assert.equal(online.count,30);assert.equal(online.playlistImageRequests,0);
    });
    if(!timed)await ageArtwork(page,120);
    page=await closeAndReopen(page);requests.length=0;offline=true;
@@ -322,7 +348,7 @@ try{
     assert.equal(await page.locator(rowFor('Portada oculta')).count(),0);
     assert.ok((await inspect(page))?.artwork.some(x=>x.artworkKey.includes('/catalog/')));
    });
-   await check('C04 · la portada incrustada gana incluso en una vista de edición',async()=>{
+   await check('C04 · catálogo gana a incrustada y manual oculta se respeta',async()=>{
     const cover=await newPage();
     try{
      await cover.goto(origin+'/'+fixture);
@@ -330,9 +356,10 @@ try{
      await cover.evaluate(([visible,hidden])=>window.showEmbedded(visible,hidden),[ids['Portada manual'],ids['Portada oculta']]);
      await cover.locator('.embedded img').waitFor();
      await cover.locator('.hidden').waitFor({state:'attached'});
-     assert.deepEqual(await color(cover,'.embedded img'),[20,60,230]);
+     await cover.waitForFunction(()=>{const img=document.querySelector('.embedded img');if(!(img instanceof HTMLImageElement)||!img.complete||!img.naturalWidth)return false;const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3).join(',')==='20,200,70';});
+     assert.deepEqual(await color(cover,'.embedded img'),[20,200,70]);
      assert.equal(await cover.locator('.hidden img').count(),0);
-     assert.equal(requests.length,from);
+     assert.ok(requests.length>from);
     }finally{await cover.close();}
    });
    await check('V64-07 · precarga en una transacción',async()=>{

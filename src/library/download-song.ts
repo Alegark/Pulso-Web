@@ -3,19 +3,20 @@ import {acquireFromOrderedBots,acquisitionFailureText,type AcquisitionFailureRea
 import type {AlbumRow} from './album-acquisition';
 import type {PendingDownload,SavedCandidate} from './library-download-checkpoint';
 import type {SongChoice,SongPlaybackAttempt} from './selected-song';
-import {isBotSearchQuery,parseBotSearchTarget} from '../telegram/bot-search-protocol';
+import {isBotSearchQuery,parseBotSearchTarget,type BotSearchTarget} from '../telegram/bot-search-protocol';
 
 export const parkedSong={state:'uncertain',reason:'parked',message:'Pendiente en Almacenamiento'} as const;
 
 export async function downloadSong(p:Omit<Parameters<typeof acquireFromOrderedBots>[0],'target'|'accept'|'excludedDigests'|'excludedRowKeys'>&{
  choice:SongChoice;attempt:SongPlaybackAttempt;waitForDownload?:SongPlaybackAttempt['waitForDownload'];trackId?:string;index:number;
  previousAttempts?:readonly SavedCandidate[];onFailedCandidates?:(candidates:SavedCandidate[])=>void;
+ songTarget?:BotSearchTarget;onSaveProgress?:(bytes:number,total:number)=>void;
  mark:(pending:PendingDownload)=>void;message:(message:string)=>void;
 }):Promise<(Partial<AlbumRow>&{state:AlbumRow['state']}) | {state:'stopped'} | {state:'telegram'} | {state:'suspended'}>{
  const {choice,attempt,signal,current,trackId}=p;
  const waitForDownload=p.waitForDownload??attempt.waitForDownload;
- const target=parseBotSearchTarget({title:choice.title,artist:choice.artist,album:choice.album,durationSeconds:choice.duration||null});
- if(!target?.artist||!isBotSearchQuery(target.title+' '+target.artist))return {state:'failed',reason:'missing-metadata',message:'Faltan datos para buscarla'};
+ const target=p.songTarget??parseBotSearchTarget({title:choice.title,artist:choice.artist,album:choice.album,durationSeconds:choice.duration||null});
+ if(!target||!p.songTarget&&(!target.artist||!isBotSearchQuery(target.title+' '+target.artist)))return {state:'failed',reason:'missing-metadata',message:'Faltan datos para buscarla'};
  let savedId:string|null=null;
  let previousAttempts=p.previousAttempts??[];
  const failedDigests=new Set(previousAttempts.map(candidate=>candidate.digest));
@@ -36,7 +37,10 @@ export async function downloadSong(p:Omit<Parameters<typeof acquireFromOrderedBo
    p.mark({kind:'save',index:p.index,operationId,attempts});
    p.message('Guardando copia…');
    let local:Awaited<ReturnType<SongPlaybackAttempt['save']>>={state:'uncertain',trackId:null};
-   try{local=await attempt.save(audio,choice,signal,()=>{},operationId);}
+   try{
+    p.onSaveProgress?.(0,audio.bytes);
+    local=await attempt.save(audio,choice,signal,bytes=>p.onSaveProgress?.(bytes,audio.bytes),operationId);
+   }
    catch{/* A lost save response must be checked against its receipt. */}
    if(!current())return 'stopped';
    if(local.state==='saved'&&local.trackId&&(!trackId||local.trackId===trackId)){

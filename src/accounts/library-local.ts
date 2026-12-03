@@ -9,6 +9,12 @@ import {validateAccountLibrary,emptyLibrary,mergeAccountLibraries,libraryUuid,ty
 export const ACTIVE_LIBRARY_ACCOUNT='pulso-account-library-active';
 const LEGACY_OWNER='pulso-account-library-legacy-owner';
 const baseKey=(id:string)=>['account-library-base',1,id];
+const revisionKey=(id:string)=>['account-library-revision',1,id];
+const validRevision=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=1;
+export async function readAccountLibraryRevisionFrom(store:IDBObjectStore,accountId:string):Promise<number|null>{
+ const raw=await request(store.get(revisionKey(accountId)));
+ return validRevision(raw)?raw:null;
+}
 const check=(current:()=>boolean)=>{if(!current())throw Error('account-changed');};
 export async function activeLibraryAccount():Promise<string|undefined>{const value=await readRecord<unknown>('settings',ACTIVE_LIBRARY_ACCOUNT);return libraryUuid(value)?value:undefined;}
 async function write<T>(current:()=>boolean,fn:(tx:IDBTransaction)=>Promise<T>,create=false):Promise<T>{
@@ -44,14 +50,16 @@ async function snapshot(tx:IDBTransaction,accountId:string):Promise<AccountLibra
  }));
  return validateAccountLibrary({version:1,tracks:rows.filter(({t,member})=>member||t.favorite||referenced.has(t.id)).map(({t,member})=>({id:t.id,title:t.title,artist:t.artist,album:t.album,duration:t.duration,favorite:t.favorite,inLibrary:member,createdAt:t.createdAt,localAlbum:t.localAlbum?copyLocalAlbumMetadata(t.localAlbum):null,catalog:t.catalogChoice??null})),playlists:lists.map(p=>({id:p.id,name:p.name,entries:p.entries}))});
 }
-export async function readAccountLibrary(accountId:string,current:()=>boolean):Promise<{document:AccountLibraryDocument;base:AccountLibraryDocument}>{
+export async function readAccountLibrary(accountId:string,current:()=>boolean):Promise<{document:AccountLibraryDocument;base:AccountLibraryDocument;baseRevision:number|null}>{
  check(current);const db=await openExistingDatabase();try{const tx=admittedTransaction(db,['tracks','playlists','settings']),done=transactionDone(tx);
-  const [document,raw]=await Promise.all([snapshot(tx,accountId),request(tx.objectStore('settings').get(baseKey(accountId)))]);await done;check(current);return {document,base:raw===undefined?emptyLibrary():validateAccountLibrary(raw)};
+  const settings=tx.objectStore('settings');
+  const [document,raw,baseRevision]=await Promise.all([snapshot(tx,accountId),request(settings.get(baseKey(accountId))),readAccountLibraryRevisionFrom(settings,accountId)]);
+  await done;check(current);return {document,base:raw===undefined?emptyLibrary():validateAccountLibrary(raw),baseRevision};
  }finally{closeDatabase(db);}
 }
 /** Never changes assets/chunks/leases/queue or claims that a cloud row is downloaded.
  * Merge edits committed during the HTTP request before updating the checkpoint. */
-export async function applyAccountLibrary(accountId:string,sent:AccountLibraryDocument,cloud:AccountLibraryDocument,current:()=>boolean):Promise<{changed:boolean;needsSync:boolean}>{
+export async function applyAccountLibrary(accountId:string,sent:AccountLibraryDocument,cloud:AccountLibraryDocument,current:()=>boolean,remoteRevision?:number|null):Promise<{changed:boolean;needsSync:boolean}>{
  cloud=validateAccountLibrary(cloud);
  return write(current,async tx=>{
   let changed=false;
@@ -77,6 +85,7 @@ export async function applyAccountLibrary(accountId:string,sent:AccountLibraryDo
   for(const p of merged.playlists){const old=listById.get(p.id);if(old&&old.accountId!==accountId)throw Error('identity-collision');if(!old||old.name!==p.name||JSON.stringify(old.entries)!==JSON.stringify(p.entries)){tx.objectStore('playlists').put({...p,accountId,revision:(old?.revision??0)+1},p.id);changed=true;}}
   for(const old of lists)if(old.accountId===accountId&&!listIds.has(old.id)){tx.objectStore('playlists').delete(old.id);changed=true;}
   tx.objectStore('settings').put(cloud,baseKey(accountId));
+  if(validRevision(remoteRevision))tx.objectStore('settings').put(remoteRevision,revisionKey(accountId));
   return {changed,needsSync:JSON.stringify(merged)!==JSON.stringify(cloud)};
  });
 }
