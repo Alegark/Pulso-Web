@@ -37,7 +37,7 @@ export function createContinuousCollectionController(host:ContinuousPrefetchHost
  const pending=()=>{if(!context)return null;const snapshot=host.getPlayerSnapshot();context.repeat=snapshot.repeat;return nextPendingSlot(context,snapshot.currentTrackId,resolve,host.isTrackAvailable,snapshot.entryTrackIds);};
  const retry=(ctx:CollectionContext)=>{if(!waiting||retryTimer!==null)return;if(retryCount>=10){resetRetry();waiting=false;waitingOrigin=null;pendingPauseEvent=false;emit(null,'No se pudo preparar la siguiente canción.');return;}retryCount++;retryTimer=setTimeout(()=>{retryTimer=null;if(!waiting||context!==ctx||host.getPlayerSnapshot().queueEpoch!==ctx.queueEpoch){resetRetry();return;}void run();},100);};
  const run=async()=>{
-  const ctx=context;if(!ctx||flight)return;const target=pending();if(!target){if(waiting){waiting=false;waitingOrigin=null;pendingPauseEvent=false;emit(null,'No se pudo preparar la siguiente canción.');}return;}
+  const ctx=context;if(!ctx||flight||inserting)return;const target=pending();if(!target){if(waiting){waiting=false;waitingOrigin=null;pendingPauseEvent=false;emit(null,'No se pudo preparar la siguiente canción.');}return;}
   const index=target.kind==='already-available'?target.startSlotIndex:target.slotIndex,slot=ctx.slots[index];
   if(target.kind==='needs-download'&&(ctx.remoteBlocked||!host.canStartPrefetch())){if(waiting){if(ctx.remoteBlocked){resetRetry();waiting=false;waitingOrigin=null;pendingPauseEvent=false;emit(null,'No se pudo preparar la siguiente canción.');}else retry(ctx);}return;}
   const abort=new AbortController();flight=abort;flightOrigin=host.getPlayerSnapshot().currentTrackId;ctx.prefetchingSlotKey=slot.slotKey;
@@ -54,7 +54,13 @@ export function createContinuousCollectionController(host:ContinuousPrefetchHost
     for(let i=index+1;i<ctx.slots.length;i++){const id=resolve(ctx.slots[i]);if(id&&host.isTrackAvailable(id)&&!host.getPlayerSnapshot().entryTrackIds.includes(id)){trackId=id;start=i;break;}}
    }
    if(trackId){const ids=[trackId];for(let i=start+1;i<ctx.slots.length;i++){const id=resolve(ctx.slots[i]);if(!id||!host.isTrackAvailable(id))break;if(!host.getPlayerSnapshot().entryTrackIds.includes(id)&&!ids.includes(id))ids.push(id);}
-    let inserted:'inserted'|'rejected'|'cancelled';inserting=abort;try{inserted=await host.insertNextTracks(ids,ctx.queueEpoch);}finally{if(inserting===abort)inserting=null;}if(!valid())return;
+    let inserted:'inserted'|'rejected'|'cancelled';inserting=abort;try{inserted=await host.insertNextTracks(ids,ctx.queueEpoch);}finally{
+     inserting=null;
+     if(!valid()){
+      const snapshot=host.getPlayerSnapshot();
+      if(context&&snapshot.queueEpoch===context.queueEpoch&&(waiting||shouldTriggerPrefetch(snapshot)))void run();
+     }
+    }if(!valid())return;
     if(waiting&&inserted==='inserted'){waiting=false;waitingOrigin=null;emit(null,null);pendingPauseEvent=false;host.selectAndPlayTrack(trackId,ctx.queueEpoch);}
     else if(waiting){waiting=false;waitingOrigin=null;pendingPauseEvent=false;emit(null,'No se pudo preparar la siguiente canción.');}
    }else if(waiting){waiting=false;waitingOrigin=null;pendingPauseEvent=false;emit(null,'No se pudo preparar la siguiente canción.');}

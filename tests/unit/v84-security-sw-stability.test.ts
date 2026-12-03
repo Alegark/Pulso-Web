@@ -1,7 +1,11 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {build} from 'esbuild';
+import {readFile} from 'node:fs/promises';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {gzipSync} from 'node:zlib';
+import {build,transform} from 'esbuild';
 import {freshShellDocument} from '../../src/service-worker/shell-updates';
 import {createContinuousCollectionController,type PlayerSnapshot} from '../../src/playback/continuous-collection';
 import {Player,type Media} from '../../src/playback/player';
@@ -68,25 +72,56 @@ test('T49-U2 pending HTML body is cancelled and the cache supplies the shell',as
  assert.equal(cancelled,true);
 });
 
-test('T49-U3 an explicit pause during insertion prevents collection autoplay',async()=>{
- const snapshot:PlayerSnapshot={queueEpoch:1,state:'playing',currentTrackId:'a',currentTime:25,duration:30,
-  repeat:'off',shuffled:false,hasFollowingInQueue:false,entryTrackIds:['a']};
- let finish!:(result:'inserted')=>void,plays=0;
+test('T49-U2 reconstructed decoded HTML drops encoding and compressed length',async t=>{
+ const compressed=gzipSync('<title>Pulso</title>');
+ const server=createServer((_request,response)=>response.writeHead(203,{'Content-Type':'text/html','Content-Encoding':'gzip','Content-Length':compressed.length,'Content-Security-Policy':"default-src 'self'"}).end(compressed));
+ t.after(()=>new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve())));
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ const endpoint=server.address();
+ assert.ok(endpoint&&typeof endpoint==='object');
+ const response=await freshShellDocument(new Request(`http://127.0.0.1:${endpoint.port}`),async()=>undefined);
+ assert.equal(response.status,203);
+ assert.equal(response.headers.get('content-type'),'text/html');
+ assert.equal(response.headers.get('content-security-policy'),"default-src 'self'");
+ assert.equal(response.headers.get('content-encoding'),null);
+ assert.equal(response.headers.get('content-length'),null);
+ assert.equal(await response.text(),'<title>Pulso</title>');
+});
+
+for(const resume of [false,true])test(
+ resume?'T49-U3 pause and quick resume do not duplicate a pending queue insertion':'T49-U3 Player.pause prevents collection autoplay during insertion',
+ async t=>{
+ replaceGlobal(t,'location',new URL(origin));
+ const audio=new ResolvingMedia(),player=new Player(audio);
+ const entry=(id:string)=>({id,trackId:id,title:id,src:'/audio/'+id+'.mp3'});
+ player.setQueue([entry('a')]);player.select(0);audio.dispatchEvent(new Event('loadedmetadata'));
+ let finish!:()=>void,plays=0,insertions=0;
+ const snapshot=():PlayerSnapshot=>({queueEpoch:player.queueEpoch,state:player.state,currentTrackId:player.current?.trackId??null,currentTime:audio.currentTime,duration:audio.duration,
+  repeat:player.repeat,shuffled:!!player.shuffleOrder,hasFollowingInQueue:player.following()>=0,entryTrackIds:player.entries.map(e=>e.trackId)});
  const controller=createContinuousCollectionController({
   canStartPrefetch:()=>true,isTrackAvailable:()=>true,resolveSlotTrackId:slot=>slot.trackId,
   downloadSlot:async()=>{throw Error('unexpected download');},
-  insertNextTracks:()=>new Promise(resolve=>{finish=resolve;}),
-  selectAndPlayTrack:()=>{plays++;},pauseCurrent:()=>{snapshot.state='paused';},
-  getPlayerSnapshot:()=>snapshot,onStateChange:()=>{},
+  async insertNextTracks(ids,epoch){
+   insertions++;await new Promise<void>(resolve=>{finish=resolve;});
+   const result=player.insertQueue({intentId:crypto.randomUUID(),placement:'next',entries:ids.map(id=>entry(id)),afterEntryId:'a',
+    expectedQueueRevision:player.queueRevision,expectedQueueEpoch:epoch},()=>true);
+   return result.kind==='inserted'?'inserted':'rejected';
+  },
+  selectAndPlayTrack:()=>{plays++;},pauseCurrent:()=>player.pause(),
+  getPlayerSnapshot:snapshot,onStateChange:()=>{},
  });
- controller.activate({queueEpoch:1,kind:'collection',slots:['a','b'].map(trackId=>({kind:'library-track',trackId,slotKey:trackId,title:trackId,artist:null}))});
+ player.subscribe(controller.observePlayer);
+ controller.activate({queueEpoch:player.queueEpoch,kind:'collection',slots:['a','b'].map(trackId=>({kind:'library-track',trackId,slotKey:trackId,title:trackId,artist:null}))});
  assert.equal(controller.requestNextPending(),true);
- controller.observePlayer('pause');
- finish('inserted');
+ player.pause();
+ if(resume){await player.play();audio.dispatchEvent(new Event('playing'));}
+ assert.equal(insertions,1);
+ finish();
  await nextTurn();
  assert.equal(plays,0);
- assert.equal(controller.hasNextPending(),true);
- controller.clear();
+ assert.deepEqual(player.entries.map(e=>e.trackId),['a','b']);
+ assert.equal(insertions,1);
+ controller.clear();player.pause();
 });
 
 class ResolvingMedia extends EventTarget implements Media {
@@ -142,13 +177,36 @@ test('T49-U3 unanswered handoff rechecks a newly free lock once',async t=>{
  await control.hide(async()=>{},()=>false);
 });
 
+test('T49-U3 a release received after the occupied five-second recheck remains correlated',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let channel!:{onmessage:(event:{data:object})=>void},request!:object;
+ replaceGlobal(t,'BroadcastChannel',class {
+  onmessage=(_event:{data:object})=>{};
+  constructor(){channel=this;}
+  postMessage(message:object){request=message;}
+ });
+ let checks=0;
+ const locks={request(name:string,options:LockOptions|LockGrantedCallback<unknown>,handler?:LockGrantedCallback<unknown>){
+  const callback=typeof options==='function'?options:handler!;
+  return Promise.resolve().then(()=>callback(name==='pulso-web:local:playback'&&++checks<=2?null:{name,mode:'exclusive'}));
+ }} as unknown as LockManager;
+ const control=new Ownership(()=>{},async()=>{},locks);
+ await control.useHere();
+ t.mock.timers.tick(5000);await nextTurn();
+ assert.equal(checks,2);assert.equal(control.transferState,'refused');
+ channel.onmessage({data:{...request,type:'released',sender:'previous-owner'}});
+ await nextTurn();
+ assert.equal(checks,3);assert.equal(control.transferState,'acquired');
+ await control.hide(async()=>{},()=>false);
+});
+
 test('T49-U4 idle suspend failure reaches the connected client before worker close and failed logout keeps the lease',async()=>{
  // Bundle the actual worker and SDK adapter. Only the Telegram transport, WASM
  // bootstrap and authorization storage are replaced with in-memory fixtures.
  const stubs:Record<string,string>={
   '@mtcute/core/client.js': `export class BaseTelegramClient {
    prepare(){} importSession(){} async destroy(){if(fixture.failSuspend)throw Error('disconnect');}
-   async call(message){if(message._==='auth.logOut'){fixture.events.push('rpc');if(fixture.failLogout)throw Error('network');}}
+   async call(message){if(message._==='auth.logOut'){fixture.events.push('rpc');if(fixture.hangLogout)await new Promise(()=>{});if(fixture.failLogout)throw Error('network');}}
   }`,
   '@mtcute/core/methods.js': `export const getMe=async()=>({type:'user',isSelf:true,isBot:false,id:1});
    export const sendCode=()=>{},resendCode=()=>{},signIn=()=>{},checkPassword=()=>{};`,
@@ -171,9 +229,9 @@ test('T49-U4 idle suspend failure reaches the connected client before worker clo
  });
  const instantiate=new Function('self','fetch','fixture','require',bundle.outputFiles[0].text);
  const require=createRequire(import.meta.url);
- for(const scenario of ['suspend','logout-denied','logout-confirmed']){
+ for(const scenario of ['suspend','logout-denied','logout-confirmed','logout-interrupted']){
   const saved={value:'synthetic',lease:crypto.randomUUID()};
-  const fixture={saved,events:[] as string[],failSuspend:scenario==='suspend',failLogout:scenario==='logout-denied'};
+  const fixture={saved,events:[] as string[],failSuspend:scenario==='suspend',failLogout:scenario==='logout-denied',hangLogout:scenario==='logout-interrupted'};
   const workerRealm={onmessage:(_event:{data:unknown})=>{},postMessage(data:{type?:string;phase?:string}){
    fixture.events.push(data.type??data.phase??'message');
    worker.onmessage?.(new MessageEvent('message',{data}));
@@ -184,19 +242,22 @@ test('T49-U4 idle suspend failure reaches the connected client before worker clo
    ?Response.json({api_id:1,api_hash:'0'.repeat(32)})
    :new Response(Uint8Array.of(0,97,115,109,1,0,0,0)),fixture,require);
   const activity=new Activity();activity.open();
-  const client=new TelegramSessionClient(activity,()=>()=>true,()=>{},()=>worker);
+  let restored!:()=>void;
+  const ready=new Promise<void>(resolve=>{restored=resolve;});
+  const client=new TelegramSessionClient(activity,()=>()=>true,state=>{if(state.phase!=='restoring')restored();},()=>worker,2000);
   try{
    client.restore();
-   for(let attempt=0;attempt<100&&client.snapshot().phase==='restoring';attempt++)await nextTurn();
+   await ready;
    assert.equal(client.snapshot().phase,'connected',JSON.stringify({state:client.snapshot(),events:fixture.events}));
    if(scenario==='suspend'){
     // The worker already learned the session from the actual restore command.
     workerRealm.onmessage({data:{protocol:'pulso-telegram-connection',version:1,type:'suspend',session:workerSession}});
    }else client.logout();
    await nextTurn();
-   assert.deepEqual(fixture.events,scenario==='suspend'?['connected','closed','close']:scenario==='logout-denied'?['connected','rpc','error','close']:['connected','rpc','clear','disconnected','close']);
+   if(scenario==='logout-interrupted')workerRealm.postMessage({protocol:'pulso-telegram-connection',version:1,session:workerSession,type:'closed'} as {type:string});
+   assert.deepEqual(fixture.events,scenario==='suspend'?['connected','closed','close']:scenario==='logout-denied'?['connected','rpc','error','close']:scenario==='logout-interrupted'?['connected','rpc','closed']:['connected','rpc','clear','disconnected','close']);
    assert.equal(client.snapshot().phase,scenario==='logout-confirmed'?'disconnected':'error');
-   assert.equal(client.snapshot().error,scenario==='suspend'?'network':scenario==='logout-denied'?'logout-unconfirmed':null);
+   assert.equal(client.snapshot().error,scenario==='suspend'?'network':scenario==='logout-confirmed'?null:'logout-unconfirmed');
    assert.equal(fixture.saved,scenario==='logout-confirmed'?null:saved);
   }finally{client.dispose();}
  }
@@ -216,15 +277,46 @@ test('T49-U5 sign-out clears the verified offline account when the session looku
  assert.deepEqual(confirmed,[user,null]);
 });
 
-test('T49-U5 import receipts are isolated by account, including late results',()=>{
- const receipts=new ImportResponseReceipts();
- receipts.mark('a','first');
- assert.equal(receipts.pending('b').size,0);
- receipts.mark('b','first');
- receipts.mark('a','late');
- receipts.confirm('a','first');
- assert.deepEqual([...receipts.pending('b')],['first']);
- assert.deepEqual([...receipts.pending('a')],['late']);
+test('T49-U5 the recovery flow records a late failure for its original account and skips stale UI',async()=>{
+ const source=await readFile('src/main.tsx','utf8');
+ const between=(start:string,end:string)=>source.slice(source.indexOf(start),source.indexOf(end));
+ const functions=between('async function invokeDomainWorker(', '/** A user-chosen Telegram file')
+  +between('async function recoverWork(', 'async function retainProblemWork(').replace(/new Worker\([^\n]+/, 'new Worker();');
+ const {code}=await transform(functions,{loader:'ts'});
+ const run=new Function('importResponseReceipts',`
+  let activeAccount='a',accountEpoch=0,status='',scopeId=1,owner=true,busy=false,databaseState='ready',copyRemovalPending=false;
+  let dispatched,worker,blocks=0,refreshes=0;
+  const control={proof:'unchanged',owner:true,activity:{begin:()=>({current:()=>true,end(){}})}};
+  const beginDiagnostic=()=>null,diagnostics={finish(){}},emit=()=>{},startBusy=()=>()=>{};
+  const syncImportTransportBlock=()=>{blocks++;};
+  const refresh=async()=>{refreshes++;};
+  const workerFailureOutcome=()=>({recoveryRequired:true});
+  const outcomeDiagnostic=()=>null;
+  const createResponseGate=()=>()=>{throw Error('unexpected response');};
+  const beginWorkerAttempt=async()=>({current:()=>true,onTransportFailure:()=>()=>{},closeAfterSettlement(){}});
+  class Worker {
+   constructor(){worker=this;}
+   postMessage(){dispatched();}
+   terminate(){}
+  }
+  ${code}
+  return async account=>{
+   const posted=new Promise(resolve=>{dispatched=resolve;});
+   const result=recoverWork({operationId:'job',revision:1},'resume');
+   await posted;
+   activeAccount='b';accountEpoch++;status='vista B';
+   if(account==='a'){activeAccount='a';accountEpoch++;status='vista A nueva';}
+   worker.onerror({preventDefault(){}});
+   await result;
+   return {status,blocks,refreshes};
+  };
+ `);
+ for(const [account,status] of [['b','vista B'],['a','vista A nueva']]){
+  const receipts=new ImportResponseReceipts();
+  assert.deepEqual(await run(receipts)(account),{status,blocks:0,refreshes:0});
+  assert.deepEqual([...receipts.pending('a')],['job']);
+  assert.equal(receipts.pending('b').size,0);
+ }
 });
 
 test('T49-U5 a stale remote revision cannot commit after another writer advances the checkpoint',async t=>{

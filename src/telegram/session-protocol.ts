@@ -79,7 +79,7 @@ export const sessionErrorText:Record<SessionError,string>={
  cancelled:'Se detuvo la conexión en esta pestaña. Si Telegram llegó a autorizarla, puedes revisar y revocar la sesión en Telegram → Ajustes → Dispositivos.',
  timeout:'La operación no terminó a tiempo. Si el formulario sigue abierto, puedes volver a intentarlo.',
  protocol:'No se pudo validar la respuesta de la conexión. Se cerró el acceso local.',
- 'logout-unconfirmed':'Se cerró el acceso local, pero no se confirmó la revocación remota. Revisa Telegram → Ajustes → Dispositivos.',
+ 'logout-unconfirmed':'No se confirmó la revocación remota. La sesión guardada se conserva. Revisa Telegram → Ajustes → Dispositivos.',
  'logout-storage-unconfirmed':'No se confirmó el cierre ni la eliminación de la sesión guardada. Elimina la sesión guardada en Pulso y revisa Telegram → Ajustes → Dispositivos.',
  'session-storage':'No se pudo leer, guardar o eliminar la sesión de Telegram en este navegador. Comprueba el almacenamiento antes de volver a intentarlo.',
  'session-expired':'Telegram revocó o caducó la sesión guardada. Inicia sesión de nuevo.',

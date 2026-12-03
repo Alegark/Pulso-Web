@@ -45,6 +45,7 @@ export class Ownership {
   requests: Request[] = [];
   readonly activity: Activity;
   private transferTimer: ReturnType<typeof setTimeout> | undefined;
+  private transferRecheck: ReturnType<Ownership['attempt']> | undefined;
   private channel: BroadcastChannel | null = null;
   private pending: string | null = null;
   private holding: Holding | null = null;
@@ -89,7 +90,13 @@ export class Ownership {
       this.pending = null;
       if (m.type === 'released') {
         const intent = this.intent;
-        void this.attempt(intent).then(result => { if (intent === this.intent) { this.outcome = result === 'acquired' ? 'acquired' : result === 'failed' ? 'failed' : 'refused'; this.notify(); } });
+        const recheck=this.transferRecheck;
+        this.outcome='acquiring';this.notify();
+        void (async()=>{
+          const checked=await recheck;
+          const result=checked==='acquired'?checked:await this.attempt(intent);
+          if(intent===this.intent){this.outcome=result==='occupied'?'refused':result;this.notify();}
+        })();
       } else { this.outcome = 'refused'; this.notify(); }
     }
   }
@@ -164,7 +171,7 @@ export class Ownership {
     if (this.outcome === 'pending' || this.outcome === 'acquiring' || this.settling) return;
     if (this.restoring) { this.outcome = 'refused'; this.notify(); return; }
     if (this.owner) { this.outcome = 'acquired'; this.notify(); return; }
-    const intent = ++this.intent; this.pending = null; this.outcome = 'acquiring'; this.notify();
+    const intent = ++this.intent; this.pending = null; this.transferRecheck=undefined; this.outcome = 'acquiring'; this.notify();
     if (!this.locks) { this.outcome = 'unsupported'; this.notify(); return; }
     if (this.holding) {
       if(availableOnly){this.outcome='refused';this.notify();return;}
@@ -192,10 +199,12 @@ export class Ownership {
         const requestId=this.pending;
         this.transferTimer=setTimeout(async()=>{
           if(intent!==this.intent||this.pending!==requestId)return;
-          this.pending=null;
           this.outcome='acquiring';
-          const result=await this.attempt(intent);
-          if(intent!==this.intent)return;
+          const recheck=this.attempt(intent);
+          this.transferRecheck=recheck;
+          const result=await recheck;
+          if(this.transferRecheck===recheck)this.transferRecheck=undefined;
+          if(intent!==this.intent||this.pending!==requestId&&result!=='acquired')return;
           this.outcome=result==='occupied'?'refused':result;
           this.notify();
         },transferReplyMs);

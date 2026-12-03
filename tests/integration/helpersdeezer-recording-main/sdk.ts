@@ -8,7 +8,7 @@ import {createSourcesDriver,type SourcesDriver} from './sources-driver';
 import {createBotProvidersDriver,botProvidersFailure,type BotProvidersDriver} from './bot-providers-driver';
 import {createBotSearchSdkDriver,type BotSearchDriver} from './bot-search-driver';
 const nativeFetch=fetch.bind(globalThis);
-async function event(type:string,extra:object={}){const r=await nativeFetch('/__musicflow/event',{method:'POST',body:JSON.stringify({type,...extra})});return r.json();}
+async function event(type:string,extra:object={}){const r=await nativeFetch('/__musicflow/event',{method:'POST',body:JSON.stringify({type,...extra})});if(!r.ok)throw Error("synthetic event failed");return r.json();}
 Object.defineProperty(globalThis,'WebSocket',{value:class{constructor(){void event('blocked-websocket');throw Error('TESTONLY no Telegram network');}}});
 globalThis.fetch=((input:RequestInfo|URL,init?:RequestInit)=>{
  const u=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.href);

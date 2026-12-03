@@ -6,15 +6,16 @@ import {fixtures} from '../../src/fixtures';
 test('B04 SW revalida el esquema existente tras el cierre anormal de IndexedDB',async()=>{
  const asset=fixtures[0],bytes=new Uint8Array(await readFile('public'+asset.file));
  const origin='http://localhost',token=crypto.randomUUID(),proof=`pulso-web:local:owner:${crypto.randomUUID()}`;
- const client={id:'client',url:origin,postMessage(){}};
- const records:Record<string,unknown>={tickets:{namespace:'local',assetId:asset.id,owner:client.id,ownerProof:proof},
+ const client={id:'sw-client',url:origin,postMessage(){}};
+ const lockClientId='lock-client';
+ const records:Record<string,unknown>={tickets:{namespace:'local',assetId:asset.id,owner:client.id,ownerProof:proof,lockClientId},
   assets:{id:asset.id,namespace:'local',storageKey:crypto.randomUUID(),mime:asset.mime,bytes:asset.bytes,sha256:asset.sha256,chunks:1,state:'complete',revision:1},chunks:bytes};
  let transport:((event:unknown)=>void)|undefined,closeNext=false,opens=0,versionChange:()=>void=()=>{};
  const descriptors=new Map<string,PropertyDescriptor|undefined>();
  function setGlobal(key:string,value:unknown){descriptors.set(key,Object.getOwnPropertyDescriptor(globalThis,key));Object.defineProperty(globalThis,key,{value,configurable:true});}
  setGlobal('SHELL_FILES',[]);
  setGlobal('self',{location:{origin},clients:{get:async()=>client},navigator:{locks:{query:async()=>({held:[
-  {name:proof,clientId:client.id},{name:'pulso-web:local:playback',clientId:client.id}]})}},
+  {name:proof,clientId:lockClientId,mode:'exclusive'},{name:'pulso-web:local:playback',clientId:lockClientId,mode:'exclusive'}]})}},
   addEventListener(type:string,handler:(event:unknown)=>void){if(type==='fetch')transport=handler;}});
  setGlobal('indexedDB',{open(){
   opens++;

@@ -235,7 +235,7 @@ const control=new Ownership(()=>{
  startupQueueAttempt=null;deferredQueueRestore=null;startupStatus='Abriendo biblioteca…';
  ++scopeId;diagnostics.resetScope();copyRemovalPending=true;copyRemovalStartup=null;metadataRescanBlocked=true;control.activity.block('metadata-rescan',true);
  if(databaseState!=='ready'){if(databaseReloadRequired())control.activity.invalidate();return;}
- suspendedSnapshot=undefined;configuring=true;player.suspend();sourceProtection.invalidateScope();player.setQueue([]);configuring=false;installMediaSession();const opening=control.activity.begin();const scope=scopeId,proof=control.proof;const current=()=>scope===scopeId&&proof===control.proof&&control.owner&&!!opening?.current();const diagnostic=beginDiagnostic('open-library');
+ suspendedSnapshot=undefined;configuring=true;player.suspend();sourceProtection.invalidateScope();player.setQueue([]);configuring=false;installMediaSession();const opening=control.activity.begin();const auth=accountEpoch,scope=scopeId,proof=control.proof;const current=()=>auth===accountEpoch&&scope===scopeId&&proof===control.proof&&control.owner&&!!opening?.current();const diagnostic=beginDiagnostic('open-library');
  try{await sourceProtection.releaseUnused();if(!current())return;await refresh();if(!current())return;await readRemovalStartup(current);if(!current())return;if(startupStatus==='Abriendo biblioteca…')startupStatus='';
  const [raw,position]=await Promise.allSettled([readRecord<unknown>('settings','library-playback'),readRecord<unknown>('settings',queuePositionKey)]);
  if(!current())return;
@@ -339,8 +339,10 @@ const removalScopeKey=()=>`${scopeId}:${control.proof}:${databaseGeneration}`;
 function captureRemovalRaw(){const auth=accountEpoch,scope=scopeId,proof=control.proof,admission=databaseGeneration,activity=control.activity.scope();return()=>accountAvailable()&&auth===accountEpoch&&scope===scopeId&&proof===control.proof&&admission===databaseGeneration&&activity()&&control.owner&&databaseState==='ready';}
 function setCopyRemovalBlocking(key:string,blocked:boolean,inactive:boolean){if(key!==removalScopeKey())return;copyRemovalPending=blocked;control.activity.block('copy-removal',blocked&&inactive);emit();if(!blocked)queueMicrotask(()=>librarySync.nudge());}
 async function readRemovalStartup(current:()=>boolean){
- const key=removalScopeKey(),abort=new AbortController(),snapshot=await scanCopyRemovalStartup({signal:abort.signal,current:()=>key===removalScopeKey()&&current()});
- if(!current()||key!==removalScopeKey())return;
+ const key=removalScopeKey(),auth=accountEpoch,abort=new AbortController();
+ const valid=()=>auth===accountEpoch&&key===removalScopeKey()&&current();
+ const snapshot=await scanCopyRemovalStartup({signal:abort.signal,current:valid});
+ if(!valid())return;
  copyRemovalStartup={key,snapshot};setCopyRemovalBlocking(key,snapshot.unknown||snapshot.pending.length>0,true);
 }
 let deferredQueueRestore:{saved:Snapshot;warnings:string[];current:()=>boolean;continuation?:PlaybackContinuation}|null=null;
@@ -491,8 +493,14 @@ async function invokeDomainWorker(kind:'recovery'|'import',exactWorker:Worker,re
  let ackTimer:ReturnType<typeof setTimeout>|undefined;
  const cancel=()=>{if(request.type==='import')try{exactWorker.postMessage({version:2,type:'cancel',operationId:request.operationId});}catch{/* Original terminal receiver remains owned. */}};
  if(request.type==='cancel')throw Error('unsupported');
- const id=request.operationId,accountId=activeAccount;
- const settle=(value:DomainSettlement)=>{if(value.outcome.recoveryRequired)unverifiedResponse(id,accountId);else if(value.response&&value.outcome.status==='confirmed')verifiedResponse(id,accountId);return value;};
+ const id=request.operationId,accountId=activeAccount,auth=accountEpoch;
+ const settle=(value:DomainSettlement)=>{
+  if(value.outcome.recoveryRequired)importResponseReceipts.mark(accountId,id);
+  else if(value.response&&value.outcome.status==='confirmed')importResponseReceipts.confirm(accountId,id);
+  else return value;
+  if(accountId===activeAccount&&auth===accountEpoch)syncImportTransportBlock();
+  return value;
+ };
  try{
   bridge=await beginWorkerAttempt(kind,exactWorker,current);
   if(!bridge.current())throw AppFailure.create(makeFailure('admit','storage-unavailable','storage-unavailable','idb'));
@@ -920,8 +928,8 @@ function refresh(force=false,updateQueueTitles=true,parent?:Handle|null,failureP
 async function recoverWork(job:ImportOperation,action:'resume'|'discard'){
  if(!owner||busy||databaseState!=='ready'||copyRemovalPending)return;
  const operation=control.activity.begin();if(!operation)return;
- const scope=scopeId,proof=control.proof,diagnostic=beginDiagnostic('recover-import');
- const current=()=>scope===scopeId&&control.owner&&control.proof===proof&&operation.current();
+ const accountId=activeAccount,auth=accountEpoch,scope=scopeId,proof=control.proof,diagnostic=beginDiagnostic('recover-import');
+ const current=()=>accountId===activeAccount&&auth===accountEpoch&&scope===scopeId&&control.owner&&control.proof===proof&&operation.current();
  const endBusy=startBusy();status='Revisando la copia local…';emit();
  let recoveryWorker:Worker|null=null;
  try{
@@ -929,10 +937,10 @@ async function recoverWork(job:ImportOperation,action:'resume'|'discard'){
  const request:RecoveryRequest={version:2,type:'recover',requestId:crypto.randomUUID(),operationId:job.operationId,revision:job.revision,action};
  const settled=await invokeDomainWorker('recovery',recoveryWorker,request,current);
  const response={state:settled.response?.type==='recovered'?settled.response.state:null,outcome:settled.outcome};
- if(!current()||!response)return;
+ if(!current())return;
  const failure=outcomeDiagnostic(diagnostic,response.outcome,'recovery');
- if(response.state){verifiedResponse(job.operationId);status=response.state==='sealed'?'Copia recuperada y verificada.':'Parcial descartado; tu biblioteca se conserva.';}
- else{if(response.outcome.recoveryRequired)unverifiedResponse(job.operationId);status=failure?failureText(failure):'No se pudo confirmar la copia. Se conservan sus datos.';}
+ if(response.state){status=response.state==='sealed'?'Copia recuperada y verificada.':'Parcial descartado; tu biblioteca se conserva.';}
+ else{status=failure?failureText(failure):'No se pudo confirmar la copia. Se conservan sus datos.';}
  }
  catch{if(current()){outcomeDiagnostic(diagnostic,workerFailureOutcome('worker-failed',false),'recovery');status='No se pudo iniciar la recuperación. Se conservan los datos; revisa la operación antes de reintentar.';}}
  finally{
@@ -967,7 +975,7 @@ async function checkFiles(){
  const activityScope=control.activity.scope();
  const current=()=>auth===accountEpoch&&scope===scopeId&&proof===control.proof&&control.owner&&activityScope();
  if(hadDatabaseBlock)databaseRetries.add(current);
- try{await refresh(true,!copyRemovalPending);if(!current())return;await revalidateDatabaseTransport(proof,current);if(!current())return;if(databaseRecoverable()){databaseState='ready';control.activity.block('database',false);}if(databaseState==='ready'&&!copyRemovalStartup)await readRemovalStartup(current);for(const job of operations)if(terminal(job))verifiedResponse(job.operationId);
+ try{await refresh(true,!copyRemovalPending);if(!current())return;await revalidateDatabaseTransport(proof,current);if(!current())return;if(databaseRecoverable()){databaseState='ready';control.activity.block('database',false);}if(databaseState==='ready'&&!copyRemovalStartup)await readRemovalStartup(current);if(!current())return;for(const job of operations)if(terminal(job))verifiedResponse(job.operationId);
  if(unverifiedImportResponses().size){status='La respuesta sigue sin poder confirmarse. Conserva los originales y revisa las copias pendientes; si no hay un registro verificable, cierra esta entrada y vuelve a abrir.';emit();}}
  catch{if(current()){status='No se pudo comprobar el almacenamiento. Conserva tus originales y vuelve a revisar el estado.';emit();}return;}
  finally{if(hadDatabaseBlock)databaseRetries.delete(current);}
@@ -1376,9 +1384,9 @@ function accountBoundary(){
  artworkAccountBoundary(next,accountStatus);
  if(next===activeAccount)return;
  continuousCollection.clear();pendingCollectionContext=null;
- const previous=activeAccount;activeAccount=next;libraryLoadedFor=null;libraryRevision=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();operations=[];
+ const previous=activeAccount,key=playbackCheckpointKey();accountEpoch++;activeAccount=next;libraryLoadedFor=null;libraryRevision=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();operations=[];
  if(previous){
-  const key=playbackCheckpointKey();accountEpoch++;accountQueue=snapshot();accountQueueOwner=previous;transferPlayIntent=null;playbackContinuation=null;cancelSelectedSongIntent();queueInsertions.cancelAll('user');control.cancelTransfer();audio.pause();player.suspend();player.setQueue([]);clearMediaSession();
+  accountQueue=snapshot();accountQueueOwner=previous;transferPlayIntent=null;playbackContinuation=null;cancelSelectedSongIntent();queueInsertions.cancelAll('user');control.cancelTransfer();audio.pause();player.suspend();player.setQueue([]);clearMediaSession();
   syncImportTransportBlock();
   if(control.owner&&control.activity.idle&&!releaseBlocked()){
    const saved=accountQueue;

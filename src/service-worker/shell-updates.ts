@@ -41,8 +41,10 @@ export async function freshShellDocument(request:Request,cached:()=>Promise<Resp
  const network=Promise.resolve().then(()=>fetcher(new URL('/',request.url).href,{method:'GET',mode:'same-origin',credentials:'same-origin',headers:{Accept:'text/html'},referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:controller.signal})).then(async response=>{
   if(controller.signal.aborted){void response.body?.cancel().catch(()=>{});throw new DOMException('Consulta cancelada.','AbortError');}
   if(!response.ok||!response.headers.get('content-type')?.startsWith('text/html')||response.url&&new URL(response.url).origin!==new URL(request.url).origin){void response.body?.cancel().catch(()=>{});throw Error('shell-network');}
+  const headers=new Headers(response.headers);
+  headers.delete("content-encoding");headers.delete("content-length");
   const reader=response.body?.getReader();
-  if(!reader)return new Response(null,{status:response.status,statusText:response.statusText,headers:response.headers});
+  if(!reader)return new Response(null,{status:response.status,statusText:response.statusText,headers});
   const cancel=()=>{void reader.cancel().catch(()=>{});};
   controller.signal.addEventListener('abort',cancel,{once:true});
   try{
@@ -53,7 +55,7 @@ export async function freshShellDocument(request:Request,cached:()=>Promise<Resp
     chunks.push(new Uint8Array(part.value));
    }
    if(controller.signal.aborted)throw new DOMException('Consulta cancelada.','AbortError');
-   return new Response(new Blob(chunks),{status:response.status,statusText:response.statusText,headers:response.headers});
+   return new Response(new Blob(chunks),{status:response.status,statusText:response.statusText,headers});
   }finally{controller.signal.removeEventListener('abort',cancel);reader.releaseLock();}
  });
  try{return await Promise.race([network,stopped]);}

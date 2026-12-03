@@ -27,7 +27,7 @@ export function upstream(path,query){
 }
 export class CatalogRelay{
  constructor({fetcher=(...args)=>fetch(...args),clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),spacing=3100,timeout=10000,checkpoint=async()=>{},initial={},clientSlots=new Map(),resolver=upstream,userAgent='Pulso-Web prototype'}={}){
-  Object.assign(this,{fetcher,clock,sleep,spacing,timeout,checkpoint,clientSlots,resolver,userAgent});this.last=initial.last??0;this.cooldown=initial.cooldown??0;this.cache=new Map();this.inflight=new Map();this.tail=Promise.resolve();this.cacheBytes=0;
+  Object.assign(this,{fetcher,clock,sleep,spacing,timeout,checkpoint,clientSlots,resolver,userAgent});this.last=initial.last??0;this.reservedUntil=this.last;this.cooldown=initial.cooldown??0;this.cache=new Map();this.inflight=new Map();this.tail=Promise.resolve();this.cacheBytes=0;
  }
  async get(path,query,client=null){
   const target=this.resolver(path,query),key=target.url,hit=this.cache.get(key);
@@ -57,8 +57,12 @@ export class CatalogRelay{
     await Promise.race([previous,expired]);if(this.cooldown>this.clock())throw new RelayError(429,String(Math.ceil((this.cooldown-this.clock())/1000)));
     const delay=Math.max(0,this.last+this.spacing-this.clock());if(delay)await Promise.race([this.sleep(delay),expired]);if(abort.signal.aborted)throw new RelayError(504);
     if(this.cooldown>this.clock())throw new RelayError(429,String(Math.ceil((this.cooldown-this.clock())/1000)));
-    this.last=this.clock();await Promise.race([this.checkpoint({last:this.last,cooldown:this.cooldown}),expired]);
-    if(abort.signal.aborted)throw new RelayError(504);
+    // A restart cannot know when a durably reserved fetch started. It may
+    // have started as late as this deadline, even if the checkpoint was slow.
+    const deadline=this.clock()+this.timeout;
+    this.reservedUntil=Math.max(this.reservedUntil,deadline);
+    await Promise.race([this.checkpoint({last:this.reservedUntil,cooldown:this.cooldown}),expired]);
+    if(abort.signal.aborted||this.clock()>deadline)throw new RelayError(504);
     // Live callers space their fetch starts even when the durable reservation was slow.
     this.last=this.clock();
    }finally{release();}}
@@ -66,7 +70,7 @@ export class CatalogRelay{
    const r=await this.fetcher(url,{method:'GET',redirect:'manual',credentials:'omit',signal:abort.signal,headers:{Accept:image?'image/png,image/jpeg,image/webp':'application/json','User-Agent':this.userAgent}});
    if(abort.signal.aborted){void r.body?.cancel().catch(()=>{});throw new RelayError(504);}
    if(r.status!==200){void r.body?.cancel().catch(()=>{});const retry=r.headers.get('retry-after');
-    if(!image&&[429,503].includes(r.status)){const seconds=/^[0-9]{1,4}$/.test(retry??'')&&Number(retry)<=3600?Math.max(4,Number(retry)):60;this.cooldown=Math.max(this.cooldown,this.clock()+seconds*1000);await this.checkpoint({last:this.last,cooldown:this.cooldown});throw new RelayError(r.status,String(seconds));}
+    if(!image&&[429,503].includes(r.status)){const seconds=/^[0-9]{1,4}$/.test(retry??'')&&Number(retry)<=3600?Math.max(4,Number(retry)):60;this.cooldown=Math.max(this.cooldown,this.clock()+seconds*1000);await this.checkpoint({last:this.reservedUntil,cooldown:this.cooldown});throw new RelayError(r.status,String(seconds));}
     throw new RelayError(r.status>=400&&r.status<=599?r.status:502);
    }
    const mime=(r.headers.get('content-type')??'').split(';')[0].trim().toLowerCase();

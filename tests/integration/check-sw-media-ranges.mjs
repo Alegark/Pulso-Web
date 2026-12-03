@@ -54,9 +54,11 @@ self.addEventListener('message',event=>{
 `;
   }
  }]});
- const sw=await readFile(resolve(out,'sw.js'));
+ await build({configFile:false,logLevel:'error',publicDir:false,build:{outDir:out,emptyOutDir:false,lib:{entry:'src/playback/owner-binding.ts',formats:['es'],fileName:()=> 'owner-binding.js'}}});
+ const [sw,ownerBinding]=await Promise.all(['sw.js','owner-binding.js'].map(name=>readFile(resolve(out,name))));
  server=createServer((req,res)=>{
   if(req.url==='/sw.js')res.writeHead(200,{'Content-Type':'text/javascript'}).end(sw);
+  else if(req.url==='/owner-binding.js')res.writeHead(200,{'Content-Type':'text/javascript'}).end(ownerBinding);
   else if(req.url==='/file-worker.js')res.writeHead(200,{'Content-Type':'text/javascript'}).end(fileWriter);
   else res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><title>Local SW media test</title>');
  });
@@ -103,13 +105,14 @@ self.addEventListener('message',event=>{
     await new Promise(resolve=>{
      void navigator.locks.request('pulso-web:local:playback',()=>navigator.locks.request(ownerProof,()=>new Promise(()=>resolve())));
     });
+    const {bindPlaybackOwner}=await import('/owner-binding.js');
     const rpc=message=>new Promise((resolve,reject)=>{
      const channel=new MessageChannel();
      const timer=setTimeout(()=>{channel.port1.close();reject(Error('SW RPC timeout'));},5000);
      channel.port1.onmessage=e=>{clearTimeout(timer);channel.port1.close();resolve(e.data);};
      navigator.serviceWorker.controller.postMessage(message,[channel.port2]);
     });
-    const mint=async()=>{const tokens=[crypto.randomUUID()];const reply=await rpc({version:1,type:'pinned-local-sources',requestId:crypto.randomUUID(),ownerProof,expected:[asset],tokens});if(reply.status)throw Error(JSON.stringify(reply));return tokens[0];};
+    const mint=async()=>{await bindPlaybackOwner(navigator.serviceWorker.controller,ownerProof,()=>true);const tokens=[crypto.randomUUID()];const reply=await rpc({version:1,type:'pinned-local-sources',requestId:crypto.randomUUID(),ownerProof,expected:[asset],tokens});if(reply.status)throw Error(JSON.stringify(reply));return tokens[0];};
     const get=async(token,range,selection='')=>{const r=await fetch('/_pulso/media/'+token+selection,{headers:{Range:range}});const body=new Uint8Array(await r.arrayBuffer());return {status:r.status,length:body.length,first:body[0],last:body.at(-1),contentRange:r.headers.get('content-range')};};
     const corruptRevision=async(newRevision=true)=>{
      const bad=data.slice();bad[65536]^=255;if(newRevision)asset.revision++;
@@ -130,7 +133,7 @@ self.addEventListener('message',event=>{
     const ticketKeys=()=>new Promise((resolve,reject)=>{
      const req=db.transaction('tickets').objectStore('tickets').getAllKeys();req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
     });
-    const revalidate=()=>rpc({protocol:'pulso-idb-realm',version:1,type:'revalidate',requestId:crypto.randomUUID(),ownerProof});
+    const revalidate=async()=>{await bindPlaybackOwner(navigator.serviceWorker.controller,ownerProof,()=>true);return rpc({protocol:'pulso-idb-realm',version:1,type:'revalidate',requestId:crypto.randomUUID(),ownerProof});};
     window.pulsoTest={mint,get,rpc,corruptRevision,seedTickets,ticketKeys,revalidate};
    },backend);
    assert.deepEqual(await page.evaluate(()=>caches.keys()),['pulso-shell-2222222222222222','media','pulso-shell-BUILD_ID']);
