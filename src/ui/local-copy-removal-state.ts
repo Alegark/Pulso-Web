@@ -173,7 +173,7 @@ export function createCopyRemovalController(host:CopyRemovalHost,core:typeof rem
     const target=await core.readCopyRemovalTarget(tracking,{signal:r.abort.signal,current:()=>live(r)});
     r.token.end();r.token=null;
     if(!live(r))return;
-    if(!target){publish({state:'uncertain',working:false,canInspect:true,message:'No podemos recuperar la biblioteca original o el destino de esta retirada. Su resultado histórico sigue desconocido.'});return;}
+    if(!target){pending.push(pending.shift()!);publish({state:'uncertain',working:false,canInspect:true,message:'No podemos recuperar la biblioteca original o el destino de esta retirada. Su resultado histórico sigue desconocido.'});return;}
     if(!await reserve(r,target)||!live(r)||!r.context)return;
     const inspected=await core.inspectCopyRemoval(tracking,r.context);
     if(!live(r)){if(own(r))publish({state:'uncertain',working:false,canInspect:true,message:'El resultado necesita una revisión con el control actual.'});return;}

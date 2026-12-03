@@ -79,8 +79,8 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
   if(!account||!hasControl()||albumCoordinator.active?.accountId===account&&albumCoordinator.active.collectionKey===key)return;
   try{
    const checkpoint=readLibraryDownloadCheckpoint(account);
+   if(!removeQueued(key,account))return;
    if(checkpoint?.collectionKey===key&&discardLibraryDownloadCheckpoint(account,checkpoint))setPending(null);
-   removeQueued(key,account);
   }catch{setNotice('No se pudo descartar el progreso de la descarga.');}
  }
  function enqueue(job:CollectionDownloadJob){

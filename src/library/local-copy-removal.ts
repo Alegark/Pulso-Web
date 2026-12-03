@@ -21,6 +21,7 @@ interface PlanData {target:LocalAsset;snapshot:RemovalSnapshot;summary:RemovalSu
 const plans=new WeakMap<RemovalPlan,PlanData>();
 const settledOutcomes=new WeakMap<RemovalOutcome,{context:RemovalContext;target:LocalAsset;tracking:RemovalTracking;state:'removed'|'not-committed';revision:number}>();
 const strictOutcomeResults=new WeakSet<RemovalOutcome>();
+const acknowledging=new WeakSet<RemovalOutcome>();
 const continuations=new WeakMap<RemovalContinuation,{journal:RemovalJournalV1;context:RemovalContext;planRevision:number;used:boolean}>();
 let activePlan:RemovalPlan|null=null;
 let planning=false;
@@ -57,7 +58,20 @@ function outcome(j:RemovalJournalV1|null,primary:FailureV1|null=null,physical?:R
  const unlinked=!!j&&['detached','deleting','removed'].includes(j.state);
  return {tracking:j?{incarnation:j.incarnation,operationId:j.operationId}:null,state:j?.state??'unknown',journalRevision:j?.revision??null,publication:publication??(unlinked?'unpublished':j?.state==='not-committed'?'linked':'unknown'),physical:physical??(j?.state==='removed'?'absent':'unknown'),recoveryRequired:!j||!['removed','not-committed'].includes(j.state),preparation:j?'recorded':'uncertain',primary,secondary:[]};
 }
-function snapshotCAS(s:RemovalSnapshot,j:RemovalJournalV1,detached:boolean,expectedCanonical?:string){validateRemovalSnapshot(s,j.target,detached,j);if(expectedCanonical===undefined?digest(s.canonical)!==(detached?j.detachedDigest:j.planDigest):s.canonical!==expectedCanonical)changed();const p=validateRemovalPrefix(s);if(p.incarnation!==j.incarnation)changed();const now=p.journals.find(x=>x.operationId===j.operationId);if(!now||describeRemovalData(now)!==describeRemovalData(j))changed();return p;}
+function snapshotCAS(s:RemovalSnapshot,j:RemovalJournalV1,detached:boolean,expectedCanonical?:string){
+ validateRemovalSnapshot(s,j.target,detached,j);
+ // Detached recovery validates the exact generation and recorded aliases above.
+ // A fresh CAS still protects writes, even after unrelated library edits.
+ if(expectedCanonical!==undefined?s.canonical!==expectedCanonical:!detached&&digest(s.canonical)!==j.planDigest)changed();
+ const p=validateRemovalPrefix(s);if(p.incarnation!==j.incarnation)changed();
+ const now=p.journals.find(x=>x.operationId===j.operationId);if(!now||describeRemovalData(now)!==describeRemovalData(j))changed();return p;
+}
+function markTerminal(result:RemovalOutcome,j:RemovalJournalV1,c:RemovalContext):RemovalOutcome {
+ if(!result.recoveryRequired&&(result.state==='not-committed'||result.state==='removed'&&result.physical==='absent')){
+  settledOutcomes.set(result,{context:c,target:j.target,tracking:{incarnation:j.incarnation,operationId:j.operationId},state:result.state,revision:j.revision});
+ }
+ return result;
+}
 function putJournal(tx:IDBTransaction,j:RemovalJournalV1){const st=tx.objectStore('settings');st.put(j,journalKey(j.operationId));if(j.state==='not-committed')st.delete(markerKey(j.target));else st.put({version:1,incarnation:j.incarnation,operationId:j.operationId,revision:j.revision},markerKey(j.target));}
 async function transition(j:RemovalJournalV1,state:RemovalJournalV1['state'],c:RemovalContext,ignoreAbort=false):Promise<RemovalJournalV1>{
  const settlementContext=ignoreAbort?{...c,signal:new AbortController().signal}:c;const expected=await coherent(j,settlementContext);
@@ -180,15 +194,23 @@ export async function acknowledgeUnreferencedCopyRemoval(result:RemovalOutcome,c
 /** Prune only a privately branded, fresh terminal result in its original live
  * reservation. Never accepts a deserialized receipt or an uncertain attempt. */
 export async function acknowledgeCopyRemoval(result:RemovalOutcome,c:RemovalContext):Promise<boolean>{
- const d=settledOutcomes.get(result);if(!d||d.context!==c||result.recoveryRequired)return false;settledOutcomes.delete(result);strictOutcomeResults.delete(result);
- try{return await fenced({operationId:d.tracking.operationId,target:d.target},async()=>{
+ const d=settledOutcomes.get(result);if(!d||d.context!==c||result.recoveryRequired||acknowledging.has(result))return false;
+ acknowledging.add(result);
+ try{const pruned=await fenced({operationId:d.tracking.operationId,target:d.target},async()=>{
   check(c,d.target);const {j}=await getJournal(d.tracking,c);if(j.state!==d.state||j.revision!==d.revision||!sameSourceAsset(j.target,d.target))changed();
   if(j.state==='removed'&&await physical(j,c)!=='absent')changed();
   return transaction(['settings'],'readwrite',c,async tx=>{check(c,d.target);const snapshot=await scanRemovalPrefix(tx,()=>check(c,d.target)),p=validateRemovalPrefix(snapshot);const now=p.journals.find(x=>x.operationId===d.tracking.operationId);if(p.incarnation!==d.tracking.incarnation||!now||describeRemovalData(now)!==describeRemovalData(j))changed();const marker=snapshot.prefix.find(e=>e.key===markerKey(j.target));if(j.state==='removed'){const expected={version:1,incarnation:j.incarnation,operationId:j.operationId,revision:j.revision};if(!marker||describeRemovalData(marker.value)!==describeRemovalData(expected))changed();}else if(marker)changed();check(c,d.target);tx.objectStore('settings').delete(journalKey(j.operationId));if(j.state==='removed')tx.objectStore('settings').delete(markerKey(j.target));return true;});
- });}catch{return false;}
+ });if(pruned){settledOutcomes.delete(result);strictOutcomeResults.delete(result);}return pruned;
+ }catch{return false;}finally{acknowledging.delete(result);}
 }
 /** Trusted root-only target discovery for a recorded operation, no writes. */
-export async function readCopyRemovalTarget(tracking:RemovalTracking,c:RemovalReadContext):Promise<Readonly<LocalAsset>|null>{try{return Object.freeze({...((await getJournal(tracking,c)).j.target)});}catch{return null;}}
+export async function readCopyRemovalReceiptTarget(tracking:RemovalTracking,c:RemovalReadContext):Promise<Readonly<LocalAsset>|null>{
+ const r=copyRemovalTracking(tracking);if(!r)corrupt();
+ const p=await readPrefix(c);if(p.incarnation!==r.incarnation)changed();
+ const j=p.journals.find(j=>j.operationId===r.operationId);
+ return j?Object.freeze({...j.target}):null;
+}
+export async function readCopyRemovalTarget(tracking:RemovalTracking,c:RemovalReadContext):Promise<Readonly<LocalAsset>|null>{try{return await readCopyRemovalReceiptTarget(tracking,c);}catch{return null;}}
 export async function readPendingCopyRemovals(c:RemovalReadContext):Promise<readonly RemovalTracking[]>{const p=await readPrefix(c);return p.journals.filter(j=>!['removed','not-committed'].includes(j.state)).map(j=>Object.freeze({incarnation:j.incarnation,operationId:j.operationId}));}
 async function verifyDetached(j:RemovalJournalV1,c:RemovalContext):Promise<void>{
  // The only current=false reader is a journal-authorized UNPUBLISHED generation.
@@ -201,7 +223,7 @@ export async function inspectCopyRemoval(tracking:RemovalTracking,c:RemovalConte
  let j:RemovalJournalV1|null=null;
  try{j=(await getJournal(tracking,c)).j;check(c,j.target);const initial=j;
  return await fenced(j,async()=>{j=(await getJournal(tracking,c)).j;if(describeRemovalData(initial)!==describeRemovalData(j))changed();check(c,j.target);
- if(j.state==='prepared'){await coherent(j,c);j=await transition(j,'not-committed',c);return {outcome:outcome(j),continuation:null,planRevision:null,summary:j.summary};}
+ if(j.state==='prepared'){await coherent(j,c);j=await transition(j,'not-committed',c);return {outcome:markTerminal(outcome(j),j,c),continuation:null,planRevision:null,summary:j.summary};}
  if(j.state==='not-committed'||j.state==='removed'){
  // Terminal receipts certify THIS operation, not an immutable future library.
  // Never demand its historical global CAS to acknowledge a completed receipt.
@@ -209,11 +231,11 @@ export async function inspectCopyRemoval(tracking:RemovalTracking,c:RemovalConte
  // fences; only observe the exact old generation, without any mutation.
  let result:RemovalOutcome;
  if(j.state==='removed'){
- let presence:RemovalOutcome['physical']='unknown',observationFailure:FailureV1|null=null;try{presence=await physical(j,c);}catch(e){observationFailure=fromKnownError(e,{phase:'reconcile',backend:j.target.backend});}check(c,j.target);const reread=(await getJournal(tracking,c)).j;check(c,j.target);if(describeRemovalData(reread)!==describeRemovalData(j))changed();result=presence==='present'?{...outcome(j,makeFailure('reconcile','integrity','local-corrupt',j.target.backend),'present','unknown'),recoveryRequired:true}:outcome(j,observationFailure,presence);
+ let presence:RemovalOutcome['physical']='unknown',observationFailure:FailureV1|null=null;try{presence=await physical(j,c);}catch(e){observationFailure=fromKnownError(e,{phase:'reconcile',backend:j.target.backend});}check(c,j.target);const reread=(await getJournal(tracking,c)).j;check(c,j.target);if(describeRemovalData(reread)!==describeRemovalData(j))changed();result=presence==='absent'?outcome(j,null,presence):{...outcome(j,observationFailure??makeFailure('reconcile','integrity','local-corrupt',j.target.backend),presence,'unknown'),recoveryRequired:true};
  }else{const now=await transaction(['assets'],'readonly',c,tx=>request(tx.objectStore('assets').get(j!.target.id)));check(c,j.target);const a=copySourceAsset(now);result=outcome(j,null,'unknown',a&&sameSourceAsset(a,j.target)?'linked':'unknown');}
- return {outcome:result,continuation:null,planRevision:null,summary:j.summary};
+ return {outcome:markTerminal(result,j,c),continuation:null,planRevision:null,summary:j.summary};
  }
- await coherent(j,c);const presence=await physical(j,c);await coherent(j,c);if(presence==='absent'){j=await transition(j,'removed',c);return {outcome:outcome(j),continuation:null,planRevision:null,summary:j.summary};}
+ await coherent(j,c);const presence=await physical(j,c);await coherent(j,c);if(presence==='absent'){j=await transition(j,'removed',c);return {outcome:markTerminal(outcome(j),j,c),continuation:null,planRevision:null,summary:j.summary};}
  // Shared verification must run outside exclusive generation fence; mint below
  // only after another fenced CAS recheck. Return internal sentinel here.
  return {outcome:outcome(j,null,'present'),continuation:null,planRevision:j.revision+1,summary:j.summary};
@@ -227,6 +249,6 @@ export async function continueCopyRemoval(token:RemovalContinuation,value:Remova
  const d=continuations.get(token),consent=copyRemovalConsent(value);if(!d||d.used||d.context!==c||!consent||consent.planRevision!==d.planRevision)return outcome(d?.journal??null,makeFailure('validate','internal','input-invalid','none'));d.used=true;let j=d.journal;
  try{await verifyDetached(j,c);return await fenced(j,async()=>{const expected=await coherent(j,c);check(c,j.target);
  // Store NEW explicit declaration with CAS before authorizing this deletion.
- j=await transaction(removalStores,'readwrite',c,async tx=>{const s=await scanRemovalSnapshot(tx,()=>check(c,j.target));snapshotCAS(s,j,true,expected.canonical);check(c,j.target);const next={...j,revision:j.revision+1,planRevision:consent.planRevision,consent};putJournal(tx,next);return next;});j=await remove(j,c,now=>{j=now;});return outcome(j);});
+ j=await transaction(removalStores,'readwrite',c,async tx=>{const s=await scanRemovalSnapshot(tx,()=>check(c,j.target));snapshotCAS(s,j,true,expected.canonical);check(c,j.target);const next={...j,revision:j.revision+1,planRevision:consent.planRevision,consent};putJournal(tx,next);return next;});j=await remove(j,c,now=>{j=now;});return markTerminal(outcome(j),j,c);});
  }catch(e){return outcome(j,fromKnownError(e,{phase:'cleanup',backend:j.target.backend}));}
 }

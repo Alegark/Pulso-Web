@@ -1,6 +1,6 @@
 # T50 — v85: Integridad de datos, almacenamiento, biblioteca, retiradas y backup (Ola 2)
 
-- **Estado:** En progreso (Ronda 1A — Bloque A: almacenamiento, importaciones y biblioteca)
+- **Estado:** En progreso (Rondas 1A y 1B comprobadas localmente)
 - **Rama:** `fix/v85-integridad-datos-y-backup` (base: `fix/v84-seguridad-sw-estabilidad` / `a182b88`)
 - **Origen:** Evaluación completa del programa con CodeRabbit CLI `0.9.7` (`--agent --deep`, 331/331 archivos, Ola 2 — 28 hallazgos mayores de integridad de datos, almacenamiento, importaciones, biblioteca, retiradas y backup).
 - **Restricciones:** USD 0; no modificar servicios ajenos; conservar invariantes W11/I1/I3/`SPEC.md`; las 16 pruebas físicas de iPhone (`A1–E1` en `docs/guides/IPHONE-ACEPTACION.md`) siguen **PENDIENTES / NO EJECUTADAS** hasta que el propietario las reporte.
@@ -45,10 +45,12 @@
 | :--- | :--- | :--- | :--- |
 | `T50-U1` | Unitaria | Importaciones y almacenamiento (puntos 1–7): reintento en `publishing`, `stsd` acotado, duplicado sellado, lectores liberados tras cancelación, buffer de 64 KiB y política viva en revalidación | PASS local · Ronda 1A · 7/7 |
 | `T50-U2` | Unitaria | Biblioteca, descargas y portadas (puntos 8–14): límite de alias, historial durable de candidatos, admisión y coordinador ante excepción, cooldown iTunes 429, identidad y reemplazo de trabajos en `artwork-prefetch` | PASS local · Ronda 1A · 8/8 |
-| `T50-U3` | Unitaria | Retirada de copias y colecciones (puntos 15–21): elegibilidad de preview, error vs ausencia de recibo, cursor acotado, recuperación ante edición ajena, retry de `ack` sin lock, `ack` de recibos conciliados, `buffer.byteLength` | PENDIENTE |
-| `T50-U4` | Unitaria | Respaldo y paneles de gestión (puntos 22–28): presupuesto 24 MiB, duración `0` / `fingerprint` / duración conocida, aislamiento de recibos por UUID, checkpoint preservado si falla borrado de cola, rotación de referencias pendientes y salida de `applying` en `OrganizationPanel` | PENDIENTE |
+| `T50-U3` | Unitaria | Retirada de copias y colecciones (puntos 15–21): elegibilidad de preview, error vs ausencia de recibo, cursor acotado, recuperación ante edición ajena, retry de `ack` sin lock, `ack` de recibos conciliados, `buffer.byteLength` | PASS local · Ronda 1B · 7/7 |
+| `T50-U4` | Unitaria | Respaldo y paneles de gestión (puntos 22–28): presupuesto 24 MiB, duración `0` / `fingerprint` / duración conocida, aislamiento de recibos por UUID, checkpoint preservado si falla borrado de cola, rotación de referencias pendientes y salida de `applying` en `OrganizationPanel` | PASS local · Ronda 1B · 7/7 |
 | `T50-B1` | Navegador (Chromium + WebKit) | Batería completa de publicación (`npm run test:browser` + `npm run test:browser:run`) | PENDIENTE |
 | `T50-CF1` | Cloudflare vivo (HTTPS) | Despliegue v85 (USD 0), verificación de bindings/reglas, 52/52 rutas HTTPS y Chromium escritorio/móvil sin errores | PENDIENTE |
 | `A1–E1` | iPhone físico (propietario) | 16 pruebas de `docs/guides/IPHONE-ACEPTACION.md` | PENDIENTES / NO EJECUTADAS |
 
 Las 15 regresiones de Ronda 1A están en `tests/unit/v85-storage-library-integrity.test.ts`. El reemplazo de trabajos de portada se prueba por separado para catálogo y proveedor.
+
+Las 14 regresiones de Ronda 1B están en `tests/unit/v85-removal-backup-panels.test.ts`. El runner unitario ejecuta estos casos focales en Chromium local sobre IndexedDB, Web Locks y React, con almacenamiento aislado por caso y fallos inyectados en las operaciones correspondientes.

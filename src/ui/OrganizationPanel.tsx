@@ -137,23 +137,37 @@ export function OrganizationPanel({activity, canWrite, captureWriteCurrent, onSt
     if (!writeCurrent() || !preview || !preview.canApply || busy.current || pending || operation) return;
     const operationToken = activity.begin(); if (!operationToken) return;
     const sequence=++action.current,gen=generation.current,selected=currentFile.current;
-    const current=()=>writeCurrent()&&operationToken.current()&&mounted.current&&sequence===action.current&&gen===generation.current&&selected===currentFile.current;
+    const ownsState=()=>mounted.current&&sequence===action.current&&gen===generation.current&&selected===currentFile.current;
+    const current=()=>writeCurrent()&&operationToken.current()&&ownsState();
     const attempt=begin('apply-organization',current);
     busy.current = true; const active = new AbortController(); controller.current = active;
     activity.block('backup-uncertain', true);
     const id = preview.operationId; storeOperation(id); setOperation(id); setPhase('apply'); setPending(true); setError('');
-    try { await applyOrganization(preview.planId, active.signal, observe(attempt)); if(current())await committed(attempt,current);else activity.block('backup-uncertain',false); }
+    try {
+      await applyOrganization(preview.planId, active.signal, observe(attempt));
+      if(!ownsState())return;
+      if(current())await committed(attempt,current);
+      else {
+        activity.block('backup-uncertain', false);
+        if(storedOperation()===id)storeOperation(null);
+        setOperation(null);setPreview(null);
+      }
+    }
     catch (cause) {
-      if(!current())return;
+      if(!ownsState())return;
       if (cause instanceof OrganizationBackupError && cause.code === 'uncertain') {
         const uncertainId = cause.operationId ?? id; storeOperation(uncertainId); activity.block('backup-uncertain', true);
-        if (mounted.current) { setOperation(uncertainId); setPhase('draft'); report(messageFor(cause)); }
+        setOperation(uncertainId);
       } else {
         activity.block('backup-uncertain', false);
-        storeOperation(null);
-        if (mounted.current) { setOperation(null); setPreview(null); setPhase('draft'); report(messageFor(cause)); }
+        if(storedOperation()===id)storeOperation(null);
+        setOperation(null); setPreview(null);
       }
-    } finally { finish(attempt); operationToken.end(); controller.current = null; busy.current = false; if (mounted.current) { setPending(false); setCancelling(false); } }
+      if(current())report(messageFor(cause));
+    } finally {
+      finish(attempt); operationToken.end(); controller.current = null; busy.current = false;
+      if (ownsState()) {setPhase('draft');setPending(false);setCancelling(false);}
+    }
   }
   async function inspect() {
     if (!writeCurrent() || !operation || busy.current || pending) return;

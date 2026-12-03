@@ -10,10 +10,11 @@ import {albumRemovalMembership,libraryAlbumCards,readSavedAlbumsFrom,savedAlbumK
 import {indexCopyProtection,listeningCacheAssets} from './listening-cache';
 import {copyLibraryMembership, libraryMembershipKey, makeLibraryMembership} from './library-membership';
 import {describeRemovalData, validateTrack} from './local-copy-removal-snapshot';
+import {REMOVAL_LIMITS} from './local-copy-removal-contract';
 import {copySourceAsset,sameSourceAsset} from '../playback/local-source-protocol';
 import {normalizeSnapshot} from '../playback/queue-restore';
 import type {LocalAsset, Playlist, Track} from './library';
-import {discoverCopyRemoval,planUnreferencedCopyRemoval,confirmCopyRemoval,acknowledgeUnreferencedCopyRemoval,readCopyRemovalTarget,releaseCopyRemovalPlan,type RemovalContext,type RemovalReadContext,type RemovalTracking} from './local-copy-removal';
+import {discoverCopyRemoval,planUnreferencedCopyRemoval,confirmCopyRemoval,acknowledgeUnreferencedCopyRemoval,readCopyRemovalReceiptTarget,releaseCopyRemovalPlan,type RemovalContext,type RemovalReadContext,type RemovalTracking} from './local-copy-removal';
 
 export type CollectionSelection = {kind:'playlist'; id:string; revision:number} | {kind:'album'; scope:'global-library'; key:string} | {kind:'cache'; scope:'global-listening-cache'};
 export interface CollectionContext {readonly signal:AbortSignal; current():boolean}
@@ -26,18 +27,27 @@ export interface CollectionOutcome {readonly metadata:'committed'|'not-committed
 export interface CollectionCleanupHost {readContext():RemovalReadContext;settlementReadContext?():RemovalReadContext;reserve(target:Readonly<LocalAsset>):Promise<{kind:'reserved';context:RemovalContext;release():Promise<void>}|{kind:'blocked';reason:string}>;record(tracking:RemovalTracking):Promise<boolean>;forget(tracking:RemovalTracking):Promise<boolean>}
 type Row={key:IDBValidKey; value:unknown};
 type Snapshot={accountId?:string;tracks:Track[]; playlists:Playlist[]; assets:LocalAsset[]; membership:Map<string,boolean>; queued:Set<string>; album?:ReturnType<typeof albumRemovalMembership>; canonical:string};
-type Data={selection:CollectionSelection; snapshot:Snapshot; affected:string[]; targets:{asset:LocalAsset;track:Track;sharedAlbum:boolean}[]; context:CollectionContext};
+type Data={selection:CollectionSelection; snapshot:Snapshot; affected:string[]; targets:{asset:LocalAsset;track:Track}[]; retainedReasons:string[]; context:CollectionContext};
 const previews=new WeakMap<CollectionPreviewToken,Data>();
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
 function check(c:CollectionContext):void {if(c.signal.aborted||c.current()!==true)throw new Error('collection-stale');}
-async function rows(tx:IDBTransaction, name:string):Promise<Row[]> {
- const store=tx.objectStore(name);const [keys,values]=await Promise.all([request(store.getAllKeys()),request(store.getAll())]);
- if(keys.length>20000||keys.length!==values.length)throw new Error('collection-limit');
- return keys.map((key,i)=>({key,value:values[i]}));
+function rows(tx:IDBTransaction,name:string,budget:{left:number},context:CollectionContext):Promise<Row[]> {
+ return new Promise((resolve,reject)=>{
+  const result:Row[]=[];const req=tx.objectStore(name).openCursor();
+  req.onerror=()=>reject(req.error);
+  req.onsuccess=()=>{try{
+   check(context);
+   const cursor=req.result;if(!cursor){resolve(result);return;}
+   if(result.length>=20000)throw new Error('collection-limit');
+   const row={key:cursor.primaryKey,value:cursor.value};
+   describeRemovalData(row,budget);result.push(row);cursor.continue();
+  }catch(error){reject(error);}};
+ });
 }
 async function snapshot(tx:IDBTransaction,c:CollectionContext,selection:CollectionSelection):Promise<Snapshot> {
  const includeCatalog=selection.kind==='album';
- check(c);const [tr,pl,as]=await Promise.all(['tracks','playlists','assets'].map(n=>rows(tx,n)));check(c);
+ const budget={left:REMOVAL_LIMITS.metadataBytes};
+ check(c);const [tr,pl,as]=await Promise.all(['tracks','playlists','assets'].map(n=>rows(tx,n,budget,c)));check(c);
  const tracks=tr.map(r=>validateTrack(r.value,r.key)); const ids=new Set(tracks.map(t=>t.id));
  const playlists=pl.map(({key,value})=>{
   if(!value||typeof value!=='object')throw new Error('collection-invalid');const p=value as Playlist;
@@ -84,15 +94,16 @@ export async function previewCollectionRemoval(selection:CollectionSelection,c:C
  for(const t of s.tracks)if(t.assetId!==null&&affectedSet.has(t.id)&&!firstTrackByAsset.has(t.assetId))firstTrackByAsset.set(t.assetId,t);
  const sharedAlbumCopy=indexCopyProtection(s.tracks,t=>s.album?.otherSavedTrackIds.has(t.id)===true);
  const protectedCopy=indexCopyProtection(s.tracks,t=>t.favorite||protectedIds.has(t.id)||(!options?.evictQueued&&s.queued.has(t.id))||s.membership.get(t.id)===true&&!(selection.kind==='album'&&affectedSet.has(t.id)));
- const targets:Data['targets']=[];const queuedTrackIds=new Set<string>();let eligible=0,estimatedBytes=0,shared=0;
+ const targets:Data['targets']=[];const retainedReasons:string[]=[];const queuedTrackIds=new Set<string>();let estimatedBytes=0;
  for(const asset of s.assets){
   const track=firstTrackByAsset.get(asset.id);if(!track)continue;
   const sharedAlbum=sharedAlbumCopy(asset);
-  targets.push({asset,track,sharedAlbum});
-  if(sharedAlbum||protectedCopy(asset))shared++;else{eligible++;estimatedBytes+=asset.bytes;if(options?.evictQueued)for(const t of s.tracks)if(s.queued.has(t.id)&&(t.assetId===asset.id||t.audioFingerprint?.sha256===asset.sha256&&t.audioFingerprint?.bytes===asset.bytes))queuedTrackIds.add(t.id);}
+  if(sharedAlbum||protectedCopy(asset)){retainedReasons.push(sharedAlbum?'shared-saved-album':'protected-copy');continue;}
+  targets.push({asset,track});estimatedBytes+=asset.bytes;
+  if(options?.evictQueued)for(const t of s.tracks)if(s.queued.has(t.id)&&(t.assetId===asset.id||t.audioFingerprint?.sha256===asset.sha256&&t.audioFingerprint?.bytes===asset.bytes))queuedTrackIds.add(t.id);
  }
- const token=Object.freeze({}) as CollectionPreviewToken;previews.set(token,{selection:{...selection},snapshot:s,affected,targets,context:c});
- return Object.freeze({token,tracks:affected.length,copiesEligible:eligible,estimatedBytes,retainedShared:shared,cleanupAvailable:true,queuedTrackIds:Object.freeze([...queuedTrackIds])});
+ const token=Object.freeze({}) as CollectionPreviewToken;previews.set(token,{selection:{...selection},snapshot:s,affected,targets,retainedReasons,context:c});
+ return Object.freeze({token,tracks:affected.length,copiesEligible:targets.length,estimatedBytes,retainedShared:retainedReasons.length,cleanupAvailable:true,queuedTrackIds:Object.freeze([...queuedTrackIds])});
 }
 export function releaseCollectionRemovalPreview(token:CollectionPreviewToken):void {previews.delete(token);}
 export async function confirmCollectionRemoval(token:CollectionPreviewToken,consent:CollectionConsent,c:CollectionContext,host:CollectionCleanupHost):Promise<CollectionOutcome>{
@@ -118,11 +129,10 @@ export async function confirmCollectionRemoval(token:CollectionPreviewToken,cons
   finally{closeDatabase(db);}
  });}catch(e){return rejected(e instanceof Error?e.message:'collection-failed');}
  if(metadata.metadata!=='committed')return metadata;
- let freedBytes=0,removed=0,skipped=0;const skipReasons:string[]=[];const skip=(reason:string)=>{skipped++;skipReasons.push(reason);};
+ let freedBytes=0,removed=0,skipped=d.retainedReasons.length;const skipReasons=[...d.retainedReasons];const skip=(reason:string)=>{skipped++;skipReasons.push(reason);};
  const stop=(reason:string):CollectionOutcome=>({metadata:'committed',cleanup:'stopped',freedBytes,removed,skipped,skipReasons,reason});
- for(const {asset,track,sharedAlbum} of d.targets){
+ for(const {asset,track} of d.targets){
   try{check(c);
-   if(sharedAlbum){skip('shared-saved-album');continue;}
    const discovery=await discoverCopyRemoval({namespace:'local',trackId:track.id,expectedTrackRevision:track.revision},host.readContext());
    if(discovery.kind!=='candidate'){skip(discovery.reason);continue;}
    const reserved=await host.reserve(discovery.target);if(reserved.kind==='blocked'){skip(reserved.reason);continue;}
@@ -138,11 +148,12 @@ export async function confirmCollectionRemoval(token:CollectionPreviewToken,cons
     if(!await host.forget(planned.tracking))return stop('tracking-uncertain');
     if(!await acknowledgeUnreferencedCopyRemoval(result,context)){
      // ACK may have committed before its caller observed cancellation. Restore
-     // discovery only if a fresh read proves the original journal still exists;
-     // never create a pointer to an already-pruned journal or repeat a deletion.
+     // discovery unless a successful read confirms the original journal was pruned.
      const settled=host.settlementReadContext?.()??host.readContext();
-     const retained=await readCopyRemovalTarget(planned.tracking,settled);
-     if(retained&&sameSourceAsset(retained,discovery.target)&&!await host.record(planned.tracking))return stop('tracking-uncertain');
+     let retained:Readonly<LocalAsset>|null;
+     try{retained=await readCopyRemovalReceiptTarget(planned.tracking,settled);}
+     catch{if(!await host.record(planned.tracking))return stop('tracking-uncertain');return stop('receipt-uncertain');}
+     if(retained&&(!sameSourceAsset(retained,discovery.target)||!await host.record(planned.tracking)))return stop('tracking-uncertain');
      return stop('acknowledgement-uncertain');
     }
     if(result.state==='removed'){removed++;freedBytes+=asset.bytes+(result.freedArtworkBytes??0);}else skip(result.primary?.code??'not-committed');
