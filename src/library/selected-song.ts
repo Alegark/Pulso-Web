@@ -147,12 +147,14 @@ export async function readSongAliasesFrom(store:IDBObjectStore,current=()=>true)
  const entries=new Map<string,unknown>();
  await new Promise<void>((resolve,reject)=>{
   const scan=store.openCursor(aliasRange());
+  let scanned=0;
   scan.onerror=()=>reject(scan.error);
   scan.onsuccess=()=>{
    const cursor=scan.result;
    if(!cursor||!current()){resolve();return;}
    const key=cursor.key;
    if(Array.isArray(key)&&key.length===3&&typeof key[2]==='string')entries.set(key[2],cursor.value);
+   if(++scanned===ALIAS_LIMIT){resolve();return;}
    cursor.continue();
   };
  });

@@ -39,7 +39,7 @@ function deferred<T>(){
 }
 type Rows=Record<string,[IDBValidKey,unknown][]>;
 const keyOf=(key:IDBValidKey)=>JSON.stringify(key);
-function installDatabase(t:TestContext,rows:Rows={}){
+function installDatabase(t:TestContext,rows:Rows={},cursorRead=()=>{}){
  // Control native request delivery and clone each value at the IDB boundary.
  const writes:{store:string;value:unknown}[]=[];
  const respond=<T>(result:T)=>{
@@ -59,7 +59,11 @@ function installDatabase(t:TestContext,rows:Rows={}){
     openCursor(range:{lower:IDBValidKey}){
      const entries=select(range);let index=0;
      const req=respond<unknown>(null);
-     const next=()=>{const entry=entries[index++];req.result=entry?{key:entry[0],value:structuredClone(entry[1]),continue:()=>queueMicrotask(()=>{next();req.onsuccess();})}:null;};
+     const next=()=>{
+      const entry=entries[index++];
+      if(entry)cursorRead();
+      req.result=entry?{key:entry[0],value:structuredClone(entry[1]),continue:()=>queueMicrotask(()=>{next();req.onsuccess();})}:null;
+     };
      next();return req;
     },
     count:(range:{lower:IDBValidKey})=>respond(select(range).length),
@@ -160,21 +164,23 @@ test('T50-U1.7 delivery after the last revalidation policy is removed keeps admi
  finally{restore();}
 });
 
-test('T50-U2.8 legacy overflow keeps every existing alias readable',async t=>{
+test('T50-U2.8 bulk alias reads visit and retain at most 2,000 of 2,500 existing rows',async t=>{
  const choice=(n:number):SongChoice=>({source:'itunes',id:'itunes:1:1:1:'+n,title:track.title,artist:track.artist,album:track.album,duration:track.duration});
- const keys=Array.from({length:2001},(_,i)=>songChoiceKey(choice(i+1))!);
+ const keys=Array.from({length:2500},(_,i)=>songChoiceKey(choice(i+1))!);
+ let visited=0;
  assert.ok(keys.every(Boolean));
  installDatabase(t,{tracks:[[track.id,{...track,catalogChoice:choice(1)}]],assets:[[asset.id,asset]],
   settings:keys.map(key=>[['music-catalog-alias',1,key],{version:1,key,trackId:track.id,sha256:sha,bytes:1}]),
- });
- assert.equal(await rememberSongAlias(choice(2002),track.id,sha,1,current),false);
+ },()=>{visited++;});
+ assert.equal(await rememberSongAlias(choice(2501),track.id,sha,1,current),false);
  const db=await openDatabase();
  try{
   const tx=admittedTransaction(db,'settings'),done=committed(tx);
   const aliases=await readSongAliasesFrom(tx.objectStore('settings'));await done;
-  assert.deepEqual([...aliases.keys()],keys);
+  assert.deepEqual([...aliases.keys()],keys.slice(0,2000));
+  assert.equal(visited,2000);
  }finally{closeDatabase(db);}
- assert.equal((await readSongAliasKeys(track,current)).size,2001);
+ assert.equal((await readSongAliasKeys(track,current)).size,2000);
  assert.equal(await readSongDisplayArtist(track,current),track.artist);
 });
 

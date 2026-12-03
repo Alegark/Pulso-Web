@@ -111,11 +111,16 @@ export function clearHeldLibraryDownload(accountId:string,trackId:string){
  }
 }
 export function discardLibraryDownloadCheckpoint(accountId:string,checkpoint:LibraryDownloadCheckpoint):boolean{
- if(readLibraryDownloadCheckpoint(accountId)?.id!==checkpoint.id)return false;
- const pending=checkpoint.pending;
+ const stored=readLibraryDownloadCheckpoint(accountId);
+ if(stored?.id!==checkpoint.id)return false;
+ const pending=stored.pending;
  if(pending){
-  const trackId=checkpoint.trackIds[pending.index];
-  writeHeldLibraryDownload(accountId,trackId,pending);
+  const trackId=stored.trackIds[pending.index];
+  const held=readHeldLibraryDownload(accountId,trackId);
+  if(held?.kind==='save'){
+   // Two distinct receipts must remain recoverable from their existing slots.
+   if(pending.kind==='save'&&pending.operationId!==held.operationId)return false;
+  }else writeHeldLibraryDownload(accountId,trackId,pending);
  }
  writeLibraryDownloadCheckpoint(accountId,null);
  return true;

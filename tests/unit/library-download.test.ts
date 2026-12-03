@@ -153,7 +153,7 @@ test('explicit cancel during save preserves its receipt and never starts the nex
  assert.deepEqual(resumed.requests,[selection[3].title]);
 });
 
-test('discard is scoped to one execution and preserves the uncertain receipt apart from the selection',()=>{
+test('T50-R5.1 discarding a selection preserves earlier uncertain receipts and candidates',()=>{
  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'localStorage'),storage=new Map<string,string>();
  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
   getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value),
@@ -161,14 +161,28 @@ test('discard is scoped to one execution and preserves the uncertain receipt apa
  }});
  try{
   const owner=crypto.randomUUID(),other=crypto.randomUUID(),original=batch(),operationId=crypto.randomUUID();
-  const newer:LibraryDownloadCheckpoint={...original,id:crypto.randomUUID(),cursor:2,pending:{kind:'save',index:2,operationId}};
+  const attempts=[{digest:'c'.repeat(64),rowKey:'d'.repeat(64)}];
+  const newer:LibraryDownloadCheckpoint={...original,id:crypto.randomUUID(),cursor:2,pending:{kind:'save',index:2,operationId,attempts}};
   writeLibraryDownloadCheckpoint(owner,newer);
   assert.equal(discardLibraryDownloadCheckpoint(owner,original),false);
   assert.deepEqual(readLibraryDownloadCheckpoint(owner),newer);
   assert.equal(discardLibraryDownloadCheckpoint(owner,newer),true);
   assert.equal(readLibraryDownloadCheckpoint(owner),null);
-  assert.deepEqual(readHeldLibraryDownload(owner,selection[2].id),{kind:'save',operationId});
+  assert.deepEqual(readHeldLibraryDownload(owner,selection[2].id),{kind:'save',operationId,attempts});
   assert.equal(readHeldLibraryDownload(other,selection[2].id),null);
+
+  const different={...newer,id:crypto.randomUUID(),pending:{kind:'save' as const,index:2,operationId:crypto.randomUUID()}};
+  writeLibraryDownloadCheckpoint(owner,different);
+  const snapshot=[...storage];
+  assert.equal(discardLibraryDownloadCheckpoint(owner,different),false);
+  assert.deepEqual([...storage],snapshot);
+  assert.deepEqual(readLibraryDownloadCheckpoint(owner),different);
+
+  const network={...newer,id:crypto.randomUUID(),pending:{kind:'network' as const,index:2,attempts:[{digest:'a'.repeat(64),rowKey:'b'.repeat(64)}]}};
+  writeLibraryDownloadCheckpoint(owner,network);
+  assert.equal(discardLibraryDownloadCheckpoint(owner,network),true);
+  assert.equal(readLibraryDownloadCheckpoint(owner),null);
+  assert.deepEqual(readHeldLibraryDownload(owner,selection[2].id),{kind:'save',operationId,attempts});
  }finally{if(descriptor)Object.defineProperty(globalThis,'localStorage',descriptor);else Reflect.deleteProperty(globalThis,'localStorage');}
 });
 

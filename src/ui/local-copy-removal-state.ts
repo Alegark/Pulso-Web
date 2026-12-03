@@ -92,7 +92,6 @@ const reason=(value:string):RemovalPanelReason=>({busy:'busy',limit:'limit',miss
 export function createCopyRemovalController(host:CopyRemovalHost,core:typeof removal=removal,prepareRuntime=prepareCopyRemovalRuntime,store:()=>TrackingStorage=storage){
  let view:RemovalView=empty,run:Run|null=null,disposed=false,unknown=true,pending:Tracking[]=[];
  let initialized=false;
- const acknowledged=new Set<string>();
  function publish(patch:Partial<RemovalView>){if(disposed)return;view=Object.freeze({...view,...patch,working:run?.settling?true:patch.working??view.working,pendingCount:pending.length+(unknown?1:0)});host.changed();}
  function gate(){if(!disposed)host.blocking(unknown||pending.length>0||run!==null,run===null&&(unknown||pending.length>0));}
  function own(r:Run){return !disposed&&run===r;}
@@ -121,10 +120,9 @@ export function createCopyRemovalController(host:CopyRemovalHost,core:typeof rem
     const persisted=persistRemovalTracking(tracking,store);
     if(!persisted)unknown=true;
     resolved=!!r.context&&persisted&&await core.acknowledgeCopyRemoval(outcome,r.context);
-    if(resolved)acknowledged.add(tracking.operationId);
    }
    if(resolved){
-    if(clearRemovalTracking(tracking,store)){acknowledged.delete(tracking.operationId);pending=pending.filter(p=>!same(p,tracking));}
+    if(clearRemovalTracking(tracking,store))pending=pending.filter(p=>!same(p,tracking));
     else{resolved=false;unknown=true;}
    }
   }
@@ -197,13 +195,14 @@ export function createCopyRemovalController(host:CopyRemovalHost,core:typeof rem
      if(live(r)){pending=[...snapshot.pending];unknown=snapshot.unknown;publish({state:'uncertain',working:false,canInspect:true,message:unknown?'El seguimiento histórico no es legible. Su resultado sigue desconocido; no se autoriza otro intento.':'La lectura ha terminado. Revisa cada retirada pendiente por separado.'});}
      return;
     }
-    const target=await core.readCopyRemovalTarget(tracking,{signal:r.abort.signal,current:()=>live(r)});
+    // A failed read provides no evidence that the receipt has been pruned.
+    const target=await core.readCopyRemovalReceiptTarget(tracking,{signal:r.abort.signal,current:()=>live(r)}).catch(()=>undefined);
     r.token.end();r.token=null;
     if(!live(r))return;
     if(!target){
-     if(acknowledged.has(tracking.operationId)&&clearRemovalTracking(tracking,store)){
-      acknowledged.delete(tracking.operationId);pending=pending.filter(ref=>!same(ref,tracking));
-      publish({state:'result',working:false,canInspect:pending.length>0||unknown,message:'Se confirmó el cierre de esta retirada.'});return;
+     if(target===null&&clearRemovalTracking(tracking,store)){
+      pending=pending.filter(ref=>!same(ref,tracking));
+      publish({state:'result',working:false,canInspect:pending.length>0||unknown,message:'Se retiró una referencia de seguimiento sin recibo. El resultado histórico sigue desconocido.'});return;
      }
      pending.push(pending.shift()!);publish({state:'uncertain',working:false,canInspect:true,message:'No podemos recuperar la biblioteca original o el destino de esta retirada. Su resultado histórico sigue desconocido.'});return;}
     if(!await reserve(r,target)||!live(r)||!r.context)return;

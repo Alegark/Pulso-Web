@@ -30,7 +30,7 @@ function harness(options:any={}){
   async acknowledgeCopyRemoval(){return true;},
   async cancelCopyRemoval(){events.push('cancel');return outcome({publication:'unknown',preparation:'not-dispatched'});},
   async readPendingCopyRemovals(){events.push('scan');return [];},
-  async readCopyRemovalTarget(){events.push('target');return options.missing?null:target;},
+  async readCopyRemovalReceiptTarget(){events.push('target');return target;},
   async inspectCopyRemoval(tracking:any,c:any){inspections++;events.push('inspect');contexts.push(c);assert.ok(c.current());return options.inspection?options.inspection(tracking):{outcome:outcome({tracking,state:'detached',physical:'present',recoveryRequired:true}),continuation,planRevision:1,summary};},
   async continueCopyRemoval(token:any,_consent:any,c:any){assert.equal(token,continuation);assert.equal(c,contexts.at(-1));continues++;return outcome();},
  };

@@ -25,7 +25,7 @@ import {previewOrganization,applyOrganization,exportOrganization,startOrganizati
 import {editTrack} from './src/library/library';
 import {libraryMembershipKey,makeLibraryMembership} from './src/library/library-membership';
 import {Activity} from './src/playback/ownership';
-import {createCopyRemovalController,persistRemovalTracking,readRemovalTracking,scanCopyRemovalStartup} from './src/ui/local-copy-removal-state';
+import {COPY_REMOVAL_TRACKING_KEY,createCopyRemovalController,persistRemovalTracking,readRemovalTracking,scanCopyRemovalStartup} from './src/ui/local-copy-removal-state';
 import {OrganizationPanel} from './src/ui/OrganizationPanel';
 import {LibraryDownloadController} from './src/ui/LibraryDownloadController';
 import {albumCoordinator} from './src/library/album-download';
@@ -249,11 +249,44 @@ export async function retryAcknowledgement(){
  const ack=()=>removal.acknowledgeUnreferencedCopyRemoval(result,context);
  return [await lockFailure(ack),await ack(),await ack()];
 }
-function removalController(core=removal){
+function removalController(core=removal,blocking=()=>{}){
  const activity=new Activity();activity.open();
  return createCopyRemovalController({activity,changed(){},canStart:()=>true,canRecover:()=>true,captureRaw:()=>()=>true,
-  reserve:()=>({kind:'reserved',reservation:{current:()=>true,release(){}}}),blocking(){},refresh:async()=>{}},
+  reserve:()=>({kind:'reserved',reservation:{current:()=>true,release(){}}}),blocking,refresh:async()=>{}},
   core,async()=>({kind:'ready',runtime:{current:()=>true,release(){}}}));
+}
+export async function recoverPrunedReceipt(){
+ await seedCopy({detached:true,present:false});
+ await seedReceipt('removed');
+ assert(persistRemovalTracking(tracking),'Persisted receipt');
+ const original=Storage.prototype.removeItem;
+ let blocked=false;
+ const first=removalController(removal,value=>{blocked=value;});
+ try{
+  Storage.prototype.removeItem=function(key){
+   if(key===COPY_REMOVAL_TRACKING_KEY)throw Error('Synthetic tracking cleanup failure');
+   original.call(this,key);
+  };
+  first.initialize(await scanCopyRemovalStartup(context));
+  await first.callbacks(first.getView()).inspect();
+  assert(await readRecord('settings',journalKey(tracking.operationId))===undefined,'Acknowledgement pruned the journal');
+  assert(readRemovalTracking().tracking&&blocked,'Failed cleanup left a blocking reference');
+ }finally{Storage.prototype.removeItem=original;await first.dispose();}
+
+ let failRead=true;
+ const recovered=removalController({...removal,async readCopyRemovalReceiptTarget(...args){
+  if(failRead)throw Error('Synthetic receipt read failure');
+  return removal.readCopyRemovalReceiptTarget(...args);
+ }},value=>{blocked=value;});
+ try{
+  recovered.initialize(await scanCopyRemovalStartup(context));
+  assert(blocked,'Recreated controller gates mutations');
+  await recovered.callbacks(recovered.getView()).inspect();
+  assert(readRemovalTracking().tracking&&blocked,'Read failure preserves tracking and the gate');
+  failRead=false;
+  await recovered.callbacks(recovered.getView()).inspect();
+  return [readRemovalTracking().tracking,recovered.getView().pendingCount,blocked];
+ }finally{await recovered.dispose();}
 }
 export async function reconciledAcknowledgement(state,present,deny=false){
  await seedCopy({detached:true,present});
@@ -392,6 +425,7 @@ type Cases={
  continuationAfterRename(related?:boolean):Promise<unknown>;
  retryAcknowledgement():Promise<unknown>;
  reconciledAcknowledgement(state:string,present:boolean,deny?:boolean):Promise<unknown>;
+ recoverPrunedReceipt():Promise<unknown>;
  viewBudget(shared:boolean):Promise<boolean>;
  mergedBudget():Promise<unknown>;
  durations(mode:string):Promise<unknown>;
@@ -475,6 +509,9 @@ test('T50-U3.20 inspection brands terminal receipts only after absence verificat
  }
  assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.reconciledAcknowledgement('removed',true))),['removed','present','uncertain',true,true]);
  assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.reconciledAcknowledgement('removed',false,true))),['removed','absent','uncertain',true,true]);
+});
+test('T50-R5.2 inspection clears tracking after acknowledgement prunes the journal and cleanup fails',async()=>{
+ assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.recoverPrunedReceipt())),[null,0,false]);
 });
 test('T50-U3.21 inventory charges the backing buffer exactly once',async()=>{
  assert.equal(await run(page=>page.evaluate(()=>v85Cases.viewBudget(false))),true);

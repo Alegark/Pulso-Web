@@ -69,3 +69,15 @@ Las 14 regresiones originales de Ronda 1B están en `tests/unit/v85-removal-back
 - `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` y `npm run test:browser` pasaron. El candidato local de Cloudflare contiene 55 archivos y apunta a `/releases/7392bbceb1cadc74.html`.
 - `npm run test:browser:run` pasó 16/16 casos en Chromium 154.0.8037.57 y 16/16 en WebKit 27.2. Ambos motores registraron cero errores de página y cero solicitudes externas.
 - `git diff --check` pasó. `T50-CF1` sigue pendiente. Las 16 pruebas `A1–E1` siguen sin ejecutarse en el iPhone físico.
+
+## Ronda 5
+
+| ID | Nivel | Criterio |
+|---|---|---|
+| `T50-R5.1` | U | Descartar una selección con un marcador de red conserva intactos el recibo aparcado y sus candidatos. Si hay dos recibos `save` distintos, ambos se conservan en sus posiciones originales y se rechaza el descarte. |
+| `T50-R5.2` | B focal (Chromium) | Con IndexedDB real, el acuse elimina el journal y se inyecta un fallo al limpiar el seguimiento. Al recrear el controlador, un fallo de lectura mantiene el bloqueo. La ausencia confirmada permite limpiar el seguimiento y desbloquear las mutaciones. |
+| `T50-U2.8` | U | La lectura masiva de 2 500 alias visita y retiene solo las primeras 2 000 filas. La escritura sigue respetando el tope. |
+
+- Los tres casos de la ronda pasaron en sus respectivos niveles. `npm run check` pasó typecheck y lint, y se detuvo en `test:unit` con 1 269/1 270 casos y cero omisiones. El único fallo fue `online player lyrics use bounded cache, preserve variants, rate limit and cancel stale work`, en el umbral de 950 ms entre peticiones. El reintento aislado de `tests/unit/player-lyrics-provider.test.ts` pasó 1/1.
+- Tras detenerse la cadena se ejecutaron por separado `npm run test:cloudflare` (91/91, cero omisiones) y `npm run test:py` (10/10).
+- Pasaron `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` (55 archivos en el candidato local) y `git diff --check`. `T50-CF1` sigue PENDIENTE y las 16 pruebas de `A1–E1` siguen PENDIENTES / NO EJECUTADAS.
