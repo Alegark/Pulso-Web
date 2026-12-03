@@ -48,7 +48,7 @@
 | `T50-U3` | B focal (Chromium) | Retirada de copias y colecciones (puntos 15–21): elegibilidad de preview, error vs ausencia de recibo, cursor acotado, recuperación ante edición ajena, retry de `ack` sin lock, `ack` de recibos conciliados, `buffer.byteLength` | PASS local · Ronda 3 · 8/8 |
 | `T50-U4` | B focal (Chromium) | Respaldo y paneles de gestión (puntos 22–28): presupuesto 24 MiB, duración `0` / `fingerprint` / duración conocida, aislamiento de recibos por UUID, checkpoint preservado si falla borrado de cola, rotación de referencias pendientes y salida de `applying` en `OrganizationPanel` | PASS local · Ronda 3 · 7/7 |
 | `T50-B1` | Navegador (Chromium + WebKit) | Batería completa de publicación (`npm run test:browser` + `npm run test:browser:run`) | PASS local · Ronda 3 · Chromium 16/16 y WebKit 16/16 |
-| `T50-CF1` | Cloudflare vivo (HTTPS) | Despliegue v85 (USD 0), verificación de bindings/reglas, 52/52 rutas HTTPS y Chromium escritorio/móvil sin errores | PENDIENTE |
+| `T50-CF1` | Cloudflare vivo (HTTPS) | Despliegue v85 (USD 0), verificación de bindings/reglas, 52/52 rutas HTTPS y Chromium escritorio/móvil sin errores | PASS · 52/52 rutas, 14 bindings, 15 reglas y Chromium escritorio/móvil sin errores |
 | `A1–E1` | iPhone físico (propietario) | 16 pruebas de `docs/guides/IPHONE-ACEPTACION.md` | PENDIENTES / NO EJECUTADAS |
 
 Las 15 regresiones de Ronda 1A están en `tests/unit/v85-storage-library-integrity.test.ts`. El reemplazo de trabajos de portada se prueba por separado para catálogo y proveedor.
@@ -105,3 +105,7 @@ Las 14 regresiones originales de Ronda 1B están en `tests/unit/v85-removal-back
 - `npm run check` pasó typecheck, lint, 1 273/1 273 casos de `test:unit`, 91/91 de Cloudflare y 10/10 de Python. Los runners Node registraron cero omisiones.
 - Pasaron `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` y `git diff --check`. El candidato local generó 55 archivos y apuntó a `/releases/a8a07bde5d442d1e.html`.
 - `T50-CF1` sigue PENDIENTE y las 16 pruebas `A1–E1` siguen PENDIENTES / NO EJECUTADAS.
+
+## 2026-12-03 · Publicación de v85
+
+Cloudflare Workers Free (USD 0) sirve [v85](https://pulso-web.pruebassoftware.workers.dev/releases/a8a07bde5d442d1e.html), código `fbff62097c2d8257fa637161cb483a0b6b6f8c0a`, deployment `587f08dd-6622-434e-b059-dfe14a1caa07`, versión `cb969549-a297-475d-92d8-a760196a4e83` (89), tráfico 100 %. MCP confirmó 14 bindings, 15 reglas y configuración conservada. La primera verificación tras el PUT recibió 404 en el HTML canónico; una repetición de solo lectura pasó 52/52 rutas por bytes/SHA, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil confirmó el meta, registro del service worker y cero errores de consola/página. Manifiesto promovido: 9.893 bytes, SHA-256 `a15eb9e333550c3d52bff930761a64bbfd3ddc7c74edd3c9d6780663b94bc197`; recibos en `.local/test-evidence/publish-v85/`. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.
