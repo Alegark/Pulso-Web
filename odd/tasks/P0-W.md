@@ -2585,3 +2585,71 @@ Alcance ([T35](T35-v70-youtube-playlist-import.md)): integración endurecida de 
 Validación previa y revisión independiente: batería completa 100 % PASS sobre `f97bd6f` (`typecheck`, `typecheck:tests`, `lint`, `build`, `1.088/1.088` unitarias, `88/88` Cloudflare incluyendo Miniflare y `publish-cloudflare.test.mjs`, `10/10` Python y `148/148` casos únicos de navegador en Chromium + WebKit tras reejecución focal WebKit de caché; la variante adicional `--measure` registró un timeout en WebKit anotado aparte), más doble revisión independiente (`gemini-4-neon` medio) cerrando 2 bloqueantes de `publish-cloudflare.mjs` y aprobando delta **`Seguro publicar v70`** (`0` bloqueantes/altos/medios, `2` bajos).
 
 Verificación en vivo en Cloudflare (`.local/test-evidence/publish-v70/live-verification.json`, Chromium escritorio `1280×800` y móvil `390×844`, `0` canciones borradas, `0` `consoleErrors`/`pageErrors`/`diagResponses`): PASS en ambos viewports (`meta 8343797dc7910080`, `GET /api/account-library` HTTP `200`, importador ausente en General y presente en Conexiones con `type="text" inputMode="url"`, probe autenticada YouTube HTTP `200` `no-store` con nombre y 2 ítems reales sin `videoId` ni fuga `AIza`, `400` con ID inválido y `401` anónimo). Las **16 pruebas físicas en iPhone (`docs/IPHONE-ACEPTACION.md`) siguen NO EJECUTADAS**. P0-W sigue abierto.
+
+### 2026-11-29 · Publicación de v71
+
+Publicada **Pulso Web v71** en Cloudflare Workers Free (USD 0) desde `release/v71`, sobre el código validado `ae4c658a301e820e249d8df397c258f3380d6f72`. Entrada vigente `/releases/399ed435a99959d5.html`, despliegue `9db3d2d7-2f6a-4ae2-bb6c-39759e19428d`, versión `e019676b-22c7-4d7f-ab56-5888ef0a7738` (**versionNumber 75**, 100 %, `2026-11-29T07:46:04.378806Z`). Worker de **340.080 bytes** (SHA-256 `1b7db4b24a78e86b1efbe37b66a8e4144cf4aabd6447f619813a9d91f9589ba8`), manifiesto promovido `.local/test-evidence/publish-v71/site-manifest.json` de **9.577 bytes** (SHA-256 `b7a53586c1c81c08027185228dcf273832cb54cacdb7347e3c856fbceca7e322`), **50** rutas estáticas, **0** publicaciones anteriores retenidas / **0** archivos copiados, **15** reglas `run_worker_first`, **14** bindings, `observability: null`, `logpush: false`, sin `X-Pulso-Diag`. Recibos mínimos en `.local/test-evidence/publish-v71/`.
+
+Alcance ([T36](T36-v71-ios-lockscreen-playback.md)): correcciones de continuidad y recuperación del único `<audio>` persistente mientras reproduce en segundo plano: conserva la intención de reproducción durante carga, avanza sin pausar ni reiniciar el elemento, precalienta una única pista local verificada bajo límites acotados, recupera fuentes/tuberías interrumpidas al pedir `play()` y mantiene al día Media Session y su posición. No afirma recuperación garantizada tras audio externo ni sustituye la aceptación en Safari de iPhone.
+
+Validación automática prepublicación: batería focal de **16 suites / 191/191 PASS**, `npm run check` (typecheck, lint, 1.105/1.105 unitarias, 88/88 Cloudflare y 10/10 Python), `npm run typecheck:tests`, `npm run build` y reejecución de continuidad 6/6 Chromium/WebKit. Revisión independiente `gemini-4-neon` medio: **`Seguro publicar v71`**, 0 Bloqueantes / 0 Altos / 0 Medios / 1 Bajo en `src/main.tsx:192` sin impacto.
+
+Verificación pública y MCP: la entrada vigente devuelve `307` a su ruta canónica y `200` con el meta v71; la entrada v70 `/releases/8343797dc7910080.html` devuelve `404` sin `Accept: text/html` y `200` con dicho `Accept`, sirviendo v71. `/api/youtube-playlist?list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf` anónimo devuelve `401`; MCP confirma `observability: null`, `logpush: false`, 15 reglas y 14 bindings. En Chromium headless autorizado, escritorio `1280×800` y móvil `390×844`: `GET /api/account-library` HTTP `200`, `<audio>` conectado al body, oculto y con `playsinline`; `consoleErrors: 0`, `pageErrors: 0`, `diagResponses: 0`, `ownerMusicDeleted: 0` (`.local/test-evidence/publish-v71/live-verification.json`). **D1, D2 y D3 físicos de v71 siguen PENDIENTES / NO EJECUTADOS; las 16 pruebas físicas en iPhone siguen NO EJECUTADAS.** P0-W sigue abierto.
+
+
+## 2026-11-30 · Publicación de v72
+
+Cloudflare Workers Free (USD 0) sirve [v72](https://pulso-web.pruebassoftware.workers.dev/releases/53ef49abcc81da5f.html), código `62ecfea`, despliegue `99c22a5c-e4be-4480-af00-95651931ee67`, versión `97a22527-c348-4d45-bb7b-b71810f3afcd` (76). MCP confirmó módulo, 14 bindings y 15 reglas; 50/50 rutas estáticas coinciden por bytes/SHA, `latest.json`, 307/200, meta, CSP y Turnstile correctos y perfil/biblioteca anónimos 401. Chromium publicado pasó en escritorio y móvil con biblioteca autenticada 200, audio conectado y oculto con `playsinline`, sin errores de consola/página. Manifiesto `.local/test-evidence/publish-v72/site-manifest.json`, 9.577 bytes, SHA-256 `0a14ccd87d6f76506804f27311b70ea3a675a293872c02eded218802c7f9717f`. [Detalle T37](T37-v72-ios-lockscreen-track-controls.md#2026-11-30--publicación-de-v72). D1/D2/D3 y aceptación física siguen pendientes; P0-W permanece abierto.
+
+## v73 · Continuidad de descargas en segundo plano
+
+[T38](T38-v73-avance-segundo-plano.md) registra la corrección y la matriz B01–B06. La rama parte de v72. D1/D2/D3 de v73 y la revisión independiente siguen pendientes.
+
+## 2026-11-30 · Publicación de v73
+
+Publicada desde `b8f7a35` en Cloudflare Workers Free (USD 0): entrada `/releases/f39c610c98b431ff.html`, despliegue `48370d8f-0013-4675-ac40-23e587630d89`, versión `d06ec118-ef5e-4e01-b8fe-f3d863c2e872` (77, 100 %). MCP verificó el módulo de 340.080 bytes SHA-256 `1b7db4b24a78e86b1efbe37b66a8e4144cf4aabd6447f619813a9d91f9589ba8`, 14 bindings, 15 reglas y configuración preservada. HTTPS verificó latest, 307/200 y meta, 50 rutas estáticas por bytes/SHA, CSP y Turnstile y 401 anónimo de perfil y biblioteca. `sw.js`: 56.780 bytes, SHA-256 `007b1bdb2f3779047e7052088350a1c4691896455b556607bbe82c0adf719c12`.
+
+Chromium publicado en 1280×800 y 390×844: meta v73, biblioteca de cuenta HTTP 200 con perfil autorizado, audio en body oculto con `playsinline`, cero errores de consola o página. Revisión independiente: 0 bloqueantes y 0 altos; M1/M2 corregidos. La batería general conserva los fallos de v72; las pruebas focales pasaron 57/57 y los casos v73 20/20. D1/D2/D3 y aceptación física en iPhone siguen PENDIENTES.
+
+Manifiesto promovido `.local/test-evidence/publish-v73/site-manifest.json`: 9.577 bytes, SHA-256 `06d763bd052e509fa3ecd2741924f059dfa1a7b0dbda5cc69a03d4f19edf150c`; recibos compactos en el mismo directorio privado.
+
+### T39 — logo v74
+
+[T39](T39-v74-logo.md) registra la integración del logo aprobado y su matriz G01–G05. La aceptación física sigue pendiente.
+
+### T40 — precarga de portadas v75
+
+[T40](T40-v75-portadas-sync.md) registra la precarga segura de portadas sincronizadas sin alterar la Biblioteca. La aceptación física en iPhone sigue pendiente.
+
+## 2026-11-30 · Publicación de v74
+
+Cloudflare Workers Free (USD 0) sirve [v74](https://pulso-web.pruebassoftware.workers.dev/releases/d7e630ace728639b.html), código `4d0c91b`, despliegue `bc5912fa-f9db-4701-8ef8-b0259bd7f65f`, versión `8d4dc223-1a41-409f-955f-708cea354eea`. MCP confirmó módulo, 14 bindings y 15 reglas; HTTPS verificó 52 rutas estáticas, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium en escritorio y móvil verificó logo en entrada, biblioteca autenticada HTTP 200, audio oculto con `playsinline` y cero errores de consola/página. [Detalle T39](T39-v74-logo.md). D1/D2/D3 y aceptación física siguen pendientes; P0-W permanece abierto.
+
+
+## 2026-12-01 · Publicación de v77
+
+Cloudflare Workers Free (USD 0) sirve [v77](https://pulso-web.pruebassoftware.workers.dev/releases/62b842cf8cab81fc.html), código `939ba32`, despliegue `28f18b11-4c40-45ad-a6b2-b2d51170ee59`, versión `0c5ceead-e3fe-4b6f-b985-b351b1c05278` (81). MCP confirmó módulo, 14 bindings y 15 reglas; HTTPS verificó 52 rutas estáticas, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil: meta v77 y cero errores de consola/página; perfil autenticado copiado mostró listas y álbumes y no generó solicitudes por focus. Recarga offline con dos imágenes cargadas y 17 solicitudes totales, sin acreditar cero peticiones de portadas. Manifiesto promovido 9.901 bytes, SHA-256 `c11b9fbf89fcdf94531691fba00f56e959a1afe3e64a070bdeee205583089f34`. [Detalle T42](T42-v77-cuenta-guardada-y-portadas.md). Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.
+
+## 2026-12-02 · Publicación de v78
+
+Cloudflare Workers Free (USD 0) sirve [v78](https://pulso-web.pruebassoftware.workers.dev/releases/c447048fa99af693.html), código `54656e0`, despliegue `a18ee754-2298-4539-ab97-defa63c1a49d`, versión `caaaa286-36ac-43ca-b12c-c3aa0ca87bd2` (82). MCP confirmó 14 bindings, 15 reglas, observability null y logpush desactivado; HTTPS verificó 52 rutas, latest, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil confirmó meta y cero errores de consola/página. Manifiesto promovido 9.893 bytes, SHA-256 `d6ee6e383cf81bc63b2a0bcacbd0cedf43b6be884d22222e78d2c3ce437970d1`. [Detalle T43](T43-v78-portadas-album-y-lockscreen.md). Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.
+
+## 2026-12-02 · Publicación de v79
+
+Cloudflare Workers Free (USD 0) sirve [v79](https://pulso-web.pruebassoftware.workers.dev/releases/69872a0fa8ed1baf.html), código `c15aebb`, despliegue `c69ae878-ce1c-44d8-afa3-39dfdabe18be`, versión `8aea19d2-da3a-4a6c-8f68-097bfed260e6` (83). MCP confirmó 14 bindings, 15 reglas, observability null y logpush false; HTTPS verificó 52 rutas, latest, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil confirmó meta y cero errores de consola/página. Revisión independiente: Seguro publicar v79, 0 bloqueantes y 0 altos; CodeRabbit privado 0 Critical, 0 Major y 1 Minor cerrado. Manifiesto promovido 9.893 bytes, SHA-256 `34e7dced655359bda4d282b35f45c3b962a4ce8b3c67c7638f4074a25c59fb28`. [Detalle T44](T44-v79-descargas-uncertain-y-parciales.md). Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.
+
+## 2026-12-02 · Publicación de v80
+
+Cloudflare Workers Free (USD 0) sirve [v80](https://pulso-web.pruebassoftware.workers.dev/releases/89ef8f4f8016cc75.html), código `f22d00f`, despliegue `4498b25f-7889-4a8c-862e-37354dbcb91a`, versión `55e78b6e-3eb3-44d9-b6cd-12ac376da2f8` (84). MCP confirmó 14 bindings, 15 reglas, observability null y logpush false; HTTPS verificó 52 rutas, latest, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil confirmó meta y cero errores de consola/página. El relay real de iTunes devolvió 403 por bloqueo upstream de Apple al egress de Cloudflare; la consulta directa desde navegador recibió 200. Revisión independiente Ronda 4: Seguro publicar v80, 0 bloqueantes y 0 altos; CodeRabbit privado 0 Critical y 1 Major cerrado. Manifiesto promovido 9.893 bytes, SHA-256 `cc16a68b357a94be653b93ea101c67ef13692a62f72d9f0d4a459e53323d1169`. [Detalle T45](T45-v80-album-original-portadas.md). Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.
+
+## 2026-12-02 · Publicación de v81
+
+Cloudflare Workers Free (USD 0) sirve [v81](https://pulso-web.pruebassoftware.workers.dev/releases/4b0ce31be3a447d5.html), código `2f0c9a332fbbac333d9e4ee883bc86b506f9e2d8`, deployment `a0070970-3bc7-45a0-9827-4d481f12b677`, versión `cf4cce21-78eb-43f7-9640-039d2d8e9bc9` (85), tráfico 100 %. MCP confirmó 14 bindings, 15 reglas, `observability: null` y `logpush: false`; HTTPS verificó 52 rutas, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil confirmó el meta y cero errores de consola/página. Manifiesto promovido: 9.893 bytes, SHA-256 `81ff4aaee769fc3c1f3bf4a528ec973bd66da059c8a15a67bbee75e3561c7767`; recibos en `.local/test-evidence/publish-v81/`. Revisión privada CodeRabbit completada; revisión independiente final: seguro publicar, sin hallazgos bloqueantes, altos, medios, bajos ni nits. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto. [Detalle T46](T46-v81-sincronizacion-biblioteca.md).
+
+## 2026-12-02 · Publicación de v82
+
+Cloudflare Workers Free (USD 0) sirve [v82](https://pulso-web.pruebassoftware.workers.dev/releases/e25ce44e910d052f.html), código `bb9385ad798d5253b6dc9b52b5b0d44d560d778d`, deployment `f3edd875-6f0d-4496-a5c0-f670c143f567`, versión `d47f1368-3a2f-4752-b570-5c4c00bbd3b5` (86), tráfico 100 %. MCP confirmó 14 bindings, 15 reglas, `observability: null` y `logpush: false`; HTTPS verificó 52 rutas, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil confirmó el meta y cero errores de consola/página. Manifiesto promovido: 9.893 bytes, SHA-256 `47da90aec740c2022da762294833394a51fda4662f2a098fed7840e8a866fb10`; recibos en `.local/test-evidence/publish-v82/`. Revisión privada CodeRabbit completada; revisión independiente final: seguro publicar, sin hallazgos bloqueantes, altos, medios, bajos ni nits. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto. [Detalle T47](T47-v82-sincronizacion-local-first.md).
+
+## 2026-12-03 · Publicación de v84
+
+Cloudflare Workers Free (USD 0) sirve [v84](https://pulso-web.pruebassoftware.workers.dev/releases/e466d9119766a364.html), código `946e6857604c71fb982f86102ceedcbc88d3518c`, deployment `876ccbca-dc97-49c8-94db-a18401fa37d7`, versión `a4abfaed-6657-4317-9f38-7f01b4157eb8` (88), tráfico 100 %. MCP confirmó 14 bindings, 15 reglas y configuración conservada. HTTPS verificó 52/52 rutas por bytes/SHA, latest, 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil confirmó el meta, registro del service worker y cero errores de consola/página. Manifiesto promovido: 9.893 bytes, SHA-256 `2ff2505f5d7ed496a53f8e737dbcfb70c10a6fa21bea37d4f7f081c9f6708bf6`; recibos en `.local/test-evidence/publish-v84/`. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.

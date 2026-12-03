@@ -6,7 +6,7 @@ import {record,uuid} from './auth-protocol';
 import {parseBotRows,type BotProviderRow} from './bot-providers-protocol';
 import {parseQrLoginChallenge,type QrLoginChallenge} from './qr-login-protocol';
 export const sessionPhases=['disconnected','restoring','sending-code','code','qr','password','authorizing','connected','disconnecting','error'] as const;
-export const sessionErrors=['configuration','api-invalid','api-restricted','phone-invalid','code-invalid','code-expired','qr-expired','password-invalid','rate-limit','network','unsupported','cancelled','timeout','protocol','logout-unconfirmed','logout-storage-unconfirmed','session-storage','session-expired','internal'] as const;
+export const sessionErrors=['configuration','api-invalid','api-restricted','phone-invalid','code-invalid','code-expired','qr-expired','password-invalid','rate-limit','network','unsupported','cancelled','timeout','protocol','logout-unconfirmed','logout-local-cleanup','session-storage','session-expired','internal'] as const;
 export type SessionPhase=typeof sessionPhases[number];
 export type SessionError=typeof sessionErrors[number];
 export type Delivery='app'|'sms'|'call'|'email';
@@ -14,6 +14,12 @@ export interface CodeResend {readonly delivery:'sms'|'call';readonly availableAt
 export interface SessionState {phase:SessionPhase;error:SessionError|null;retryAt:number|null;delivery:Delivery|null;codeResend?:CodeResend|null}
 export interface SessionCommand {version:2;session:string;request:string;type:'begin'|'qr-begin'|'qr-check'|'restore'|'forget'|'code'|'resend'|'password'|'logout';value:string}
 export interface ConnectionCommand {protocol:'pulso-telegram-connection';version:1;session:string;type:'suspend'|'warm'}
+export interface ConnectionClosed {protocol:'pulso-telegram-connection';version:1;session:string;type:'closed'}
+export function isConnectionClosed(value:unknown,session:string):value is ConnectionClosed{
+ try{
+  return record(value,['protocol','version','session','type'])&&value.protocol==='pulso-telegram-connection'&&value.version===1&&value.type==='closed'&&uuid(value.session)&&value.session===session;
+ }catch{return false;}
+}
 export function parseConnectionCommand(value:unknown):ConnectionCommand|null {
  try{
   if(!record(value,['protocol','version','session','type'])||value.protocol!=='pulso-telegram-connection'||value.version!==1||!uuid(value.session)||value.type!=='suspend'&&value.type!=='warm')return null;
@@ -73,8 +79,8 @@ export const sessionErrorText:Record<SessionError,string>={
  cancelled:'Se detuvo la conexión en esta pestaña. Si Telegram llegó a autorizarla, puedes revisar y revocar la sesión en Telegram → Ajustes → Dispositivos.',
  timeout:'La operación no terminó a tiempo. Si el formulario sigue abierto, puedes volver a intentarlo.',
  protocol:'No se pudo validar la respuesta de la conexión. Se cerró el acceso local.',
- 'logout-unconfirmed':'Se cerró el acceso local, pero no se confirmó la revocación remota. Revisa Telegram → Ajustes → Dispositivos.',
- 'logout-storage-unconfirmed':'No se confirmó el cierre ni la eliminación de la sesión guardada. Elimina la sesión guardada en Pulso y revisa Telegram → Ajustes → Dispositivos.',
+ 'logout-unconfirmed':'No se confirmó la revocación remota. La sesión guardada se conserva. Revisa Telegram → Ajustes → Dispositivos.',
+ 'logout-local-cleanup':'Telegram confirmó la revocación. Falta eliminar la sesión guardada en este navegador.',
  'session-storage':'No se pudo leer, guardar o eliminar la sesión de Telegram en este navegador. Comprueba el almacenamiento antes de volver a intentarlo.',
  'session-expired':'Telegram revocó o caducó la sesión guardada. Inicia sesión de nuevo.',
  internal:'No se pudo completar este paso de acceso.',

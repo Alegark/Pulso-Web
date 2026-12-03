@@ -25,7 +25,7 @@ class Fixture implements SessionWorker {
 }
 function setup(timeout=1000,grace=50){
  const activity=new Activity();activity.open();let generation=0;const workers:Fixture[]=[],notices:unknown[]=[];
- const client=new TelegramSessionClient(activity,()=>{const root=generation,scope=activity.scope();return()=>root===generation&&scope()&&activity.admitted;},()=>{},()=>{const w=new Fixture();workers.push(w);return w;},1000,()=>{},timeout,grace,s=>notices.push(s),undefined,undefined,async()=>{});
+ const client=new TelegramSessionClient(activity,()=>{const root=generation,scope=activity.scope();return()=>root===generation&&scope()&&activity.admitted;},()=>{},()=>{const w=new Fixture();workers.push(w);return w;},1000,()=>{},timeout,grace,s=>notices.push(s));
  client.begin('+15550000000');const w=workers[0];w.auth();
  return {client,w,workers,activity,notices,invalidate(){generation++;}};
 }

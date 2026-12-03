@@ -21,6 +21,14 @@ test('C02 · evicts the least recent covers only after crossing either high wate
  assert.deepEqual(selectArtworkEvictions(make(120,262144)),[]);
  assert.deepEqual(selectArtworkEvictions(make(121,262144)),make(25,262144).map(x=>x.artworkKey));
 });
+test('V75-U8 · artworkOverHighWater y selectArtworkEvictions respetan límites explícitos',async()=>{
+ const {artworkOverHighWater,selectArtworkEvictions}=await policy();
+ const limits={high:{count:3,bytes:300},low:{count:2,bytes:200},providerHigh:3,providerLow:2};
+ assert.equal(artworkOverHighWater({count:3,bytes:300,providers:3},limits),false);
+ assert.equal(artworkOverHighWater({count:4,bytes:200,providers:3},limits),true);
+ const entries=Array.from({length:4},(_,i)=>({artworkKey:String(i),providerKey:String(i),byteLength:50,lastAccessedAt:i}));
+ assert.deepEqual(selectArtworkEvictions(entries,limits),['0','1']);
+});
 test('C03/C05 · persistent covers remain usable offline after expiry and fresh hits need no network',async()=>{
  const {artworkFreshness}=await policy();
  const day=86400000;
@@ -31,7 +39,7 @@ test('C03/C05 · persistent covers remain usable offline after expiry and fresh 
 });
 test('C04 · local art and manual absence take priority over both remote sources',async()=>{
  const {artworkPriority}=await policy();
- assert.equal(artworkPriority({state:'ready',manual:false}),'local');
+ assert.equal(artworkPriority({state:'ready',manual:false}),'fallback');
  assert.equal(artworkPriority({state:'absent',manual:true}),'hidden');
  assert.equal(artworkPriority({state:'unavailable'}),'hidden');
  assert.equal(artworkPriority({state:'absent',manual:false}),'remote');

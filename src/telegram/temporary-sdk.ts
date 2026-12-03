@@ -25,7 +25,6 @@ let nextAccountEpoch=0;
 export interface TelegramAccountCooldown {readonly retryAt:number|null;readonly retryBlocked:boolean}
 export interface TemporaryTelegramDriver {
  restore?(signal:AbortSignal):Promise<boolean>;
- forgetSavedAuthorization?(signal:AbortSignal):Promise<void>;
  begin(phone:string,signal:AbortSignal):Promise<Delivery|null>;
  getCodeResend?():CodeResend|null;
  resendCode?(signal:AbortSignal):Promise<Delivery>;
@@ -33,7 +32,7 @@ export interface TemporaryTelegramDriver {
  checkQr?(signal:AbortSignal):Promise<QrLoginChallenge|null>;
  code(phone:string,challengeCode:string,signal:AbortSignal):Promise<void>;
  password(password:string,signal:AbortSignal):Promise<void>;
- logout(signal:AbortSignal):Promise<void>;
+ logout(signal:AbortSignal):Promise<void|'local-cleanup-pending'>;
  close():Promise<void>;
  suspendConnection?():Promise<void>;
  warmConnection?():void;
@@ -65,7 +64,7 @@ export async function openTemporaryTelegram(identity:TelegramApiIdentity,signal:
   }
   catch(error){
    const failure=classifyTelegramFailure(error);observeAccountWait(failure);
-   if(failure.error==='session-expired'&&persisted&&lease){await clearTelegramSessionLease(lease);persisted=false;}
+   if(message._!=='auth.logOut'&&failure.error==='session-expired'&&persisted&&lease){await clearTelegramSessionLease(lease);persisted=false;}
    throw error;
   }
  };
@@ -161,7 +160,6 @@ export async function openTemporaryTelegram(identity:TelegramApiIdentity,signal:
   suspendConnection:()=>connection.suspend(),
   warmConnection:()=>connection.warm(),
   connectForLogout:()=>connection.ensureAvailable(),
-  async forgetSavedAuthorization(abort:AbortSignal){current(abort);await clearTelegramSessionLease(lease);persisted=false;current(abort);},
   async restore(abort:AbortSignal){current(abort);const saved=await loadTelegramSession();current(abort);if(!saved)return false;lease=saved.lease;persisted=true;try{await client.importSession(saved.value);current(abort);const user=await getMe(client);current(abort);if(!await telegramSessionLeaseCurrent(saved.lease))throw Error('session-expired');current(abort);const selection=await loadTelegramBotSelection(saved.lease);savedBots=selection.bots;confirmedBotRevision=selection.revision;current(abort);authorized(user,true);return true;}catch(error){if(classifyTelegramFailure(error).error==='session-expired'){if(persisted){await clearTelegramSessionLease(saved.lease);persisted=false;}throw Error('session-expired');}throw error;}},
   async begin(number:string,abort:AbortSignal){current(abort);lease=await sessionLease();current(abort);phone=number;const value=await sendCode(client,{phone,abortSignal:abort});current(abort);if(value.type==='user'){await persist(abort);authorized(value);return null;}return rememberCode(value);},
   getCodeResend,
@@ -173,7 +171,7 @@ export async function openTemporaryTelegram(identity:TelegramApiIdentity,signal:
   },
   async code(_number:string,code:string,abort:AbortSignal){current(abort);if(!phone||!challenge)throw Error('unsupported');const user=await signIn(client,{phone,phoneCodeHash:challenge,phoneCode:code,abortSignal:abort});current(abort);await persist(abort);authorized(user);},
   async password(value:string,abort:AbortSignal){current(abort);const user=await checkPassword(client,{password:value,abortSignal:abort});current(abort);await persist(abort);authorized(user);},
-  async logout(abort:AbortSignal){current(abort);await clearTelegramSessionLease(lease);persisted=false;current(abort);if(botSearch){const settled=await botSearch.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}if(botProviders){const settled=await botProviders.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}if(sources){const settled=await sources.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}await client.call({_: 'auth.logOut'},{abortSignal:abort});current(abort);await close();},
+  async logout(abort:AbortSignal){current(abort);if(botSearch){const settled=await botSearch.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}if(botProviders){const settled=await botProviders.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}if(sources){const settled=await sources.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}await client.call({_: 'auth.logOut'},{abortSignal:abort});try{await clearTelegramSessionLease(lease);}catch{return 'local-cleanup-pending';}persisted=false;await close().catch(()=>{});},
   getAccountBinding(){return closed||signal.aborted?null:binding;},
   getVaultGeneration(){return !closed&&!signal.aborted&&binding&&persisted?lease:null;},
   getAccountCooldown,
