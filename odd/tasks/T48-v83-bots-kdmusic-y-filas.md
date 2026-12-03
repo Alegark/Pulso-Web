@@ -61,3 +61,29 @@ Los casos B se ejecutan en Chromium y WebKit. Los resultados del navegador se re
 - `check-download-feedback.mjs`: 16/16 en total, con ambos motores.
 - `check-v83-kdmusic.mjs`: 4/4 Chromium y 4/4 WebKit, incluido `v79-fallback`.
 - Detalle de playlist: 22/22 aserciones en head, incluidas las dos B5. El arnés global devolvió FAIL por seis errores WebKit de acceso a URLs `blob:` reproducidos también en v82 con los mismos casos. La primera ejecución había bloqueado B5 en la comprobación previa de carátula. La aserción de carga quedó como caso independiente y ambas comprobaciones pasaron en head.
+
+## Segunda ronda
+
+Base `6a15b67`. En una descarga individual, un rechazo local confirmado como `not-dispatched` conserva la fila de menú durante su vigencia original y permite un solo reintento. Si la fila ya no está disponible, o si la búsqueda sigue sin despacharse tras su reintento, se ofrece «Reintentar». Un `timeout` con acuse en la búsqueda o el vencimiento del plazo del bot antes del clic permite pasar al siguiente proveedor. Un `network` con acuse tras el clic también pasa a Deezer sin repetir ese clic, porque repetirlo podría duplicarlo en KDMusic.
+
+| Punto | Prueba | Base `6a15b67` | Candidato |
+|---|---|---|---|
+| M1 | U · Rechazo `busy` del worker después de la admisión local | FAIL · Avanza a Deezer | PASS · Una búsqueda y dos intentos de la misma fila de KDMusic |
+| M2 | U · Dos búsquedas `busy/not-dispatched` | FAIL · Avanza a Deezer | PASS · `unavailable`, cero búsquedas a Deezer |
+| M2 | U1 · `timeout/acknowledged` | PASS | PASS · Avanza sin repetir la búsqueda |
+| M3 | B · `v83-kd-menu-retry`, Chromium y WebKit | 2 FAIL · Audio del peer 102 | 2 PASS · Una búsqueda a 101, dos intentos de la misma fila, un callback y copia guardada |
+| B1 | U · Vence el plazo del bot antes de admitir el clic | FAIL · `unavailable` | PASS · Solo se selecciona la fila del siguiente bot |
+| B3 | U2 y B3 · La copia del 101 se guarda | PASS en primera ronda | PASS · El cliente capturado aporta la revisión vigente. U2 conserva el caso de una instantánea pendiente |
+| B5 | B5 · Detalle de playlist | PASS en primera ronda | PASS en ambos motores · Se retira el estado sin lectores y se conserva la reproducción |
+
+El SDK sintético devuelve el rechazo antes de invocar el driver para `v83-kd-refused` y para el primer intento de `v83-kd-menu-retry`. En el segundo intento del caso de menú, el driver real procesa un único callback y guarda el audio sintético. `v83-kd-delivers` verifica la descarga y el guardado a través del worker. La instantánea pendiente se simula en U2 porque pertenece al cliente, fuera del SDK del worker.
+
+Verificación focal del candidato:
+
+- `ordered-bot-acquisition.test.ts` y `download-recovery-v79.test.ts`: 105/105, incluida U02.
+- `check-v83-kdmusic.mjs` ejecutó `check-playlist-resume-main.mjs` con 5/5 en Chromium y 5/5 en WebKit, incluido `v79-fallback`. La primera corrida del candidato tuvo un timeout de inicio antes de la búsqueda en Chromium. La repetición completa pasó.
+- `check-download-feedback.mjs`: 16/16 en ambos motores.
+- `playlist-detail-cases.mjs`: 10/10 en Chromium y 10/10 en WebKit, incluida B5. El arnés general `check-interface-main.mjs` quedó en 42/44 por `home and navigation` en ambos motores: el primer resultado «Sintética 2» estaba oculto. Los casos de detalle pasaron.
+- `npm run check`: typecheck, lint, 1212/1212 unitarias, 89/89 Cloudflare y 10/10 Python. `npm run typecheck:tests`, `npm run build` y `git diff --check`: PASS.
+
+Aceptación física en iPhone · 16 pruebas NO EJECUTADAS.

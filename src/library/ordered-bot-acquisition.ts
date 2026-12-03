@@ -260,6 +260,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
      if(!p.accept&&(!live()||rejection!=='needs-start'&&!fileError))return {state:'uncertain'};
      const retrySearch=single?found.delivery!=='uncertain'&&(!queryId||ownReply&&found.delivery==='not-dispatched'):(!queryId||ownReply&&transient(found));
      if(retrySearch&&await retryTransient())continue;
+     if(single&&found.delivery==='not-dispatched'&&(!queryId||ownReply))return {state:'unavailable'};
      if(single&&ownReply&&found.delivery==='acknowledged'&&found.error==='timeout')markBotTimeout();
      if(rejection)reasons.push(rejection);
      else if(fileError)reasons.push(fileError);
@@ -321,7 +322,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
       if(failure==='suspended'||failure==='telegram'||failure==='stopped')return {state:failure};
       if(expired){markBotTimeout();break providersLoop;}
      }
-     if(!single&&botExpired()){markBotTimeout();break;}
+     if(botExpired()||single&&expired){markBotTimeout();break;}
      return {state:current()&&!p.signal.aborted?'unavailable':'stopped'};
     }
     const prior=client.searchSnapshot(),allowed=client.captureSearchActionCurrent();
@@ -337,6 +338,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
       if(!selectionRetried&&live()){selectionRetried=true;continue;}
       reasons.push(failure);measurement?.rejection(failure);break;
      }
+     if(single&&(expired||botExpired())){markBotTimeout();break;}
      if(!p.accept){
       if((expired||botExpired())&&!channelDown(prior)){markBotTimeout();break;}
       return {state:'uncertain'};
@@ -375,7 +377,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
     const afterOwn=owned(after,provider.providerRef,queryId);
     if(admittedDownload&&!audio&&(expired||botExpired()))observeError('timeout',downloadStarted);
     else if(admittedDownload&&afterOwn&&after.error)observeError(after.error,downloadStarted);
-    if(single&&!admittedDownload){
+    if(single&&(!admittedDownload||!audio&&afterOwn&&after.delivery==='not-dispatched')){
      if(retrySelection(after))continue;
      return {state:'unavailable'};
     }

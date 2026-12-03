@@ -1740,7 +1740,6 @@ function App(){
  const collectionPlaybackViewKey=React.useMemo(()=>JSON.stringify([viewScope,playableCollection.map(({track})=>track.id)]),[viewScope,playableCollection]);
  const latestCollectionPlaybackView=React.useRef(collectionPlaybackViewKey);latestCollectionPlaybackView.current=collectionPlaybackViewKey;
  const collectionQueueMatches=playableCollection.length>0&&player.entries.length===playableCollection.length&&player.entries.every((entry,index)=>entry.trackId===playableCollection[index].track.id);
- const [,setCollectionPreparing]=React.useState<{view:string;trackId:string}|null>(null);
  async function playCollection(startKey?:string){
   if(!replacementCurrent()||!owner||busy||copyRemovalBlocked()||!sourceReview.canPrepare()||!visible.length)return;
   if(!playableCollection.length){
@@ -1765,12 +1764,10 @@ function App(){
   cancelSelectedSongIntent();const playbackIntent=selectedSongIntent;
   const live=()=>playbackIntent===selectedSongIntent&&view()&&raw()&&review()&&latestCollectionPlaybackView.current===key;
   const ids=plan.queueTrackIds,epoch=player.queueEpoch;if(!ids.length)return;
-  const preparing={view:key,trackId:ids[plan.startQueueIndex]};setCollectionPreparing(preparing);
-  try{await viewQueue(ids,undefined,[],live,plan.startQueueIndex);
+  await viewQueue(ids,undefined,[],live,plan.startQueueIndex);
   if(!live()||document.visibilityState==='hidden'||busy||copyRemovalBlocked()||queueForeignBlocked()||!sourceReview.canPrepare()||player.queueEpoch!==epoch+1||!player.current)return;
   continuousCollection.activate({queueEpoch:player.queueEpoch,kind:selected?'playlist':'collection',slots:collectionSlots});pendingCollectionContext=null;
   transferPlayIntent=null;if(startupStatus.startsWith('Cola lista y pausada.')){startupStatus='Cola preparada.';emit();}void player.play();
-  }finally{setCollectionPreparing(value=>value===preparing?null:value);}
  }
  const pageRows=visible.slice(pagination.start,pagination.end);
  const preloadAlbums=React.useMemo(()=>libraryAlbums.slice(0,24),[libraryAlbums]);

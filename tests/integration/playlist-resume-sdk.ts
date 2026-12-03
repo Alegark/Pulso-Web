@@ -3,6 +3,7 @@ import Long from 'long';
 import {openTemporaryTelegram as setupSdk} from './required-setup-sdk';
 import {loadTelegramSession} from '../../src/telegram/saved-session';
 import {BotSearchProjectionError} from '../../src/telegram/bot-search-page';
+import {copyBotSearchEnvelope} from '../../src/telegram/bot-search-protocol';
 import {createBotSearchDriver} from '../../src/telegram/bot-search-driver';
 
 function wav(){
@@ -29,6 +30,15 @@ export async function openTemporaryTelegram(identity:unknown,signal:AbortSignal)
   replyTo:{_:'messageReplyHeader',replyToMsgId:10},media:{_:'messageMediaDocument',document:{_:'document',id:new Long(12,1),
    accessHash:new Long(45,2),fileReference:new Uint8Array([4,5]),dcId:2,mimeType:'audio/wav',size:bytes.length,
    attributes:[{_:'documentAttributeAudio',duration:2,title,performer:'Artista prueba'}]}}});
+ let menuSelected=false;
+ const hasMenu=()=>mode==='v83-kd-menu-retry'&&peer===101&&title==='Pista 3';
+ const menuMessage=()=>{
+  const {media:_,...base}=message();
+  return {...base,replyMarkup:{_:'replyInlineMarkup',rows:[{_:'keyboardInlineButtonRow',buttons:[
+   {_:'keyboardInlineButton',text:`${title} — Artista prueba`,type:{_:'inlineButtonTypeCallback',data:new Uint8Array([8,9])}}
+  ]}]}};
+ };
+ const callbackAudio=()=>({...message(),id:13});
  let vaultGeneration:string|null=null;
  return {...base,async restore(abort:AbortSignal){
   const restored=await base.restore();
@@ -36,7 +46,7 @@ export async function openTemporaryTelegram(identity:unknown,signal:AbortSignal)
   abort.throwIfAborted();return restored;
  },getVaultGeneration(){return vaultGeneration;},createBotSearch(session:string){
   const pool=base.createBotProviders(session);
-  return createBotSearchDriver(base.getAccountBinding()!,session,{
+  const driver=createBotSearchDriver(base.getAccountBinding()!,session,{
    captureProvider:(ref,rev)=>pool.captureSearchProvider(ref,rev),resolveIdentity,
    async readHistory(_peer,_min,limit){
     if(limit===1)return history();
@@ -45,16 +55,20 @@ export async function openTemporaryTelegram(identity:unknown,signal:AbortSignal)
      if(mode==='bot-timeout')return history();
      if(mode==='bot-unsupported')throw new BotSearchProjectionError('unsupported');
     }
-    return history([message()]);
+    return history([hasMenu()?menuSelected?callbackAudio():menuMessage():message()]);
    },
    async sendQuery(input,query){
     if(input._!=='inputPeerUser')throw Error('Unexpected fixture peer');peer=input.userId;
     const found=/Pista [1-4]|Consulta manual/.exec(query);if(!found)throw Error('Unexpected fixture query');
-    title=found[0];const reply=await report('search',{title,peer});mode=reply.mode;
+    title=found[0];menuSelected=false;const reply=await report('search',{title,peer});mode=reply.mode;
     if(reply.invalidAck)return {};
     return {_:'updateShortSentMessage',out:true,id:10,date:1,pts:1,ptsCount:1};
    },
-   async readKnown(){return history([message()]);},
+   async readKnown(_peer,id){return history([hasMenu()?id===12?menuMessage():callbackAudio():message()]);},
+   async callback(_peer,id,data){
+    await report('callback',{title,peer,id,data:[...data]});menuSelected=true;
+    return {_:'messages.botCallbackAnswer'};
+   },
    async readDocumentPart(_document,offset,limit){
     const reply=await report('read',{title,peer});
     if(reply.reject)return new Uint8Array(0);
@@ -62,7 +76,7 @@ export async function openTemporaryTelegram(identity:unknown,signal:AbortSignal)
     if(reply.flood==='unknown')throw {text:'FLOOD_WAIT'};
     if(reply.flood)throw {text:'FLOOD_WAIT',seconds:reply.flood};
     if(title==='Pista 3'&&mode==='cooldown'&&!flooded){flooded=true;throw {errorMessage:'FLOOD_WAIT_2'};}
-    if(title==='Pista 3'&&!['v79','v83-kd-timeout','v83-kd-refused','v83-kd-delivers','autoheal','single','cooldown','ack-lost','long-cooldown','unknown-cooldown','reconnect','suspend','notifications-off','stop','bot-timeout','bot-unsupported','manual-lane'].includes(mode))return new Uint8Array(0);
+    if(title==='Pista 3'&&!['v79','v83-kd-timeout','v83-kd-refused','v83-kd-delivers','v83-kd-menu-retry','autoheal','single','cooldown','ack-lost','long-cooldown','unknown-cooldown','reconnect','suspend','notifications-off','stop','bot-timeout','bot-unsupported','manual-lane'].includes(mode))return new Uint8Array(0);
     // Real worker rejects the invalid header; the second bot offers good bytes.
     if(title==='Pista 3'&&['autoheal','single'].includes(mode)&&peer===101)return new Uint8Array(Math.min(limit,bytes.length-offset));
     bytes[bytes.length-1]=Number(title.at(-1))+10;
@@ -70,5 +84,13 @@ export async function openTemporaryTelegram(identity:unknown,signal:AbortSignal)
    },
    invalidateSession(){void base.close();},
   },{now:()=>{const offset=advanceDeadline?180_000:0;advanceDeadline=false;return Date.now()+offset;},setTimeout:(fn,ms)=>setTimeout(fn,ms),clearTimeout:timer=>clearTimeout(timer)});
+  return {...driver,async handle(command,context){
+   if(command.type==='bot-search.download'&&peer===101&&title==='Pista 3'&&
+    (mode==='v83-kd-refused'||mode==='v83-kd-menu-retry')){
+    const {reject}=await report('click',{title,peer,row:command.rowRef});
+    if(reject)return {...copyBotSearchEnvelope(command),type:'bot-search.error',error:'busy',delivery:'not-dispatched',retryAt:null,retryBlocked:false};
+   }
+   return driver.handle(command,context);
+  }};
  }};
 }

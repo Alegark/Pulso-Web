@@ -374,7 +374,7 @@ export function MusicSearchController(props:Props){
    f.phase='query';setDownload({phase:'network',bytes:0,total:0});
    const result=await downloadSong({client,providers:capturedProviders,revision:f.revision,songTarget:chosen,signal:abort.signal,
     current:()=>live(f),networkCurrent:f.networkCurrent,
-    audioCurrent:()=>!!f.networkCurrent?.()&&latest.current.bots?.revision===f.revision,choice,attempt,index:0,
+    audioCurrent:()=>!!f.networkCurrent?.()&&client.botsSnapshot().revision===f.revision,choice,attempt,index:0,
     mark:pending=>{if(live(f)&&pending.kind==='network'){f.phase='query';setDownload({phase:'network',bytes:0,total:0});}},
     message:message=>{if(live(f))setNotice(message);},
     onSaveProgress:(bytes,total)=>{if(live(f)){f.phase='saving';setDownload({phase:'saving',bytes,total});}},

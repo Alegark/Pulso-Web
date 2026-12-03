@@ -48,28 +48,9 @@ document.documentElement.dataset.testBuild=${JSON.stringify(release)};window.tes
    "if(!(await fetch('/__setup-event?kind='+kind)).ok)throw Error('network');");
   if(id.endsWith('/library/ordered-bot-acquisition.ts'))return code.replace('await terminal;ownedCancel=undefined;',
    'await terminal;if(window.testManualSettlement){await window.testManualSettlement;window.testManualSettlement=null;}ownedCancel=undefined;');
-  if(id.endsWith('/telegram/session-client.ts')){
+  if(id.endsWith('/telegram/session-client.ts')&&modes.some(mode=>mode==='manual-lane'||mode==='manual-lane-settled')){
    return code+`
 const testSearchBot=TelegramSessionClient.prototype.searchBot;
-const testDownloadBot=TelegramSessionClient.prototype.downloadBot;
-const testSearchSnapshot=TelegramSessionClient.prototype.searchSnapshot;
-TelegramSessionClient.prototype.downloadBot=async function(...args){
- const state=testSearchSnapshot.call(this);
- if(!window.testV83Mode||state.expectedTarget?.title!=='Pista 3')return testDownloadBot.apply(this,args);
- if(window.testV83Mode==='v83-kd-refused'&&!window.testV83Refused){
-  window.testV83Refused=true;
-  return null;
- }
- const audio=await testDownloadBot.apply(this,args);
- if(audio&&window.testV83Mode==='v83-kd-delivers'&&!window.testV83PendingInjected){
-  window.testV83PendingInjected=true;
-  this.searchSnapshot=()=>{
-   delete this.searchSnapshot;
-   return {...testSearchSnapshot.call(this),pending:true};
-  };
- }
- return audio;
-};
     TelegramSessionClient.prototype.searchBot=function(...args){
      if(window.testStartManualLane&&args[0].target?.title==='Pista 3'){
       window.testStartManualLane=false;
@@ -105,7 +86,7 @@ const fallbackModes=['bot-timeout','bot-unsupported','manual-lane','manual-lane-
 const updateModes=['update-resume','update-offline','update-startup','update-single','update-album','update-timeout','update-stopped','update-attempted','update-auto','update-auto-busy','update-auto-external-version','update-priority-album','update-priority-song','update-album-cancelled','update-album-other-edition'];
 const allModes=[...updateModes,...channelModes,...fallbackModes,'autoheal','missing','missing-metadata','invalid','cooldown','staging','parked','ack-lost','connected','single','album'];
 const v79Modes=['v79-retry','v79-other-track','v79-fallback','v79-partial'];
-const v83Modes=['v83-kd-timeout','v83-kd-refused','v83-kd-delivers'];
+const v83Modes=['v83-kd-timeout','v83-kd-refused','v83-kd-delivers','v83-kd-menu-retry'];
 const modes=process.env.PLAYLIST_RESUME_MODE?process.env.PLAYLIST_RESUME_MODE.split(','):allModes;
 assert.ok(modes.every(mode=>[...allModes,...v79Modes,...v83Modes].includes(mode)),'Unknown playlist resume test case');
 const reasons={
@@ -281,7 +262,7 @@ try{
       }
       if(mode==='update-priority-song'&&event.kind==='read'){gateProbes++;await searchGate;}
       const network=event.kind==='read'&&event.title==='Pista 3'&&(mode==='reconnect'&&thirdSearches<=2||mode==='wake-restore'&&thirdSearches===1);
-      if(v83)return route.fulfill({json:{mode}});
+      if(v83)return route.fulfill({json:{mode,reject:event.kind==='click'&&trace.filter(e=>e.kind==='click').length===1}});
       if(v79){
        const invalidAck=event.kind==='search'&&event.title==='Pista 3'&&event.peer===101&&(v79Fallback||thirdSearches===1);
        return route.fulfill({json:{mode:'v79',invalidAck}});
@@ -301,7 +282,6 @@ try{
      }
      return route.fulfill({json:cloud});
     });
-    if(v83)await context.addInitScript(mode=>{window.testV83Mode=mode;},mode);
     await context.addInitScript(({loseAck,channel,fallback,mode,user,updating})=>{
      if(mode==='manual-lane'||mode==='manual-lane-settled')window.testStartManualLane=true;
      if(mode==='manual-lane-settled')window.testManualLaneCompletesFirst=true;
@@ -492,7 +472,6 @@ try{
      await page.locator('[data-suggestion-id="local:'+ids[2]+'"]').click();
      if(mode==='v83-kd-refused'){
       // The direct audio row has no retained menu to retry.
-      await page.waitForFunction(()=>window.testV83Refused);
       await page.waitForFunction(()=>document.querySelector('.song-load-retry')||
        window.__TESTONLY_outcomes.some(result=>result.writeState==='published'));
       assert.equal(await page.locator('.music-search-selection').getByRole('alert').textContent({timeout:1000}),'Telegram no respondió a tiempo');
@@ -501,10 +480,17 @@ try{
      }else{
       await page.waitForFunction(()=>window.__TESTONLY_outcomes.some(result=>result.writeState==='published'));
       const readPeers=[...new Set(trace.filter(e=>e.kind==='read').map(e=>e.peer))];
-      assert.deepEqual(readPeers,mode==='v83-kd-delivers'?[101]:[102]);
-      if(mode==='v83-kd-delivers')assert.equal(await page.evaluate(()=>window.testV83PendingInjected),true);
+      assert.deepEqual(readPeers,mode==='v83-kd-timeout'?[102]:[101]);
+      if(mode==='v83-kd-menu-retry'){
+       const clicks=trace.filter(e=>e.kind==='click');
+       assert.deepEqual(clicks.map(e=>e.peer),[101,101]);
+       assert.ok(clicks[0].row);
+       assert.equal(clicks[0].row,clicks[1].row);
+       assert.deepEqual(trace.filter(e=>e.kind==='callback').map(e=>[e.peer,e.id,e.data]),[[101,12,[8,9]]]);
+      }
      }
      assert.deepEqual(trace.filter(e=>e.kind==='search').map(e=>e.peer),mode==='v83-kd-timeout'?[101,102]:[101]);
+     if(mode!=='v83-kd-timeout')assert.ok(trace.every(e=>e.peer!==102));
      report.cases.push({engine,mode,status:'PASS'});
      continue;
     }

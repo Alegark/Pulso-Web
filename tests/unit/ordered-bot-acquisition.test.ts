@@ -286,8 +286,8 @@ function acquireSingle(client:TelegramSessionClient,accept:Parameters<typeof acq
   current:()=>true,networkCurrent:authority,audioCurrent:authority,progress:()=>{},accept});
 }
 
-for(const error of ['timeout','busy'] as const)test(`v83 U1: acknowledged ${error} advances without resending`,async()=>{
- const f=fixture([error,error,error,'success']);
+test('v83 U1: acknowledged timeout advances without resending',async()=>{
+ const f=fixture(['timeout','success']);
  const snapshot=f.client.searchSnapshot.bind(f.client);
  f.client.searchSnapshot=()=>{
   const state=snapshot();
@@ -299,6 +299,49 @@ for(const error of ['timeout','busy'] as const)test(`v83 U1: acknowledged ${erro
  };
  assert.equal((await acquireSingle(f.client)).state,'audio');
  assert.deepEqual(f.searches,['one','two']);
+});
+
+test('v83 M2: two undispatched searches stop before the next provider',async()=>{
+ const f=fixture(['busy','busy','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ f.client.searchSnapshot=()=>{
+  const state=snapshot();
+  return state.error==='busy'?{...state,delivery:'not-dispatched'}:state;
+ };
+ assert.equal((await acquireSingle(f.client)).state,'unavailable');
+ assert.deepEqual(f.searches,['one','one']);
+ assert.deepEqual(f.downloads,[]);
+});
+
+test('v83 M1: worker rejection after admission retries the same retained row',async()=>{
+ const f=fixture(['success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ const download=f.client.downloadBot.bind(f.client),refs:string[]=[];
+ f.client.searchSnapshot=()=>{
+  const state={...snapshot(),expiresAt:Date.now()+30_000};
+  return refs.length===1&&state.providerRef==='one'?{...state,error:'busy',delivery:'not-dispatched'}:state;
+ };
+ f.client.downloadBot=async(row,allowed,admit,...rest)=>{
+  refs.push(row);
+  if(refs.length!==1)return download(row,allowed,admit,...rest);
+  admit?.({queryId:snapshot().queryId!,cancel:()=>{}});
+  return null;
+ };
+ assert.equal((await acquireSingle(f.client)).state,'audio');
+ assert.deepEqual(f.searches,['one']);
+ assert.deepEqual(refs,['row0','row0']);
+});
+
+test('v83 B1: a provider deadline before the click advances to the next bot',async t=>{
+ const f=fixture(['success','success']),capture=f.client.captureSearchActionCurrent.bind(f.client);
+ const now=performance.now.bind(performance);
+ let offset=0;
+ t.mock.method(performance,'now',()=>now()+offset);
+ f.client.captureSearchActionCurrent=()=>{
+  if(f.searches.at(-1)==='one')offset=155_000;
+  return capture();
+ };
+ assert.equal((await acquireSingle(f.client)).state,'audio');
+ assert.deepEqual(f.searches,['one','two']);
+ assert.deepEqual(f.downloads,['row1']);
 });
 
 test('v83 U2: admitted bytes are saved despite a pending snapshot',async()=>{
