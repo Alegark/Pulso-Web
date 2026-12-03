@@ -1,3 +1,4 @@
+import {ImportResponseReceipts} from './storage/import-response-receipts';
 import {clearCatalogArtworkCaches} from './library/catalog-artwork';
 import {readArtwork} from './library/artwork';
 import {MediaSessionArtworkWindow,mediaSessionImages,resolveWindowArtwork} from './playback/media-session-artwork';
@@ -292,7 +293,9 @@ let operations:ImportOperation[]=[];
 let importProblems:ImportIssue[]=[];
 // Routing identities stay private and never enter a diagnostic payload. A successful
 // refresh alone cannot dismiss a worker response whose result was not validated.
-const unverifiedImportResponses=new Set<string>();
+let activeAccount:string|null=null;
+const importResponseReceipts=new ImportResponseReceipts();
+const unverifiedImportResponses=()=>importResponseReceipts.pending(activeAccount);
 let availability=new Map<string,{generation:string;state:'available'|'missing'|'invalid'}>();
 let storageEstimate:{usage?:number;quota?:number}|null=null;
 let availabilityNotice='';
@@ -321,7 +324,7 @@ const recover=(...args:Parameters<typeof recoverWork>)=>admitted('recover-import
 const retainProblem=(...args:Parameters<typeof retainProblemWork>)=>admitted('recover-import',retainProblemWork,...args);
 const act=(...args:Parameters<typeof actWork>)=>admitted('edit-organization',actWork,...args);
 const queue=(...args:Parameters<typeof queueWork>)=>replaceQueue(...args);
-const importRecoveryPending=(parked?:ReadonlySet<string>)=>[...unverifiedImportResponses].some(id=>!parked?.has(id))||operations.some(job=>!terminal(job)&&!parked?.has(job.operationId))||importProblems.some(issue=>!issue.retained);
+const importRecoveryPending=(parked?:ReadonlySet<string>)=>[...unverifiedImportResponses()].some(id=>!parked?.has(id))||operations.some(job=>!terminal(job)&&!parked?.has(job.operationId))||importProblems.some(issue=>!issue.retained);
 let botImportActive:object|null=null;
 const importsBlocked=(parked?:ReadonlySet<string>)=>!!botImportActive||databaseState!=='ready'||importRecoveryPending(parked)||metadataRescanBlocked||sourceReview.hasReservation();
 let collectionGate:string|null=null;
@@ -469,8 +472,15 @@ function localFailure(error:unknown,phase:Phase):Result {
  const failure=fromKnownError(error,{phase,backend:'unknown'});
  return {...result(failure.phase??phase,failure.family,failure.code),backend:failure.backend};
 }
-function unverifiedResponse(id:string){unverifiedImportResponses.add(id);control.activity.block('import-transport',true);}
-function verifiedResponse(id:string){unverifiedImportResponses.delete(id);control.activity.block('import-transport',unverifiedImportResponses.size>0);}
+function syncImportTransportBlock(){control.activity.block('import-transport',unverifiedImportResponses().size>0);}
+function unverifiedResponse(id:string,accountId=activeAccount){
+ importResponseReceipts.mark(accountId,id);
+ if(accountId===activeAccount)syncImportTransportBlock();
+}
+function verifiedResponse(id:string,accountId=activeAccount){
+ importResponseReceipts.confirm(accountId,id);
+ if(accountId===activeAccount)syncImportTransportBlock();
+}
 type DomainTerminal=Exclude<WorkerResponse,{type:'progress'}>;
 interface DomainSettlement {response:DomainTerminal|null;outcome:OutcomeV1}
 /** Keep the exact request receiver until a terminal receipt or observed transport
@@ -481,8 +491,8 @@ async function invokeDomainWorker(kind:'recovery'|'import',exactWorker:Worker,re
  let ackTimer:ReturnType<typeof setTimeout>|undefined;
  const cancel=()=>{if(request.type==='import')try{exactWorker.postMessage({version:2,type:'cancel',operationId:request.operationId});}catch{/* Original terminal receiver remains owned. */}};
  if(request.type==='cancel')throw Error('unsupported');
- const id=request.operationId;
- const settle=(value:DomainSettlement)=>{if(value.outcome.recoveryRequired)unverifiedResponse(id);else if(value.response&&value.outcome.status==='confirmed')verifiedResponse(id);return value;};
+ const id=request.operationId,accountId=activeAccount;
+ const settle=(value:DomainSettlement)=>{if(value.outcome.recoveryRequired)unverifiedResponse(id,accountId);else if(value.response&&value.outcome.status==='confirmed')verifiedResponse(id,accountId);return value;};
  try{
   bridge=await beginWorkerAttempt(kind,exactWorker,current);
   if(!bridge.current())throw AppFailure.create(makeFailure('admit','storage-unavailable','storage-unavailable','idb'));
@@ -522,7 +532,7 @@ async function invokeDomainWorker(kind:'recovery'|'import',exactWorker:Worker,re
 }
 /** A user-chosen Telegram file is an explicit personal LOCAL copy, not an auth side effect. */
 const songStorageResolved=(parked?:ReadonlySet<string>)=>control.activity.resolved||
- !!parked?.size&&control.activity.resolvedExcept('import-transport')&&[...unverifiedImportResponses].every(id=>parked.has(id));
+ !!parked?.size&&control.activity.resolvedExcept('import-transport')&&[...unverifiedImportResponses()].every(id=>parked.has(id));
 const songAdmissionIdle=(parked?:ReadonlySet<string>)=>songStorageResolved(parked)&&control.activity.count===queueSaveTokens;
 const parkedImportAdmissions=new WeakMap<()=>boolean,ReadonlySet<string>>();
 function captureBotAudioImport(libraryMode?:'cache',parked?:ReadonlySet<string>){
@@ -953,17 +963,17 @@ async function actWork(fn:(current:()=>boolean)=>Promise<unknown>,onRefreshed?:(
 }
 async function checkFiles(){
  if(databaseReloadRequired())return;
- const scope=scopeId,proof=control.proof,hadPending=unverifiedImportResponses.size>0,hadDatabaseBlock=databaseRecoverable();
+ const scope=scopeId,auth=accountEpoch,proof=control.proof,hadPending=unverifiedImportResponses().size>0,hadDatabaseBlock=databaseRecoverable();
  const activityScope=control.activity.scope();
- const current=()=>scope===scopeId&&proof===control.proof&&control.owner&&activityScope();
+ const current=()=>auth===accountEpoch&&scope===scopeId&&proof===control.proof&&control.owner&&activityScope();
  if(hadDatabaseBlock)databaseRetries.add(current);
  try{await refresh(true,!copyRemovalPending);if(!current())return;await revalidateDatabaseTransport(proof,current);if(!current())return;if(databaseRecoverable()){databaseState='ready';control.activity.block('database',false);}if(databaseState==='ready'&&!copyRemovalStartup)await readRemovalStartup(current);for(const job of operations)if(terminal(job))verifiedResponse(job.operationId);
- if(unverifiedImportResponses.size){status='La respuesta sigue sin poder confirmarse. Conserva los originales y revisa las copias pendientes; si no hay un registro verificable, cierra esta entrada y vuelve a abrir.';emit();}}
+ if(unverifiedImportResponses().size){status='La respuesta sigue sin poder confirmarse. Conserva los originales y revisa las copias pendientes; si no hay un registro verificable, cierra esta entrada y vuelve a abrir.';emit();}}
  catch{if(current()){status='No se pudo comprobar el almacenamiento. Conserva tus originales y vuelve a revisar el estado.';emit();}return;}
  finally{if(hadDatabaseBlock)databaseRetries.delete(current);}
 
- if(current()&&hadPending&&!unverifiedImportResponses.size){status='Los registros locales ya confirman el resultado. Revisa la biblioteca antes de repetir una descarga.';emit();}
- else if(current()&&hadDatabaseBlock&&databaseState==='ready'&&!unverifiedImportResponses.size){status='Base local abierta y revisada. Comprueba las copias pendientes antes de continuar.';emit();}
+ if(current()&&hadPending&&!unverifiedImportResponses().size){status='Los registros locales ya confirman el resultado. Revisa la biblioteca antes de repetir una descarga.';emit();}
+ else if(current()&&hadDatabaseBlock&&databaseState==='ready'&&!unverifiedImportResponses().size){status='Base local abierta y revisada. Comprueba las copias pendientes antes de continuar.';emit();}
 }
 async function queueWork(ids:string[],saved?:Snapshot,restoreWarnings:string[]=[],callerCurrent:()=>boolean=()=>true,startIndex=0){
  if(!callerCurrent()||!owner||busy||copyRemovalBlocked()||queueForeignBlocked()||!sourceReview.canPrepare())return;deferredQueueRestore=null;const operation=control.activity.begin();if(!operation)return;
@@ -1186,8 +1196,9 @@ function syncMediaSession(force=false,rebind=false){
  const durationReady=updateMediaSessionPosition(track,force);
  if(player.current&&(rebind||metadataChanged||durationReady))installMediaSession();
 }
-player.subscribe(change=>{
- continuousCollection.observePlayer(change);
+player.subscribe(playerChange=>{
+ continuousCollection.observePlayer(playerChange);
+ const change=playerChange==='pause'?'state':playerChange;
  if(change==='state'){
   if(player.state==='playing'&&startupStatus.startsWith('Cola lista y pausada.'))startupStatus='Cola preparada.';
   sourceProtection.observePlayer();
@@ -1343,7 +1354,7 @@ registerDatabaseRealmHost({
  onLifecycle:applyDatabaseLifecycle,
 });
 attachDatabaseTransportLifecycle(applyDatabaseLifecycle);
-let activeAccount:string|null=null,accountQueue:Snapshot|undefined,accountQueueOwner:string|null=null;
+let accountQueue:Snapshot|undefined,accountQueueOwner:string|null=null;
 let artworkAccount:string|null=null,artworkCache=new PlayerArtworkCache();
 let artworkPrefetcher:ArtworkPrefetcher|null=null;
 function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),idle:()=>!busy&&!prefetchPausedBySettings&&!collectionGate&&!botImportActive&&!albumCoordinator.running&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}
@@ -1365,14 +1376,15 @@ function accountBoundary(){
  artworkAccountBoundary(next,accountStatus);
  if(next===activeAccount)return;
  continuousCollection.clear();pendingCollectionContext=null;
- const previous=activeAccount;activeAccount=next;libraryLoadedFor=null;libraryRevision=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();
+ const previous=activeAccount;activeAccount=next;libraryLoadedFor=null;libraryRevision=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();operations=[];
  if(previous){
   const key=playbackCheckpointKey();accountEpoch++;accountQueue=snapshot();accountQueueOwner=previous;transferPlayIntent=null;playbackContinuation=null;cancelSelectedSongIntent();queueInsertions.cancelAll('user');control.cancelTransfer();audio.pause();player.suspend();player.setQueue([]);clearMediaSession();
+  syncImportTransportBlock();
   if(control.owner&&control.activity.idle&&!releaseBlocked()){
    const saved=accountQueue;
    void control.cede(async()=>{await prepareRelease();if(saved)await flushQueue(saved,key);accountQueue=undefined;},releaseBlocked).then(released=>{if(released&&accountAvailable()&&control.state==='sin-control')void control.acquire();}).catch(()=>{control.activity.close();});
   }else control.activity.close();
- }
+ }else syncImportTransportBlock();
  if(next){
   if(control.state==='con-control'){control.activity.reopen();installMediaSession();if(accountQueueOwner===next&&accountQueue?.entries.length){deferredQueueRestore={saved:accountQueue,warnings:[],current:captureRemovalRaw()};accountQueue=undefined;resumeStartupQueue();}void refresh(true,false).catch(()=>{});}
   else void control.acquire();
@@ -1978,7 +1990,7 @@ function App(){
 <section hidden={settingsSection!=='connections'} className="settings-group"><h3>Cuenta y fuentes</h3><div className="settings-group__body"><section aria-label="Música de Telegram"><details className="settings-help"><summary>Cómo buscar y escuchar</summary><p>En Buscar puedes consultar sugerencias musicales y las opciones del bot que elijas. Conecta tu cuenta de Telegram y configura tus bots para consultarlos. Al elegir una canción se comprueba tu copia local; si falta, se obtiene del bot para descargarla y escucharla. Límite por canción: {formatStorageMB(AUDIO_FILE_MAX_BYTES)}.</p></details></section>
  <TelegramPanel onContinuousPrefetchRunner={runner=>{continuousRunner=runner;}} warmConnectionSignal={warmConnectionSignal} trackMenuHost={trackMenuHost} requiredSetup songAliases={songAliases} localAvailability={availability} savedAlbums={savedAlbums} saveAlbum={saveCatalogAlbum} albumSaveBlockedReason={albumSaveBlockedReason}
   connectionWorkPending={()=>sourceProtection.hasPendingPreparation()||!!botImportActive}
-  libraryAlbum={albumPage&&libraryAlbumTarget?{page:albumPage,target:libraryAlbumTarget,visible:page==='biblioteca'&&!settingsOpen&&!playerOpen}:undefined} captureDownloadOwner={captureDownloadOwner} downloadStorageReady={downloadStorageReady} downloadUpdateWait={downloadUpdateWait} onStopDownloadUpdate={stopDownloadUpdate} downloadCollection={downloadCollection} downloadStorageTarget={storageOpen&&!playerOpen?storageDownloadTarget:null} onSetupReady={onSetupReady} accountId={account.user?.id} activity={control.activity} canConnect={telegramBlocked===null} blockedReason={telegramBlocked} libraryPending={telegramLibraryPending} libraryLoaded={libraryLoadedFor!==null&&libraryLoadedFor===account.user?.id} onCheckControl={canUseThisTab?()=>{if(!playCurrent())return;transferPlayIntent=null;void control.acquire();}:undefined} onRequestControl={canUseThisTab?()=>{if(playCurrent())void useThisTab();}:undefined} scopeKey={`${accountEpoch}:${scopeId}:${control.proof}:${databaseGeneration}`} captureCurrent={captureTelegramCurrent} captureLifetime={captureTelegramLifetime} captureSongPlayback={captureSongPlayback} captureSongDownload={captureSongDownload} recoverPendingCacheDownloads={recoverPendingCacheDownloads} captureAlbumDownload={captureAlbumDownload} captureBatchDownload={captureBatchDownload} onReviewedDownload={operationId=>{if(operationId)verifiedResponse(operationId);void refresh(false,false,null).catch(()=>{});}} onReviewDownloadStorage={()=>{
+  libraryAlbum={albumPage&&libraryAlbumTarget?{page:albumPage,target:libraryAlbumTarget,visible:page==='biblioteca'&&!settingsOpen&&!playerOpen}:undefined} captureDownloadOwner={captureDownloadOwner} downloadStorageReady={downloadStorageReady} downloadUpdateWait={downloadUpdateWait} onStopDownloadUpdate={stopDownloadUpdate} downloadCollection={downloadCollection} downloadStorageTarget={storageOpen&&!playerOpen?storageDownloadTarget:null} onSetupReady={onSetupReady} accountId={account.user?.id} activity={control.activity} canConnect={telegramBlocked===null} blockedReason={telegramBlocked} libraryPending={telegramLibraryPending} libraryLoaded={libraryLoadedFor!==null&&libraryLoadedFor===account.user?.id} onCheckControl={canUseThisTab?()=>{if(!playCurrent())return;transferPlayIntent=null;void control.acquire();}:undefined} onRequestControl={canUseThisTab?()=>{if(playCurrent())void useThisTab();}:undefined} scopeKey={`${accountEpoch}:${scopeId}:${control.proof}:${databaseGeneration}`} captureCurrent={captureTelegramCurrent} captureLifetime={captureTelegramLifetime} captureSongPlayback={captureSongPlayback} captureSongDownload={captureSongDownload} recoverPendingCacheDownloads={recoverPendingCacheDownloads} captureAlbumDownload={captureAlbumDownload} captureBatchDownload={captureBatchDownload} onReviewedDownload={operationId=>{if(operationId)verifiedResponse(operationId,account.user?.id??null);void refresh(false,false,null).catch(()=>{});}} onReviewDownloadStorage={()=>{
   const target=document.getElementById('download-copy-recovery')??document.getElementById('download-response-recovery');
   if(target){setSettingsOpen(false);requestAnimationFrame(()=>{target.focus({preventScroll:true});target.scrollIntoView({block:'start'});});}
   else{setSettingsSection('general');setSettingsOpen(true);requestAnimationFrame(()=>settingsHeading.current?.focus());}
@@ -2010,7 +2022,7 @@ function App(){
   }} onDownloadMissing={(ids,name)=>requestLibraryDownload(ids,name)} onOpen={openSpotifyPlaylist}/>}
  </div></section>
 <section hidden={settingsSection!=='tools'} className="settings-group"><h3>Reproducción y pestañas</h3><div className="settings-group__body"><section aria-label="Control de esta pestaña"><h2>Control de reproducción</h2><p role="status">{owner?'Activa en esta pestaña':control.state==='adquiriendo'?'Preparando control…':'Control en otra pestaña'}</p>{transferText&&<p role="status">{transferText}</p>}{owner?<><button onClick={()=>{if(!playCurrent())return;transferPlayIntent=null;void cede();}}>Ceder control</button>{control.requests.length>0&&<div><p>{control.requests.length} pestañas solicitan el control.</p><button onClick={()=>{if(playCurrent())control.retain();}}>Conservar control</button></div>}<p>{control.activity.count} operaciones activas. La cesión espera a que las operaciones estén resueltas.</p></>:<><button disabled={!canUseThisTab} onClick={()=>{if(playCurrent())void useThisTab();}}>Usar en esta pestaña</button>{['pending','acquiring'].includes(control.transferState)&&<button onClick={()=>{if(playCurrent())cancelTabTransfer();}}>Cancelar solicitud de control</button>}<button disabled={!control.supported||control.state!=='sin-control'||control.transferState==='pending'} onClick={()=>{if(!playCurrent())return;transferPlayIntent=null;void control.acquire();}}>Comprobar disponible</button><p>Puedes mantener varias pestañas abiertas. Al usar esta, la anterior guarda la cola y se detiene antes de ceder. Cambiar de pestaña no inicia música. Si hay operaciones pendientes o una versión anterior, cede el control allí o cierra esa entrada.{!control.messaging?' Los avisos entre pestañas no están disponibles; cede manualmente en la otra pestaña.':''}</p></>}</section></div></section></div></section>
- {unverifiedImportResponses.size>0&&<section id="download-response-recovery" tabIndex={-1} aria-label="Respuestas de copias pendientes"><h2>Hay respuestas sin confirmar</h2><p>No se pudo confirmar el resultado de una operación. Conservamos los datos y pausamos las descargas y los cambios de organización. Revisaremos los registros locales sin repetir descargas ni borrar archivos.</p><button disabled={!owner||busy} onClick={()=>void admitted('refresh-library',checkFiles)}>Revisar respuestas pendientes</button></section>}
+ {unverifiedImportResponses().size>0&&<section id="download-response-recovery" tabIndex={-1} aria-label="Respuestas de copias pendientes"><h2>Hay respuestas sin confirmar</h2><p>No se pudo confirmar el resultado de una operación. Conservamos los datos y pausamos las descargas y los cambios de organización. Revisaremos los registros locales sin repetir descargas ni borrar archivos.</p><button disabled={!owner||busy} onClick={()=>void admitted('refresh-library',checkFiles)}>Revisar respuestas pendientes</button></section>}
  {importRecoveryPending()&&<section id="download-copy-recovery" tabIndex={-1} aria-label="Recuperación de copias"><h2>Hay copias pendientes de confirmar</h2><p>Las nuevas descargas están en pausa. Puedes verificar una copia interrumpida o descartar únicamente su parcial; las canciones ya conservadas no se borran.</p><ul>{operations.filter(job=>!terminal(job)).map(job=><li key={job.operationId}><p>{job.state==='uncertain'||job.state==='publishing'?'Resultado por confirmar':job.state==='cleanup'?'Parcial pendiente':'Copia interrumpida'} · {formatStorageProgress(job.bytes,job.expectedBytes)} copiados</p><button disabled={!owner||busy||copyRemovalPending||databaseState!=='ready'||!job.asset||!job.track} onClick={()=>void viewRecover(job,'resume')}>Verificar y recuperar copia</button><button disabled={!owner||busy||copyRemovalPending||databaseState!=='ready'} onClick={()=>setDiscardId(job.operationId)}>Descartar copia incompleta</button>{discardId===job.operationId&&<div><p>Se comprobará que esta copia no esté publicada ni en uso antes de descartar su parcial. La biblioteca y los archivos conservados permanecen.</p><button disabled={!owner||busy||copyRemovalPending||databaseState!=='ready'} onClick={()=>{setDiscardId(null);void viewRecover(job,'discard');}}>Confirmar descarte del parcial</button><button onClick={()=>setDiscardId(null)}>Conservar copia</button></div>}</li>)}</ul>{importProblems.filter(issue=>!issue.retained).map((issue,i)=><div key={i}><p>{issue.kind==='legacy'?'Registro de importación anterior sin propiedad verificable.':'Registro de importación inválido o sin propiedad verificable.'} Conservaremos sus archivos; no se puede autorizar su limpieza ni dar la copia por completa.</p><button disabled={!owner||busy||copyRemovalPending||databaseState!=='ready'} onClick={()=>void viewRetain(issue)}>Conservar esos archivos y continuar</button></div>)}</section>}
  <div hidden={page!=='inicio'||settingsOpen}><HomeView syncingPlaylists={librarySyncState==='syncing'} loading={libraryLoadedFor!==account.user?.id} visible={page==='inicio'&&!settingsOpen} recent={recent.map(t=>({id:t.id,title:t.title,artist:t.artist??'Artista desconocido',availability:availabilityText(trackAvailability(t,availability)),canPrepare:owner&&!busy&&!copyRemovalBlocked()&&sourceReview.canPrepare()&&databaseState==='ready'&&trackAvailability(t,availability)==='available'}))} playlists={homeLists.map(l=>({id:l.id,name:l.name,count:l.entries.length,trackIds:l.entries.map(entry=>entry.trackId)}))} albums={libraryAlbums.map(group=>({key:group.key,title:group.label,artist:group.artist,count:group.count,artworkUrl:group.saved?group.artworkUrl:group.trackIds.map(id=>catalogCovers.get(id)).find(Boolean),trackIds:albumCoverTracks(group.saved?group.coverTrackIds:group.trackIds),sharedArtworkKey:albumArtworkKey({editionId:group.editionId,album:group.label,artist:group.artist})??undefined,saved:group.saved}))} empty={!tracks.length&&!libraryAlbums.length} onOpenAlbum={(key,opener)=>{const group=libraryAlbums.find(g=>g.key===key);if(!group)return;openLibraryAlbum(group,opener);navigate('biblioteca');}} canCreate={canOrganize} onOpenFavorites={()=>{showLibrary({favorites:true});navigate('biblioteca');}} onOpenLibrary={()=>{showLibrary(null);navigate('biblioteca');}} onOpenPlaylist={id=>{showLibrary({listId:id});navigate('biblioteca');}} onPrepareTrack={id=>void viewQueue([id])} onOpenSearch={()=>navigate('buscar')} onCreatePlaylist={()=>{showLibrary(null);setLibraryTab('playlists');const current=navigate('biblioteca');requestAnimationFrame(()=>{if(current()){createInput.current?.closest('details')?.setAttribute('open','');createInput.current?.focus();}});}}/></div>
  <section hidden={page!=='biblioteca'||settingsOpen} aria-label="Colección" className="library-view"><h2 ref={routeHeading} tabIndex={-1}>Biblioteca</h2>

@@ -31,9 +31,10 @@ export class Activity {
 }
 const playbackLock = 'pulso-web:local:playback';
 const channelName = 'pulso-web:local:handoff:v1';
+const transferReplyMs = 5000;
 type Request = {tabId: string; requestId: string};
 export interface Handoff { prepare(): Promise<void>; blocked(): boolean }
-/** Local gesture outcome; pending has no deadline or automatic retry. Cancel is local only. */
+/** Local gesture outcome; an unanswered transfer rechecks the lock once. Cancel is local only. */
 export type TransferState = 'idle' | 'acquiring' | 'pending' | 'acquired' | 'refused' | 'cancelled' | 'unsupported' | 'failed';
 type Holding = {proof: string; releaseProof?: () => void; releasePlayback?: () => void; proofDone: Promise<unknown>; done: Promise<unknown>; acquired?:boolean; departing?:boolean};
 /** BC carries hints only. Admission always requires both real Web Lock callbacks. */
@@ -43,6 +44,7 @@ export class Ownership {
   readonly tabId = crypto.randomUUID();
   requests: Request[] = [];
   readonly activity: Activity;
+  private transferTimer: ReturnType<typeof setTimeout> | undefined;
   private channel: BroadcastChannel | null = null;
   private pending: string | null = null;
   private holding: Holding | null = null;
@@ -83,6 +85,7 @@ export class Ownership {
         this.requests = [...this.requests.slice(-7), request]; this.notify();
       }
     } else if ((m.type === 'released' || m.type === 'retained') && m.tabId === this.tabId && m.requestId === this.pending) {
+      clearTimeout(this.transferTimer);
       this.pending = null;
       if (m.type === 'released') {
         const intent = this.intent;
@@ -97,7 +100,7 @@ export class Ownership {
     this.notify();
   }
   retain() { for (const request of this.requests) this.send('retained', request); this.requests = []; this.notify(); }
-  cancelTransfer() { ++this.intent; this.pending = null; this.outcome = 'cancelled'; this.notify(); }
+  cancelTransfer() { clearTimeout(this.transferTimer); ++this.intent; this.pending = null; this.outcome = 'cancelled'; this.notify(); }
   async acquire() { await this.attempt(this.intent); }
   private async attempt(intent: number, retry = true): Promise<'acquired' | 'occupied' | 'failed'> {
     if (!this.locks || this.state !== 'sin-control' || this.holding || this.settling || intent !== this.intent) return 'occupied';
@@ -117,7 +120,7 @@ export class Ownership {
             const proofHeld = new Promise<void>(resolve => { holding.releaseProof = resolve; });
             if (this.holding!==holding||intent !== this.intent || this.state !== 'adquiriendo') { holding.releaseProof?.(); holding.releasePlayback?.(); return; }
             holding.acquired=true;
-            this.pending = null; this.proof = holding.proof; this.state = 'con-control'; this.restoring = true; this.trace('lock-acquired');this.activity.open();
+            clearTimeout(this.transferTimer); this.pending = null; this.proof = holding.proof; this.state = 'con-control'; this.restoring = true; this.trace('lock-acquired');this.activity.open();
             try { await this.acquired(); finish(this.owner && intent === this.intent ? 'acquired' : 'failed'); }
             catch {
               if(this.holding===holding){
@@ -185,6 +188,18 @@ export class Ownership {
     else {
       this.pending = crypto.randomUUID(); this.outcome = 'pending';
       if (!this.send('request', {tabId: this.tabId, requestId: this.pending}, true)) { this.pending = null; this.outcome = 'unsupported'; }
+      else if(this.pending&&intent===this.intent){
+        const requestId=this.pending;
+        this.transferTimer=setTimeout(async()=>{
+          if(intent!==this.intent||this.pending!==requestId)return;
+          this.pending=null;
+          this.outcome='acquiring';
+          const result=await this.attempt(intent);
+          if(intent!==this.intent)return;
+          this.outcome=result==='occupied'?'refused':result;
+          this.notify();
+        },transferReplyMs);
+      }
     }
     this.notify();
   }

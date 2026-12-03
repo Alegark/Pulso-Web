@@ -38,10 +38,23 @@ export async function freshShellDocument(request:Request,cached:()=>Promise<Resp
  controller.signal.addEventListener('abort',onStop,{once:true});
  request.signal.addEventListener('abort',abort,{once:true});if(request.signal.aborted)abort();
  const timer=setTimeout(abort,timeoutMs);
- const network=Promise.resolve().then(()=>fetcher(new URL('/',request.url).href,{method:'GET',mode:'same-origin',credentials:'same-origin',headers:{Accept:'text/html'},referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:controller.signal})).then(response=>{
+ const network=Promise.resolve().then(()=>fetcher(new URL('/',request.url).href,{method:'GET',mode:'same-origin',credentials:'same-origin',headers:{Accept:'text/html'},referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:controller.signal})).then(async response=>{
   if(controller.signal.aborted){void response.body?.cancel().catch(()=>{});throw new DOMException('Consulta cancelada.','AbortError');}
   if(!response.ok||!response.headers.get('content-type')?.startsWith('text/html')||response.url&&new URL(response.url).origin!==new URL(request.url).origin){void response.body?.cancel().catch(()=>{});throw Error('shell-network');}
-  return cachedShellResponse(response);
+  const reader=response.body?.getReader();
+  if(!reader)return new Response(null,{status:response.status,statusText:response.statusText,headers:response.headers});
+  const cancel=()=>{void reader.cancel().catch(()=>{});};
+  controller.signal.addEventListener('abort',cancel,{once:true});
+  try{
+   const chunks:Uint8Array<ArrayBuffer>[]=[];
+   for(;;){
+    const part=await reader.read();
+    if(part.done)break;
+    chunks.push(new Uint8Array(part.value));
+   }
+   if(controller.signal.aborted)throw new DOMException('Consulta cancelada.','AbortError');
+   return new Response(new Blob(chunks),{status:response.status,statusText:response.statusText,headers:response.headers});
+  }finally{controller.signal.removeEventListener('abort',cancel);reader.releaseLock();}
  });
  try{return await Promise.race([network,stopped]);}
  catch(error){

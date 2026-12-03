@@ -8,7 +8,7 @@ import {parseBotSearchBridgeReply} from './bot-search-bridge-protocol';
 import {parseBotProvidersCommand,parseBotUsername,type BotProvidersCommand,type BotProviderRow,type BotProvidersReply} from './bot-providers-protocol';
 import {parseBotProvidersBridgeReply} from './bot-providers-bridge-protocol';
 import type {Activity,ActivityToken} from '../playback/ownership';
-import {initialSessionState,parseSessionCommand,parseSessionReply,type ConnectionCommand,type SessionCommand,type SessionError,type SessionState} from './session-protocol';
+import {initialSessionState,isConnectionClosed,parseSessionCommand,parseSessionReply,type ConnectionCommand,type SessionCommand,type SessionError,type SessionState} from './session-protocol';
 import {TELEGRAM_CONNECTION_IDLE_MS} from './connection-lifecycle';
 import {SOURCES_BOUNDS,dataRecord,parseSourcesCommand,type AccountBinding,type SourceRow,type SourcesCommand,type Folder,type PageEnd,type SourcesError} from './sources-protocol';
 import {parseSourcesBridgeReply} from './sources-bridge-protocol';
@@ -404,6 +404,7 @@ export class TelegramSessionClient {
  }
  private receive(raw:unknown){
   if(!this.worker)return;
+  if(isConnectionClosed(raw,this.session)){this.stop('network');return;}
   if(this.receiveSearch(raw)||this.receiveBots(raw)||this.receiveSources(raw))return;
   const pending=this.pending;if(!pending){this.stop('protocol');return;}
   if(!this.current()){this.stop('cancelled');return;}

@@ -14,7 +14,7 @@ test('B04 SW revalida el esquema existente tras el cierre anormal de IndexedDB',
  function setGlobal(key:string,value:unknown){descriptors.set(key,Object.getOwnPropertyDescriptor(globalThis,key));Object.defineProperty(globalThis,key,{value,configurable:true});}
  setGlobal('SHELL_FILES',[]);
  setGlobal('self',{location:{origin},clients:{get:async()=>client},navigator:{locks:{query:async()=>({held:[
-  {name:proof,clientId:'owner'},{name:'pulso-web:local:playback',clientId:'owner'}]})}},
+  {name:proof,clientId:client.id},{name:'pulso-web:local:playback',clientId:client.id}]})}},
   addEventListener(type:string,handler:(event:unknown)=>void){if(type==='fetch')transport=handler;}});
  setGlobal('indexedDB',{open(){
   opens++;

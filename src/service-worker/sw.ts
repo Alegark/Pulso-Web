@@ -69,15 +69,15 @@ subscribeDatabaseLifecycle(state=>{
  for(const item of [...active]){try{item.invalidate();}finally{tell(item.client);}}
  retireDatabaseRealm();
 });
-async function ownerAllowed(ownerProof:unknown):Promise<boolean>{
- if(typeof ownerProof!=='string'||!/^pulso-web:local:owner:[a-f0-9-]{36}$/.test(ownerProof))return false;
+async function ownerAllowed(ownerProof:unknown,clientId:string):Promise<boolean>{
+ if(!clientId||typeof ownerProof!=='string'||!/^pulso-web:local:owner:[a-f0-9-]{36}$/.test(ownerProof))return false;
  const locks=await self.navigator.locks.query();
  const proof=locks.held?.find(lock=>lock.name===ownerProof);
- return !!proof&&!!locks.held?.some(lock=>lock.name==='pulso-web:local:playback'&&lock.clientId===proof.clientId);
+ return proof?.clientId===clientId&&!!locks.held?.some(lock=>lock.name==='pulso-web:local:playback'&&lock.clientId===proof.clientId);
 }
 async function actualClient(id:string):Promise<Client|null>{
  if(!id)return null;const client=await self.clients.get(id);
- return client&&new URL(client.url).origin===self.location.origin?client:null;
+ return client?.id===id&&new URL(client.url).origin===self.location.origin?client:null;
 }
 const SHELL = 'pulso-shell-BUILD_ID';
 const FILES: string[] = SHELL_FILES;
@@ -85,7 +85,7 @@ self.addEventListener('install', event => { event.waitUntil((async()=>{
  await (await caches.open(SHELL)).addAll(FILES);
  // Migrate navigation entries only after the new complete shell was cached.
  // The older worker remains active, including its audio readers and tickets.
- await migrateLegacyShells(caches,SHELL);
+ try{await migrateLegacyShells(caches,SHELL);}catch{/* The current shell is already complete. */}
 })()); });
 self.addEventListener('activate',event=>{event.waitUntil((async()=>{
  try{await pruneShellCaches(caches,SHELL);}catch{/* Cache cleanup must not prevent activation. */}
@@ -94,7 +94,7 @@ self.addEventListener('activate',event=>{event.waitUntil((async()=>{
 // No skipWaiting: una versión nueva espera el cierre de clientes anteriores.
 self.addEventListener('message',event=>{
  const source=event.source as Client|null;const port=event.ports[0];const m=event.data;
- if(!source||!port||new URL(source.url).origin!==self.location.origin||m?.version!==1)return;
+ if(!source?.id||!source.url||!port||new URL(source.url).origin!==self.location.origin||m?.version!==1)return;
  if(m.type==='transport-capabilities'){
  port.postMessage({version:1,type:'transport-capabilities',readerProtocol:'local-assets-v1',backends:['idb','opfs'],idbLifecycle:1,physicalSources:1,verifyOnRead:1});port.close();return;
  }
@@ -106,24 +106,24 @@ self.addEventListener('message',event=>{
  let db:IDBDatabase|undefined;
  const item:ActiveRead={client,invalidate:()=>{}};active.add(item);
  try{
- if(!await ownerAllowed(m.ownerProof)){port.postMessage({version:1,error:'No se pudo autorizar la lectura local.',status:403});return;}
+ if(!await ownerAllowed(m.ownerProof,client.id)){port.postMessage({version:1,error:'No se pudo autorizar la lectura local.',status:403});return;}
  if(m.type==='revalidate'){
  if(typeof m.requestId!=='string'||!/^[a-f0-9-]{36}$/.test(m.requestId))return;
  if(!fatal()){
   const observed=epoch;await revalidate();
-  if(!await ownerAllowed(m.ownerProof)||epoch!==observed)throw new Error('storage-unavailable');
+  if(!await ownerAllowed(m.ownerProof,client.id)||epoch!==observed)throw new Error('storage-unavailable');
  }
  port.postMessage({protocol:PROTOCOL,version:1,type:'revalidated',requestId:m.requestId,state:lifecycle??(schemaNotReady?'schema-not-ready':'ready')});return;
  }
  const ids=m.assetIds as unknown;
  if(!Array.isArray(ids)||ids.length>1000||ids.some(id=>typeof id!=='string'||!/^(fixture-[ABC]|[a-f0-9-]{36})$/.test(id)))throw new Error('invalid-request');
  check();db=await openDatabase();check();
- if(!await ownerAllowed(m.ownerProof))throw new Error('owner-required');check();
+ if(!await ownerAllowed(m.ownerProof,client.id))throw new Error('owner-required');check();
  const generation=crypto.randomUUID();const tokens=ids.map(()=>crypto.randomUUID());
  const tx=admittedTransaction(db,'tickets','readwrite');const done=committed(tx);const store=tx.objectStore('tickets');
  const cursor=store.openCursor();cursor.onsuccess=()=>{const c=cursor.result;if(c){if((c.value as Ticket).version!==2&&(c.value as Ticket).owner===client.id&&(c.value as Ticket).generation!==generation)c.delete();c.continue();}};
  ids.forEach((assetId,i)=>store.put({assetId,namespace:'local',owner:client.id,generation,ownerProof:m.ownerProof} satisfies Ticket,tokens[i]));
- await done;check();if(!await ownerAllowed(m.ownerProof))throw new Error('owner-required');check();
+ await done;check();if(!await ownerAllowed(m.ownerProof,client.id))throw new Error('owner-required');check();
  port.postMessage({version:1,tokens});
  }catch{
  tell(client);
@@ -145,13 +145,13 @@ async function physicalSources(source:Client,port:MessagePort,value:unknown):Pro
  current();
  // Release may run after the proof lock was dropped: exact stored proof + client
  // + request + token identify only that resource. It grants no media authority.
- if(m.type==='pinned-local-sources'&&!await ownerAllowed(m.ownerProof)){cause='owner-unavailable';respondFailure();return;}
+ if(m.type==='pinned-local-sources'&&!await ownerAllowed(m.ownerProof,client.id)){cause='owner-unavailable';respondFailure();return;}
  current();db=await openDatabase();current();
  const result=await ticketTransaction(db,m,client.id,current);
  if(result){cause=result;respondFailure();return;}
  current();
  if(m.type==='pinned-local-sources'){
- if(!await ownerAllowed(m.ownerProof)){cause='owner-unavailable';respondFailure();return;}current();
+ if(!await ownerAllowed(m.ownerProof,client.id)){cause='owner-unavailable';respondFailure();return;}current();
  port.postMessage({version:1,type:m.type,requestId:m.requestId,tokens:m.tokens,assets:m.expected});
  }else port.postMessage({version:1,type:m.type,requestId:m.requestId,released:true});
  }catch{if(client)tell(client);respondFailure();}
@@ -291,9 +291,7 @@ async function media(event: FetchEvent): Promise<Response> {
   if (!ticket || ticket.namespace !== 'local' || (!event.clientId || event.clientId !== ticket.owner)) return fail(403);
   current();const owner = await self.clients.get(ticket.owner);
   if (!owner || new URL(owner.url).origin !== self.location.origin) return fail(403);
-  const locks = await self.navigator.locks.query();
-  const proof = locks.held?.find(lock => lock.name === ticket.ownerProof);
-  if (!proof || !locks.held?.some(lock => lock.name === 'pulso-web:local:playback' && lock.clientId === proof.clientId)) return fail(403);
+  if(!await ownerAllowed(ticket.ownerProof,event.clientId))return fail(403);
   if(ticket.version!==undefined&&ticket.version!==2||ticket.version!==2&&Object.hasOwn(ticket,'asset'))return fail(403);
   const pinned=ticket.version===2?copySourceAsset(ticket.asset):null;
   if(ticket.version===2&&(!pinned||pinned.id!==ticket.assetId||!sourceUUID(ticket.generation)||!sourceProof(ticket.ownerProof)))return fail(403);
@@ -319,7 +317,7 @@ async function media(event: FetchEvent): Promise<Response> {
     let reader:Awaited<ReturnType<typeof openAssetReader>>;
     try{reader=await openAssetReader(asset,!pinned,{signal:readerAbort.signal,database:db});}catch(error){const verification=verificationFailure(error,asset.backend);return verification.state==='unknown'?fail(503):invalid();}
     readerRelease=()=>reader.release();current();
-    if(!await ownerAllowed(ticket.ownerProof))return fail(403);
+    if(!await ownerAllowed(ticket.ownerProof,event.clientId))return fail(403);
     current();
     if(pinned){const actual=copySourceAsset(await readRecordFrom<unknown>(db,'assets',pinned.id));current();if(!actual||!sameSourceAsset(actual,pinned))return invalid();}
     rememberVerified(key,proof);
@@ -375,7 +373,7 @@ self.addEventListener('fetch', event => {
     event.respondWith(freshShellDocument(event.request,async()=> cachedAppDocument(await caches.open(SHELL),url.pathname,FILES)));return;
   }
   if (event.request.method === 'GET' && FILES.includes(url.pathname)) {
-    event.respondWith(caches.open(SHELL).then(async cache => {const cached=await cache.match(url.pathname,{ignoreVary:true});return cached?cachedShellResponse(cached):fetch(event.request);}));
+    event.respondWith(caches.open(SHELL).then(cache=>cache.match(url.pathname,{ignoreVary:true})).catch(()=>undefined).then(cached=>cached?cachedShellResponse(cached):fetch(event.request)));
   }
 });
 declare const SHELL_FILES: string[];

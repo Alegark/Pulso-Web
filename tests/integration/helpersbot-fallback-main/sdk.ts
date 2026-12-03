@@ -91,11 +91,10 @@ export async function openTemporaryTelegram(_identity:unknown,lifetime:AbortSign
  let persistentLease='';
  return {
   async restore(s:AbortSignal){current(s);const config=await event('synthetic-restore-NOT-REAL');current(s);const saved=await loadTelegramSession();if(!saved)return false;persistentLease=saved.lease;if(config.mode==='persist-network')throw Error('synthetic-network');if(config.mode==='persist-revoked'){await clearTelegramSessionLease(persistentLease);throw Error('session-expired');}binding={accountRef:crypto.randomUUID(),accountEpoch:1};return true;},
-  async forgetSavedAuthorization(s:AbortSignal){current(s);if(persistentLease)await clearTelegramSessionLease(persistentLease);current(s);},
   async begin(_phone:string,s:AbortSignal){current(s);await event('synthetic-begin');return 'app' as const;},
   async code(_phone:string,_code:string,s:AbortSignal){current(s);throw {errorMessage:'SESSION_PASSWORD_NEEDED'};},
   async password(_password:string,s:AbortSignal){current(s);const config=await event('synthetic-positive-auth-NOT-REAL');realPoll=!!config.realPoll;current(s);if(config.persistSession){persistentLease=await sessionLease();if(!await saveTelegramSession(persistentLease,'MUSIC_FLOW_SYNTHETIC_AUTH_ONLY'))throw Error('session-storage');}binding={accountRef:crypto.randomUUID(),accountEpoch:1};},
-  async logout(s:AbortSignal){current(s);if(search&&!await search.quiesce()||bots&&!await bots.quiesce()||sources&&!await sources.quiesce())throw Error('synthetic logout unsettled');await event('synthetic-logout');await close();},
+  async logout(s:AbortSignal){current(s);if(search&&!await search.quiesce()||bots&&!await bots.quiesce()||sources&&!await sources.quiesce())throw Error('synthetic logout unsettled');await event('synthetic-logout');if(persistentLease)await clearTelegramSessionLease(persistentLease);await close();},
   close,getAccountCooldown,getAccountBinding:()=>closed?null:binding,
   createBotProviders(sessionId:string){if(!binding||closed)throw Error('No synthetic binding');return bots??=createBotProvidersDriver(binding,sessionId,{invalidateSession,resolveIdentity:(username,s)=>call({_:'contacts.resolveUsername',username},{abortSignal:s,timeout:15000,maxRetryCount:0,floodSleepThreshold:0})});},
   createSources(sessionId:string){if(!binding||closed)throw Error('No synthetic binding');return sources??=createSourcesDriver(binding,sessionId,{invalidateSession,getDialogs:(r,s)=>call({_:'messages.getDialogs',...r},{abortSignal:s,timeout:15000,maxRetryCount:0,floodSleepThreshold:0})});},

@@ -1,4 +1,5 @@
 import {admittedTransaction,openDatabase,openExistingDatabase,closeDatabase,request,readRecord} from '../storage/database';
+import {LibraryRevisionRegression} from './library-sync';
 import {transactionDone} from '../storage/transaction-done';
 import {WRITER_LOCK} from '../storage/asset-reader';
 import {validImportOperation,type ImportOperation} from '../storage/import-operations';
@@ -63,7 +64,13 @@ export async function applyAccountLibrary(accountId:string,sent:AccountLibraryDo
  cloud=validateAccountLibrary(cloud);
  return write(current,async tx=>{
   let changed=false;
-  const active=await request(tx.objectStore('settings').get(ACTIVE_LIBRARY_ACCOUNT));if(active!==accountId)throw Error('account-changed');
+  const settings=tx.objectStore('settings');
+  const active=await request(settings.get(ACTIVE_LIBRARY_ACCOUNT));if(active!==accountId)throw Error('account-changed');
+  const persistedRevision=await readAccountLibraryRevisionFrom(settings,accountId);
+  if(persistedRevision!==null){
+   if(remoteRevision===null)throw new LibraryRevisionRegression('empty-remote-regression');
+   if(validRevision(remoteRevision)&&remoteRevision<persistedRevision)throw new LibraryRevisionRegression('stale-revision');
+  }
   const latest=await snapshot(tx,accountId),merged=mergeAccountLibraries(sent,latest,cloud);
   const rows=await request<Track[]>(tx.objectStore('tracks').getAll()),lists=await request<Playlist[]>(tx.objectStore('playlists').getAll()),trackById=new Map(rows.map(t=>[t.id,t])),listById=new Map(lists.map(p=>[p.id,p]));
   const ids=new Set(merged.tracks.map(t=>t.id)),listIds=new Set(merged.playlists.map(p=>p.id));

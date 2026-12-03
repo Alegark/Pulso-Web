@@ -5,7 +5,7 @@ export interface Entry { id: string; trackId: string; title: string; src: string
 export type PlayerFailureCode = 'autoplay-denied'|'media-aborted'|'media-network'|'media-decode'|'media-unsupported'|'media-unknown'|'unknown';
 export type FailureObserver = (phase:'play'|'read') => ((code:PlayerFailureCode)=>void)|undefined;
 export type State = 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'error';
-export type PlayerChange = 'state' | 'progress';
+export type PlayerChange = 'state' | 'progress' | 'pause';
 export interface Media {
   readonly error?: {readonly code:number}|null;
   src: string; currentTime: number; duration: number; ended: boolean;
@@ -71,7 +71,7 @@ export class Player {
   }
   private get allowed() { return !this.inserting && !this.suspended && this.admitted(); }
   subscribe = (fn: (change:PlayerChange) => void) => { this.subscribers.add(fn); return () => { this.subscribers.delete(fn); }; };
-  private emit(change:PlayerChange='state') { this.subscribers.forEach(fn => fn(change)); }
+  private emit(change:PlayerChange='state') { for(const fn of this.subscribers){try{fn(change);}catch{/* An observer cannot roll back player state. */}} }
   get current() { return this.entries[this.index]; }
   setQueue(entries: Entry[]) {
     if (this.inserting || !this.admitted()) return; this.suspended = false;
@@ -241,7 +241,11 @@ export class Player {
     if(warm?.state==='pending')this.adoptedPrewarm=warm;
     this.recovery=recovery;
     this.rejectedEntries.delete(entry.id);
-    const src=warm?.url??this.selectionUrl(entry.src),sameSrc=this.audio.src===src;
+    const url=warm?.url??this.selectionUrl(entry.src);
+    const base=globalThis.document?.baseURI??globalThis.location?.href;
+    let src=url;
+    if(base)try{src=new URL(url,base).href;}catch{/* The media element reports invalid URLs. */}
+    const sameSrc=this.audio.src===src;
     this.selectedSource=src;
     this.playRequested=autoplay;
     this.state='loading';
@@ -369,7 +373,7 @@ export class Player {
       if(recovery)recovery.playingCall=false;
     }
   }
-  pause() { if(this.inserting)return; this.cancelPrewarm();this.adoptedPrewarm?.controller.abort();this.adoptedPrewarm=null;this.clearWatchdog();this.recovery=null;this.deferredEnd=null;this.playRequested=false; this.audio.pause(); this.state = 'paused'; this.emit(); }
+  pause() { if(this.inserting)return; this.cancelPrewarm();this.adoptedPrewarm?.controller.abort();this.adoptedPrewarm=null;this.clearWatchdog();this.recovery=null;this.deferredEnd=null;this.playRequested=false; this.audio.pause(); this.state = 'paused'; this.emit('pause'); }
   following(excluded?:ReadonlySet<string>) {
     const order=this.shuffleOrder??this.entries.map(e=>e.id);const position=order.indexOf(this.current?.id??'');
     const canPlay=(id:string)=>!this.rejectedEntries.has(id)&&!excluded?.has(id);

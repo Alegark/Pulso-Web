@@ -14,6 +14,12 @@ export interface CodeResend {readonly delivery:'sms'|'call';readonly availableAt
 export interface SessionState {phase:SessionPhase;error:SessionError|null;retryAt:number|null;delivery:Delivery|null;codeResend?:CodeResend|null}
 export interface SessionCommand {version:2;session:string;request:string;type:'begin'|'qr-begin'|'qr-check'|'restore'|'forget'|'code'|'resend'|'password'|'logout';value:string}
 export interface ConnectionCommand {protocol:'pulso-telegram-connection';version:1;session:string;type:'suspend'|'warm'}
+export interface ConnectionClosed {protocol:'pulso-telegram-connection';version:1;session:string;type:'closed'}
+export function isConnectionClosed(value:unknown,session:string):value is ConnectionClosed{
+ try{
+  return record(value,['protocol','version','session','type'])&&value.protocol==='pulso-telegram-connection'&&value.version===1&&value.type==='closed'&&uuid(value.session)&&value.session===session;
+ }catch{return false;}
+}
 export function parseConnectionCommand(value:unknown):ConnectionCommand|null {
  try{
   if(!record(value,['protocol','version','session','type'])||value.protocol!=='pulso-telegram-connection'||value.version!==1||!uuid(value.session)||value.type!=='suspend'&&value.type!=='warm')return null;

@@ -21,7 +21,7 @@ class LibrarySyncHttpError extends Error {
  readonly status:number;
  constructor(status:number){super('library-http');this.status=status;}
 }
-class LibraryRevisionRegression extends Error {
+export class LibraryRevisionRegression extends Error {
  readonly reason:'empty-remote-regression'|'stale-revision';
  constructor(reason:LibraryRevisionRegression['reason']){super(reason);this.reason=reason;}
 }

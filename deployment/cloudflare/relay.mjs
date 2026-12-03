@@ -58,6 +58,9 @@ export class CatalogRelay{
     const delay=Math.max(0,this.last+this.spacing-this.clock());if(delay)await Promise.race([this.sleep(delay),expired]);if(abort.signal.aborted)throw new RelayError(504);
     if(this.cooldown>this.clock())throw new RelayError(429,String(Math.ceil((this.cooldown-this.clock())/1000)));
     this.last=this.clock();await Promise.race([this.checkpoint({last:this.last,cooldown:this.cooldown}),expired]);
+    if(abort.signal.aborted)throw new RelayError(504);
+    // Live callers space their fetch starts even when the durable reservation was slow.
+    this.last=this.clock();
    }finally{release();}}
    if(abort.signal.aborted)throw new RelayError(504);
    const r=await this.fetcher(url,{method:'GET',redirect:'manual',credentials:'omit',signal:abort.signal,headers:{Accept:image?'image/png,image/jpeg,image/webp':'application/json','User-Agent':this.userAgent}});
