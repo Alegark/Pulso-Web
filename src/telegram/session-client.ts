@@ -402,7 +402,7 @@ export class TelegramSessionClient {
   const pending=this.pending;if(!pending){this.stop('protocol');return;}
   if(!this.current()){this.stop('cancelled');return;}
   const reply=parseSessionReply(raw,this.session,pending.request);if(!reply){this.stop('protocol');return;}
-  if(pending.type==='logout'&&reply.phase!=='disconnected'&&!(reply.phase==='error'&&reply.error==='logout-unconfirmed')){this.stop('logout-unconfirmed');return;}
+  if(pending.type==='logout'&&reply.phase!=='disconnected'&&!(reply.phase==='error'&&(reply.error==='logout-unconfirmed'||reply.error==='logout-local-cleanup'))){this.stop('logout-unconfirmed');return;}
   if(reply.phase==='qr'&&pending.type!=='qr-begin'&&pending.type!=='qr-check'){this.stop('protocol');return;}
   if((pending.type==='qr-begin'||pending.type==='qr-check')&&!['qr','connected','password','error'].includes(reply.phase)){this.stop('protocol');return;}
   this.#qrChallenge=reply.phase==='qr'?reply.qr??null:null;

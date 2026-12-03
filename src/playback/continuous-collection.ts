@@ -32,7 +32,12 @@ export function createContinuousCollectionController(host:ContinuousPrefetchHost
  const resolve=(slot:CollectionSlot)=>resolved.get(slot.slotKey)??host.resolveSlotTrackId(slot);
  let retryTimer:ReturnType<typeof setTimeout>|null=null,retryCount=0;
  const resetRetry=()=>{if(retryTimer!==null)clearTimeout(retryTimer);retryTimer=null;retryCount=0;};
- const cancel=()=>{pendingPauseEvent=false;resetRetry();flight?.abort();flight=null;flightOrigin=null;if(context)context.prefetchingSlotKey=null;waiting=false;waitingOrigin=null;emit(null,null);};
+ const cancel=(keepInsertion=false)=>{
+  pendingPauseEvent=false;resetRetry();waiting=false;waitingOrigin=null;
+  // A new Next gesture can still use the insertion already submitted by this flight.
+  if(!keepInsertion||!inserting||inserting!==flight){flight?.abort();flight=null;flightOrigin=null;if(context)context.prefetchingSlotKey=null;}
+  emit(null,null);
+ };
  const clear=()=>{cancel();context=null;resolved.clear();};
  const pending=()=>{if(!context)return null;const snapshot=host.getPlayerSnapshot();context.repeat=snapshot.repeat;return nextPendingSlot(context,snapshot.currentTrackId,resolve,host.isTrackAvailable,snapshot.entryTrackIds);};
  const retry=(ctx:CollectionContext)=>{if(!waiting||retryTimer!==null)return;if(retryCount>=10){resetRetry();waiting=false;waitingOrigin=null;pendingPauseEvent=false;emit(null,'No se pudo preparar la siguiente canción.');return;}retryCount++;retryTimer=setTimeout(()=>{retryTimer=null;if(!waiting||context!==ctx||host.getPlayerSnapshot().queueEpoch!==ctx.queueEpoch){resetRetry();return;}void run();},100);};
@@ -69,9 +74,9 @@ export function createContinuousCollectionController(host:ContinuousPrefetchHost
  };
  return {
   activate(input:{queueEpoch:number;kind:'album'|'playlist'|'collection';slots:readonly CollectionSlot[]}){clear();context={...input,failedSlots:new Set(),remoteBlocked:false,prefetchingSlotKey:null,repeat:'off'};},
-  observePlayer(change:PlayerChange){if(!context)return;const s=host.getPlayerSnapshot();if(s.queueEpoch!==context.queueEpoch||s.shuffled||!s.currentTrackId){clear();return;}if((flight&&flightOrigin!==s.currentTrackId)||(waiting&&waitingOrigin!==s.currentTrackId)){cancel();return;}if(change==='pause'&&!suppressPause){cancel();return;}if(change==='state'&&s.state==='paused'&&!suppressPause&&!(inserting&&inserting===flight)){if(pendingPauseEvent){pendingPauseEvent=false;return;}cancel();return;}if(change==='state'&&s.state==='ended'&&!s.hasFollowingInQueue&&s.repeat!=='one'){if(flight||pending()){waiting=true;waitingOrigin=s.currentTrackId;emit('Preparando siguiente canción…',null);void run();}return;}if(shouldTriggerPrefetch(s)&&!context.remoteBlocked)void run();},
+  observePlayer(change:PlayerChange){if(!context)return;const s=host.getPlayerSnapshot();if(s.queueEpoch!==context.queueEpoch||s.shuffled||!s.currentTrackId){clear();return;}if((flight&&flightOrigin!==s.currentTrackId)||(waiting&&waitingOrigin!==s.currentTrackId)){cancel();return;}if(change==='pause'&&!suppressPause){cancel(true);return;}if(change==='state'&&s.state==='paused'&&!suppressPause&&!(inserting&&inserting===flight)){if(pendingPauseEvent){pendingPauseEvent=false;return;}cancel();return;}if(change==='state'&&s.state==='ended'&&!s.hasFollowingInQueue&&s.repeat!=='one'){if(flight||pending()){waiting=true;waitingOrigin=s.currentTrackId;emit('Preparando siguiente canción…',null);void run();}return;}if(shouldTriggerPrefetch(s)&&!context.remoteBlocked)void run();},
   hasNextPending(){return !!flight||!!pending();},
   requestNextPending(){if(!context||(!flight&&!pending()))return false;pendingPauseEvent=host.getPlayerSnapshot().state==='playing';suppressPause=true;try{host.pauseCurrent();}finally{suppressPause=false;}waiting=true;waitingOrigin=host.getPlayerSnapshot().currentTrackId;context.remoteBlocked=false;emit('Preparando siguiente canción…',null);void run();return true;},
-  cancelPrefetch:cancel,clear,
+  cancelPrefetch:()=>cancel(true),clear,
  };
 }

@@ -6,7 +6,7 @@ import {record,uuid} from './auth-protocol';
 import {parseBotRows,type BotProviderRow} from './bot-providers-protocol';
 import {parseQrLoginChallenge,type QrLoginChallenge} from './qr-login-protocol';
 export const sessionPhases=['disconnected','restoring','sending-code','code','qr','password','authorizing','connected','disconnecting','error'] as const;
-export const sessionErrors=['configuration','api-invalid','api-restricted','phone-invalid','code-invalid','code-expired','qr-expired','password-invalid','rate-limit','network','unsupported','cancelled','timeout','protocol','logout-unconfirmed','logout-storage-unconfirmed','session-storage','session-expired','internal'] as const;
+export const sessionErrors=['configuration','api-invalid','api-restricted','phone-invalid','code-invalid','code-expired','qr-expired','password-invalid','rate-limit','network','unsupported','cancelled','timeout','protocol','logout-unconfirmed','logout-local-cleanup','session-storage','session-expired','internal'] as const;
 export type SessionPhase=typeof sessionPhases[number];
 export type SessionError=typeof sessionErrors[number];
 export type Delivery='app'|'sms'|'call'|'email';
@@ -80,7 +80,7 @@ export const sessionErrorText:Record<SessionError,string>={
  timeout:'La operación no terminó a tiempo. Si el formulario sigue abierto, puedes volver a intentarlo.',
  protocol:'No se pudo validar la respuesta de la conexión. Se cerró el acceso local.',
  'logout-unconfirmed':'No se confirmó la revocación remota. La sesión guardada se conserva. Revisa Telegram → Ajustes → Dispositivos.',
- 'logout-storage-unconfirmed':'No se confirmó el cierre ni la eliminación de la sesión guardada. Elimina la sesión guardada en Pulso y revisa Telegram → Ajustes → Dispositivos.',
+ 'logout-local-cleanup':'Telegram confirmó la revocación. Falta eliminar la sesión guardada en este navegador.',
  'session-storage':'No se pudo leer, guardar o eliminar la sesión de Telegram en este navegador. Comprueba el almacenamiento antes de volver a intentarlo.',
  'session-expired':'Telegram revocó o caducó la sesión guardada. Inicia sesión de nuevo.',
  internal:'No se pudo completar este paso de acceso.',

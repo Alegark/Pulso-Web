@@ -146,7 +146,11 @@ self.onmessage=event=>{
     if(search){const settled=await search.quiesce();if(searchFlight)await searchFlight;if(searchControl)await searchControl;if(abort.signal.aborted)return;if(!settled||!client?.getAccountBinding()){phase='error';reply(command,'logout-unconfirmed');closeLocal();return;}}
     if(bots){const settled=await bots.quiesce();if(botFlight)await botFlight;if(botControl)await botControl;if(!settled||!client?.getAccountBinding()){phase='error';reply(command,'logout-unconfirmed');closeLocal();return;}}
     if(page){const settled=await sources!.quiesce();await page;if(!settled||!client?.getAccountBinding()){phase='error';reply(command,'logout-unconfirmed');closeLocal();return;}}
-    await client!.logout(abort.signal);client=undefined;phone='';phase='disconnected';reply(command);self.close();return;
+    const result=await client!.logout(abort.signal);phone='';
+    if(result==='local-cleanup-pending'){
+     phase='error';reply(command,'logout-local-cleanup');closeLocal();return;
+    }
+    client=undefined;phase='disconnected';reply(command);self.close();return;
    }
    if(command.type==='qr-begin'||command.type==='qr-check'){
     const ready=command.type==='qr-begin'?await open():client!;refreshCooldown();
@@ -187,7 +191,7 @@ self.onmessage=event=>{
    if(command.type==='qr-check'&&safe.error==='rate-limit'&&qrChallenge){phase='qr';reply(command,safe.error,safe.retryAt);return;}
    const retryable=confirmingAuth&&(safe.error==='network'||safe.error==='timeout')||command.type==='code'&&safe.error==='code-invalid'||command.type==='password'&&safe.error==='password-invalid'||(command.type==='code'||command.type==='resend'||command.type==='password')&&safe.error==='rate-limit';
    if(retryable){phase=command.type==='password'?'password':'code';reply(command,safe.error,safe.retryAt);return;}
-   phase='error';phone='';reply(command,command.type==='logout'&&safe.error!=='session-storage'?'logout-unconfirmed':safe.error,safe.retryAt);
+   phase='error';phone='';reply(command,command.type==='logout'?'logout-unconfirmed':safe.error,safe.retryAt);
    abort.abort();await client?.close().catch(()=>{});self.close();
   }finally{active=false;}
  })();

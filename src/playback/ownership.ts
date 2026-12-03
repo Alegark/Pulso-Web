@@ -205,7 +205,8 @@ export class Ownership {
           const result=await recheck;
           if(this.transferRecheck===recheck)this.transferRecheck=undefined;
           if(intent!==this.intent||this.pending!==requestId&&result!=='acquired')return;
-          this.outcome=result==='occupied'?'refused':result;
+          this.outcome=result==='occupied'?'pending':result;
+          if(result==='failed')this.pending=null;
           this.notify();
         },transferReplyMs);
       }

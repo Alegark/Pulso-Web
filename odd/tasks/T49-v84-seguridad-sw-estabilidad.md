@@ -32,10 +32,10 @@
 | :--- | :--- | :--- | :--- |
 | `T49-U1` | Unitaria | Rechazo de emisión sin vínculo, lectura con identificadores distintos, recuperación de IDB y tolerancia a fallos de caché | PASS local (2/2) |
 | `T49-U2` | Unitaria | Timeout del cuerpo con fallback a caché y reconstrucción de HTML gzip con estado, tipo y CSP conservados | PASS local (2/2) |
-| `T49-U3` | Unitaria | Pausa real con `Player.pause()`, reanudación rápida sin duplicados, URLs relativas, excepción de suscriptor y respuestas de transferencia ausente o tardía | PASS local (5/5) |
-| `T49-U4` | Unitaria | Aviso de suspensión fallida y lease conservado en cierre remoto denegado o interrumpido. Borrado tras confirmación remota | PASS local (1/1, cuatro escenarios) |
-| `T49-U5` | Unitaria | Limpieza tras `signOut`, recibo tardío de recuperación después de A→B y A→B→A, revisión protegida por `WRITER_LOCK` | PASS local (3/3) |
-| `T49-S1` | Servidor / Cloudflare | Separación desde el inicio real en la instancia activa y reserva durable tras recrear el relay con un checkpoint lento | PASS local (2/2), servidor 91/91 y build Cloudflare de 55 archivos |
+| `T49-U3` | Unitaria | Pausa y reanudación sin duplicados, Siguiente durante la inserción diferida, URLs relativas y excepción de suscriptor. Tras cinco segundos con el lock ocupado, un acuse tardío completa la solicitud original de Play | PASS local (6/6, Ronda 5) |
+| `T49-U4` | Unitaria | Aviso de suspensión fallida, lease conservado ante cierre remoto denegado o interrumpido, borrado tras confirmación y aviso de limpieza local pendiente tras revocación remota confirmada | PASS local (1/1, cinco escenarios, Ronda 5) |
+| `T49-U5` | Unitaria | Limpieza tras `signOut`, apertura y escaneo de B al cambiar durante el escaneo de A, bloqueo recalculado para A con un recibo tardío después de A→B→A, revisión protegida por `WRITER_LOCK` | PASS local (4/4, Ronda 5) |
+| `T49-S1` | Servidor / Cloudflare | Espaciado desde el inicio real en la instancia activa y HTTP 200 del coordinador tras recrear el relay con un checkpoint real de 950 ms y separar los inicios al menos 1.100 ms | PASS local (2/2, Ronda 5), servidor 91/91 y build Cloudflare de 55 archivos |
 | `T49-B1` | Navegador (Chromium + WebKit) | Matriz general, ticket autorizado y reproducción efectiva, rechazo de otra pestaña, rangos IDB y OPFS | Chromium 14/16 en corrida completa y 2/2 en repetición aislada. WebKit 16/16 en corrida completa. Tickets 2/2 y rangos 4/4 |
 | `T49-CF1` | Cloudflare vivo (HTTPS) | Verificación post-publicación: despliegue 100 %, bindings/reglas conservados vía Cloudflare MCP, 52 rutas HTTPS y Chromium escritorio/móvil sin errores | PENDIENTE |
 | `A1–E1` | iPhone físico (propietario) | 16 pruebas de `docs/guides/IPHONE-ACEPTACION.md` | PENDIENTES / NO EJECUTADAS |
@@ -56,3 +56,10 @@
 - `check-v84-sw-ticket-auth.mjs` pasó en Chromium y WebKit (2/2). El titular obtuvo un ticket, leyó su rango y reprodujo el WAV sintético. Otra pestaña conocía la prueba y el identificador de lock, pero no vinculó su cliente y recibió 403 al solicitar tickets y al leer el del titular. `check-sw-media-ranges.mjs` pasó 4/4 con ambos backends y motores.
 - La instancia activa de MusicBrainz separó los inicios 1.100 ms tras un checkpoint inicial de 950 ms. Una instancia recreada aplica la cota durable conservadora del plazo de despacho, con al menos 1.100 ms desde el primer inicio.
 - `T49-CF1` sigue PENDIENTE. Las 16 pruebas físicas `A1–E1` siguen PENDIENTES / NO EJECUTADAS.
+
+## Ronda 5 · 2026-12-03
+
+- `npm run check` PASS con tipos, lint, 1.235/1.235 unitarias, 91/91 de servidor y 10/10 Python. La ejecución focal pasó 57/57, incluidos los 16 casos etiquetados de T49.
+- `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` y `git diff --check` PASS. El build de Cloudflare generó 55 archivos candidatos.
+- La segunda instancia del relay espera la reserva heredada con un presupuesto separado para esa espera. El coordinador devolvió HTTP 200 tras un checkpoint real de 950 ms y los dos fetches respetaron el mínimo de 1.100 ms entre inicios.
+- `T49-CF1` sigue PENDIENTE y las 16 pruebas físicas `A1–E1` siguen PENDIENTES / NO EJECUTADAS. La evidencia de `T49-B1` corresponde a la Ronda 3. Ronda local sin publicación, PR ni sincronización de Engram.

@@ -27,7 +27,7 @@ export function upstream(path,query){
 }
 export class CatalogRelay{
  constructor({fetcher=(...args)=>fetch(...args),clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),spacing=3100,timeout=10000,checkpoint=async()=>{},initial={},clientSlots=new Map(),resolver=upstream,userAgent='Pulso-Web prototype'}={}){
-  Object.assign(this,{fetcher,clock,sleep,spacing,timeout,checkpoint,clientSlots,resolver,userAgent});this.last=initial.last??0;this.reservedUntil=this.last;this.cooldown=initial.cooldown??0;this.cache=new Map();this.inflight=new Map();this.tail=Promise.resolve();this.cacheBytes=0;
+  Object.assign(this,{fetcher,clock,sleep,spacing,timeout,checkpoint,clientSlots,resolver,userAgent});this.last=initial.last??0;this.reservedUntil=this.last;this.recoveredUntil=initial.last?this.last+spacing:0;this.cooldown=initial.cooldown??0;this.cache=new Map();this.inflight=new Map();this.tail=Promise.resolve();this.cacheBytes=0;
  }
  async get(path,query,client=null){
   const target=this.resolver(path,query),key=target.url,hit=this.cache.get(key);
@@ -50,7 +50,9 @@ export class CatalogRelay{
   });return work;
  }
  load({url,image}){
-  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),this.timeout);
+  // Honor the inherited reservation before charging the normal request budget.
+  const recoveryDelay=image?0:Math.max(0,this.recoveredUntil-this.clock());
+  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),this.timeout+recoveryDelay);
   let stop;const expired=new Promise((_,reject)=>{stop=()=>reject(new RelayError(504));abort.signal.addEventListener('abort',stop,{once:true});});
   const task=(async()=>{
    if(!image){const previous=this.tail;let release;const gate=new Promise(r=>{release=r;});this.tail=Promise.allSettled([previous,gate]).then(()=>{});try{

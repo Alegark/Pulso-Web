@@ -32,7 +32,7 @@ export interface TemporaryTelegramDriver {
  checkQr?(signal:AbortSignal):Promise<QrLoginChallenge|null>;
  code(phone:string,challengeCode:string,signal:AbortSignal):Promise<void>;
  password(password:string,signal:AbortSignal):Promise<void>;
- logout(signal:AbortSignal):Promise<void>;
+ logout(signal:AbortSignal):Promise<void|'local-cleanup-pending'>;
  close():Promise<void>;
  suspendConnection?():Promise<void>;
  warmConnection?():void;
@@ -171,7 +171,7 @@ export async function openTemporaryTelegram(identity:TelegramApiIdentity,signal:
   },
   async code(_number:string,code:string,abort:AbortSignal){current(abort);if(!phone||!challenge)throw Error('unsupported');const user=await signIn(client,{phone,phoneCodeHash:challenge,phoneCode:code,abortSignal:abort});current(abort);await persist(abort);authorized(user);},
   async password(value:string,abort:AbortSignal){current(abort);const user=await checkPassword(client,{password:value,abortSignal:abort});current(abort);await persist(abort);authorized(user);},
-  async logout(abort:AbortSignal){current(abort);if(botSearch){const settled=await botSearch.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}if(botProviders){const settled=await botProviders.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}if(sources){const settled=await sources.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}await client.call({_: 'auth.logOut'},{abortSignal:abort});await clearTelegramSessionLease(lease);persisted=false;current(abort);await close();},
+  async logout(abort:AbortSignal){current(abort);if(botSearch){const settled=await botSearch.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}if(botProviders){const settled=await botProviders.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}if(sources){const settled=await sources.quiesce();current(abort);if(!settled)throw Error('logout-unconfirmed');}await client.call({_: 'auth.logOut'},{abortSignal:abort});try{await clearTelegramSessionLease(lease);}catch{return 'local-cleanup-pending';}persisted=false;await close().catch(()=>{});},
   getAccountBinding(){return closed||signal.aborted?null:binding;},
   getVaultGeneration(){return !closed&&!signal.aborted&&binding&&persisted?lease:null;},
   getAccountCooldown,

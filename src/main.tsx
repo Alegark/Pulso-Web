@@ -224,18 +224,21 @@ const observeControl:AdvanceTrace=code=>{
   queueMicrotask(()=>{if(control.state==='sin-control')revokePlaybackScope();});
  }
 };
+let libraryOpening:symbol|null=null;
 const control=new Ownership(()=>{
  const gained=!owner&&control.owner;
  owner=control.owner;
  if(gained)queueMicrotask(()=>player.resumeAfterInterruption('control'));
  if(control.state==='sin-control'&&startupStatus==='Abriendo biblioteca…')startupStatus='Otra pestaña tiene el control. Solicítalo o comprueba si está disponible. Para pilotos, muestras o versiones antiguas, cierra esa entrada.';
  emit();
-},async()=>{
+},openLibrary,undefined,{prepare:prepareRelease,blocked:()=>databaseState!=='ready'||releaseBlocked()},observeControl);
+async function openLibrary(){
  if(!accountAvailable()){control.activity.close();return;}
  startupQueueAttempt=null;deferredQueueRestore=null;startupStatus='Abriendo biblioteca…';
  ++scopeId;diagnostics.resetScope();copyRemovalPending=true;copyRemovalStartup=null;metadataRescanBlocked=true;control.activity.block('metadata-rescan',true);
  if(databaseState!=='ready'){if(databaseReloadRequired())control.activity.invalidate();return;}
  suspendedSnapshot=undefined;configuring=true;player.suspend();sourceProtection.invalidateScope();player.setQueue([]);configuring=false;installMediaSession();const opening=control.activity.begin();const auth=accountEpoch,scope=scopeId,proof=control.proof;const current=()=>auth===accountEpoch&&scope===scopeId&&proof===control.proof&&control.owner&&!!opening?.current();const diagnostic=beginDiagnostic('open-library');
+ const attempt=Symbol();libraryOpening=attempt;
  try{await sourceProtection.releaseUnused();if(!current())return;await refresh();if(!current())return;await readRemovalStartup(current);if(!current())return;if(startupStatus==='Abriendo biblioteca…')startupStatus='';
  const [raw,position]=await Promise.allSettled([readRecord<unknown>('settings','library-playback'),readRecord<unknown>('settings',queuePositionKey)]);
  if(!current())return;
@@ -258,8 +261,8 @@ const control=new Ownership(()=>{
    deferredQueueRestore={saved:withQueuePosition(normalized.snapshot,position.status==='fulfilled'?position.value:undefined),warnings:normalized.warnings,current:captureRemovalRaw()};
   }
  }
- }catch(error){if(current()){diagnostics.complete(diagnostic,localFailure(error,'open'));control.activity.block('opening',true);startupStatus='No se pudo abrir el almacenamiento. Cierra otras pestañas o reintenta recargando.';}}finally{diagnostics.finish(diagnostic);opening?.end();}if(current()){resumeStartupQueue();librarySync.nudge();emit();}
-},undefined,{prepare:prepareRelease,blocked:()=>databaseState!=='ready'||releaseBlocked()},observeControl);
+ }catch(error){if(current()){diagnostics.complete(diagnostic,localFailure(error,'open'));control.activity.block('opening',true);startupStatus='No se pudo abrir el almacenamiento. Cierra otras pestañas o reintenta recargando.';}}finally{if(libraryOpening===attempt)libraryOpening=null;diagnostics.finish(diagnostic);opening?.end();}if(current()){resumeStartupQueue();librarySync.nudge();emit();}
+}
 let databaseState:'ready'|DatabaseLifecycleState='ready';
 let databaseGeneration=0;
 const sourceProtection=createLocalCopyProtection({
@@ -493,12 +496,12 @@ async function invokeDomainWorker(kind:'recovery'|'import',exactWorker:Worker,re
  let ackTimer:ReturnType<typeof setTimeout>|undefined;
  const cancel=()=>{if(request.type==='import')try{exactWorker.postMessage({version:2,type:'cancel',operationId:request.operationId});}catch{/* Original terminal receiver remains owned. */}};
  if(request.type==='cancel')throw Error('unsupported');
- const id=request.operationId,accountId=activeAccount,auth=accountEpoch;
+ const id=request.operationId,accountId=activeAccount;
  const settle=(value:DomainSettlement)=>{
   if(value.outcome.recoveryRequired)importResponseReceipts.mark(accountId,id);
   else if(value.response&&value.outcome.status==='confirmed')importResponseReceipts.confirm(accountId,id);
   else return value;
-  if(accountId===activeAccount&&auth===accountEpoch)syncImportTransportBlock();
+  if(accountId===activeAccount)syncImportTransportBlock();
   return value;
  };
  try{
@@ -1264,6 +1267,7 @@ async function cede(){try{
 function finishTransferPlay(){
  const intent=transferPlayIntent;if(!intent||intent.scheduled)return;
  const hidden=()=>!intent.mediaSession&&document.visibilityState==='hidden';
+ // An occupied recheck can still be followed by a correlated release.
  if(intent.generation!==databaseGeneration||hidden()||['refused','cancelled','unsupported','failed'].includes(control.transferState)){transferPlayIntent=null;return;}
  if(control.transferState!=='acquired'||!control.owner||busy||startupQueueAttempt||deferredQueueRestore||copyRemovalBlocked()||queueForeignBlocked()||!control.activity.resolved)return;
  if(!player.entries.length){transferPlayIntent=null;status='Control disponible en esta pestaña. No hay una cola guardada para reproducir.';return;}
@@ -1394,7 +1398,11 @@ function accountBoundary(){
   }else control.activity.close();
  }else syncImportTransportBlock();
  if(next){
-  if(control.state==='con-control'){control.activity.reopen();installMediaSession();if(accountQueueOwner===next&&accountQueue?.entries.length){deferredQueueRestore={saved:accountQueue,warnings:[],current:captureRemovalRaw()};accountQueue=undefined;resumeStartupQueue();}void refresh(true,false).catch(()=>{});}
+  if(control.state==='con-control'){
+   control.activity.reopen();
+   if(libraryOpening||!copyRemovalStartup)void openLibrary();
+   else{installMediaSession();if(accountQueueOwner===next&&accountQueue?.entries.length){deferredQueueRestore={saved:accountQueue,warnings:[],current:captureRemovalRaw()};accountQueue=undefined;resumeStartupQueue();}void refresh(true,false).catch(()=>{});}
+  }
   else void control.acquire();
   if(!control.supported){startupStatus='Este navegador no dispone de Web Locks. Reproducción y mutaciones bloqueadas.';void refresh().catch(()=>{});}
  }
