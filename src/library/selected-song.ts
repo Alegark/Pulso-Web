@@ -57,6 +57,8 @@ export function samePendingSong(a:SongChoice,b:SongChoice):boolean {
  return !!title(a.title)&&title(a.title)===title(b.title)&&words(a.artist)===words(b.artist)&&(!edition(a.album)&&!edition(b.album)||edition(a.album)===edition(b.album));
 }
 const aliasKey=(key:string)=>['music-catalog-alias',1,key];
+const ALIAS_LIMIT=2000;
+const aliasRange=()=>IDBKeyRange.bound(['music-catalog-alias',1],['music-catalog-alias',1,[]]);
 interface Alias {version:1;key:string;trackId:string;sha256:string;bytes:number;displayArtist?:string}
 function alias(value:unknown,key:string):Alias|null {
  const r=dataRecord(value);if(!r||!['version','key','trackId','sha256','bytes'].every(k=>Object.hasOwn(r,k))||Object.keys(r).some(k=>!['version','key','trackId','sha256','bytes','displayArtist'].includes(k)))return null;
@@ -66,8 +68,8 @@ function alias(value:unknown,key:string):Alias|null {
  * is a bounded, read-only indicator aid; it does not verify or hash audio. */
 export async function readSongAliasKeys(track:Track,current:()=>boolean):Promise<ReadonlySet<string>> {
  if(!current()||!validAudioFingerprint(track.audioFingerprint))return new Set();const db=await openExistingDatabase();
- try{if(!current())return new Set();const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings'),range=IDBKeyRange.bound(['music-catalog-alias',1],['music-catalog-alias',1,[]]);
-  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,2001)),request<unknown[]>(store.getAll(range,2001))]);await done;if(!current()||keys.length>2000||keys.length!==values.length)return new Set();const out=new Set<string>();
+ try{if(!current())return new Set();const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings'),range=aliasRange();
+  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,ALIAS_LIMIT+1)),request<unknown[]>(store.getAll(range,ALIAS_LIMIT+1))]);await done;if(!current()||keys.length>ALIAS_LIMIT||keys.length!==values.length)return new Set();const out=new Set<string>();
   for(let i=0;i<keys.length;i++){const k=keys[i];if(!Array.isArray(k)||k.length!==3||typeof k[2]!=='string')continue;const a=alias(values[i],k[2]);if(a&&a.trackId===track.id&&a.sha256===track.audioFingerprint.sha256&&a.bytes===track.audioFingerprint.bytes)out.add(a.key);}return out;
  }finally{closeDatabase(db);}
 }
@@ -78,9 +80,9 @@ export async function readSongDisplayArtist(track:Track,current:()=>boolean):Pro
  try{
   if(!current())return null;
   const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings');
-  const range=IDBKeyRange.bound(['music-catalog-alias',1],['music-catalog-alias',1,[]]);
-  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,2001)),request<unknown[]>(store.getAll(range,2001))]);await done;
-  if(!current()||keys.length>2000||keys.length!==values.length)return null;
+  const range=aliasRange();
+  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,ALIAS_LIMIT+1)),request<unknown[]>(store.getAll(range,ALIAS_LIMIT+1))]);await done;
+  if(!current()||keys.length>ALIAS_LIMIT||keys.length!==values.length)return null;
   const names=new Set<string>();
   for(let i=0;i<keys.length;i++){
    const k=keys[i];if(!Array.isArray(k)||k.length!==3||typeof k[2]!=='string')continue;
@@ -105,9 +107,9 @@ export async function readSongArtworkIdentity(track:Track,current:()=>boolean):P
  try{
   if(!current())return null;
   const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings');
-  const range=IDBKeyRange.bound(['music-catalog-alias',1],['music-catalog-alias',1,[]]);
-  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,2001)),request<unknown[]>(store.getAll(range,2001))]);await done;
-  if(!current()||keys.length>2000||keys.length!==values.length)return null;
+  const range=aliasRange();
+  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,ALIAS_LIMIT+1)),request<unknown[]>(store.getAll(range,ALIAS_LIMIT+1))]);await done;
+  if(!current()||keys.length>ALIAS_LIMIT||keys.length!==values.length)return null;
   const matches=new Map<string,PlayerArtworkQuery>();
   for(let i=0;i<keys.length;i++){
    const key=keys[i];if(!Array.isArray(key)||key.length!==3||typeof key[2]!=='string')continue;
@@ -146,9 +148,9 @@ function resolveAlias(track:Track,raw:Alias,choice:SongChoice):string|null{
 
 export type SongAliases=ReadonlyMap<string,unknown>;
 export async function readSongAliasesFrom(store:IDBObjectStore):Promise<SongAliases>{
- const range=IDBKeyRange.bound(['music-catalog-alias',1],['music-catalog-alias',1,[]]);
- const [keys,values]=await Promise.all([request(store.getAllKeys(range,2001)),request(store.getAll(range,2001))]);
- if(keys.length>2000||keys.length!==values.length)throw Error('song-alias-limit');
+ const range=aliasRange();
+ const [keys,values]=await Promise.all([request(store.getAllKeys(range,ALIAS_LIMIT+1)),request(store.getAll(range,ALIAS_LIMIT+1))]);
+ if(keys.length>ALIAS_LIMIT||keys.length!==values.length)throw Error('song-alias-limit');
  const entries=new Map<string,unknown>();
  keys.forEach((key,index)=>{
   if(Array.isArray(key)&&key.length===3&&typeof key[2]==='string')entries.set(key[2],values[index]);
@@ -246,14 +248,15 @@ export async function rememberSongAlias(choice:SongChoice,trackId:string,sha256:
    const asset=track?.assetId?await request<LocalAsset|undefined>(tx.objectStore('assets').get(track.assetId)):undefined;
    if(!current()||!track||track.id!==trackId||!validAsset(asset)||asset.sha256!==sha256||asset.bytes!==bytes||track.audioFingerprint?.sha256!==sha256)throw Error('conflict');
    const displayArtist=(choice.source==='itunes'||choice.source==='musicbrainz')?choice.searchArtist:choice.source==='lrclib'?choice.artist:undefined;
-   const store=tx.objectStore('settings'),saved=alias(await request(store.get(aliasKey(key))),key);
+   const store=tx.objectStore('settings'),stored=await request(store.get(aliasKey(key))),saved=alias(stored,key);
+   const hasSpace=stored!==undefined||await request(store.count(aliasRange()))<ALIAS_LIMIT;
    const next:Alias={version:1,key,trackId,sha256,bytes,...(displayArtist?.trim()&&displayArtist.length<=300?{displayArtist:displayArtist.trim()}: {})};
    if(!current())throw Error('cancelled');
    if(!track.catalogChoice){
     const {id,source,title,artist,album,duration,searchArtist}=choice;
     tx.objectStore('tracks').put({...track,catalogChoice:{id,source,title,artist,album,duration,...(searchArtist?{searchArtist}:{})},revision:track.revision+1},track.id);
    }
-   const aliasChanged=saved?.trackId!==trackId||saved.sha256!==sha256||saved.bytes!==bytes||saved.displayArtist!==next.displayArtist;
+   const aliasChanged=hasSpace&&(saved?.trackId!==trackId||saved.sha256!==sha256||saved.bytes!==bytes||saved.displayArtist!==next.displayArtist);
    if(aliasChanged)store.put(next,aliasKey(key));
    await done;
    return aliasChanged||!track.catalogChoice;

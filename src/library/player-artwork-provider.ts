@@ -238,9 +238,13 @@ export class PlayerArtworkProvider {
    let collectionLookupDegraded=false;
    if(q.musicbrainzReleaseId){const url=musicBrainzArtwork(`musicbrainz:${q.musicbrainzReleaseId}`);if(!url||!q.album)return {state:'miss'} as ProviderOutcome;match={album:q.album,url};}
    else{
-   const delay=Math.max(0,nextRequest-Date.now());
-   if(delay)await new Promise<void>(resolve=>{const finish=()=>{clearTimeout(t);controller.signal.removeEventListener('abort',finish);resolve();};const t=setTimeout(finish,delay);controller.signal.addEventListener('abort',finish,{once:true});if(controller.signal.aborted)finish();});
-   if(!live()||!online())return {state:'transient'} as ProviderOutcome;nextRequest=Date.now()+3100;
+   while(live()&&online()){
+    const delay=nextRequest-Date.now();
+    if(delay<=0)break;
+    await new Promise<void>(resolve=>{const finish=()=>{clearTimeout(t);controller.signal.removeEventListener('abort',finish);resolve();};const t=setTimeout(finish,Math.min(delay,15_000));controller.signal.addEventListener('abort',finish,{once:true});if(controller.signal.aborted)finish();});
+   }
+   if(!live()||!online())return {state:'transient'} as ProviderOutcome;
+   nextRequest=Date.now()+3100;
    const exact=q.editionId!==undefined;
    const query=new URLSearchParams(exact?{id:String(q.editionId),country:'US',entity:'song',limit:'200'}:{term:`${youtubeTitle(q.title)} ${youtubeArtist(q.artist)}`,country:'US',media:'music',entity:'song',limit:'50'});
    const fetchMetadata:typeof fetch=exact&&request.onLookup?(...args)=>{
@@ -283,7 +287,7 @@ export class PlayerArtworkProvider {
    catch{return {state:'transient'} as ProviderOutcome;}
   })().catch(()=>({state:'transient'} as ProviderOutcome));
   const outcome=Promise.race([task,new Promise<ProviderOutcome>(resolve=>{const stopped=()=>resolve({state:'transient'});if(controller.signal.aborted)stopped();else controller.signal.addEventListener('abort',stopped,{once:true});})]);
-  tail=outcome.then(()=>{},()=>{});
+  tail=Promise.all([previous,outcome]).then(()=>{});
   try {return await outcome;}
   finally{clearTimeout(timer);request.signal.removeEventListener('abort',abort);}
  }

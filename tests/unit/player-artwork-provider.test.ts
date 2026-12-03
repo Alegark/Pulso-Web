@@ -66,7 +66,7 @@ test('canonical identity uses the edition lookup without a title search',async()
 
 test('V75-U3 · loadDetailed clasifica hits, misses y fallos transitorios, y load conserva su contrato',async()=>{
  const originalNow=Date.now,originalBitmap=globalThis.createImageBitmap,originalNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator');
- let now=1_000_000;Date.now=()=>{now+=100_000;return now;};
+ let now=originalNow();Date.now=()=>{now+=100_000;return now;};
  globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64');
  const exact={...row,trackId:9};const identity={...q,editionId:7,trackId:9};
@@ -143,7 +143,7 @@ test('T41-M1 · Intro sin duración exige la misma grabación entre ediciones',(
 
 test('T41-B5 · el proveedor acepta un recopilatorio como única colección',async()=>{
  const originalNow=Date.now,bitmap=globalThis.createImageBitmap;
- let now=originalNow();Date.now=()=>now+=100_000;
+ let now=originalNow()+10_000_000;Date.now=()=>now+=100_000;
  globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64');
  try{

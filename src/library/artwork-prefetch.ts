@@ -55,6 +55,8 @@ export class ArtworkPrefetcher {
  private misses=new Map<string,ProviderMiss>();
  private compilationChecks=new Map<string,ProviderMiss>();
  private querySignatures=new Map<string,string>();
+ private jobTokens=new Map<string,symbol>();
+ private catalogUrls=new Map<string,string>();
  private missesReady:Promise<void>=Promise.resolve();
  private pausedUntil=0;
  private written=0;
@@ -92,12 +94,16 @@ export class ArtworkPrefetcher {
   const nextJobs=[...byKey.values()],nextSignatures=new Map(nextJobs.map(job=>[job.key,JSON.stringify(job)]));
   if(this.jobs.length===nextJobs.length&&this.jobs.every((job,index)=>job.key===nextJobs[index]?.key&&this.jobSignatures.get(job.key)===nextSignatures.get(job.key)))return;
   const queries=new Map(nextJobs.filter(job=>job.query&&!job.catalogUrl).map(job=>[job.key,'v3:'+JSON.stringify(job.query)]));
+  const catalogUrls=new Map(nextJobs.flatMap(job=>job.catalogUrl?[[job.key,job.catalogUrl] as const]:[]));
+  const jobTokens=new Map(nextJobs.map(job=>[job.key,
+   this.jobSignatures.get(job.key)===nextSignatures.get(job.key)?this.jobTokens.get(job.key)!:Symbol()]));
   for(const key of this.jobSignatures.keys()){
-   if(nextSignatures.has(key)&&queries.get(key)===this.querySignatures.get(key))continue;
+   if(nextSignatures.has(key)&&queries.get(key)===this.querySignatures.get(key)&&catalogUrls.get(key)===this.catalogUrls.get(key))continue;
    this.done.delete(key);this.attempts.delete(key);this.lookupAttempts.delete(key);this.retryAt.delete(key);
   }
   for(const [key,miss] of this.misses)if(miss.signature!==queries.get(key))this.misses.delete(key);
   this.jobs=nextJobs;this.jobSignatures=nextSignatures;this.querySignatures=queries;
+  this.jobTokens=jobTokens;this.catalogUrls=catalogUrls;
   if(queries.size)this.missesReady=this.missesReady.then(async()=>{
    if(this.jobSignatures!==nextSignatures||!this.current())return;
    const now=this.now(),saved=await this.cache.providerMisses(new Set([...queries.keys(),...[...queries.keys()].map(key=>`compilation:${key}`)]),now);
@@ -168,7 +174,7 @@ export class ArtworkPrefetcher {
   if(this.active||!this.current())return;
   this.active=true;
   try{
-   while(this.current()){
+   jobs: while(this.current()){
     if(!this.online()||!this.visible()){return;}
     if(this.now()<this.pausedUntil){this.scheduleWake(this.pausedUntil);return;}
     let isIdle=false;try{isIdle=this.idle();}catch{/* A failed idle probe pauses this pass. */}
@@ -190,6 +196,9 @@ export class ArtworkPrefetcher {
      if(Number.isFinite(wake))this.scheduleWake(wake);
      return;
     }
+    const token=this.jobTokens.get(job.key);
+    const sameJob=()=>token===this.jobTokens.get(job.key);
+    const live=()=>this.current()&&sameJob();
     const missUntil=this.missUntil(job.key);
     if(missUntil!==undefined&&missUntil<=now){this.misses.delete(job.key);this.done.delete(job.key);this.attempts.delete(job.key);}
     let missingAliases:string[]=[],refreshCompilation=false;
@@ -197,33 +206,39 @@ export class ArtworkPrefetcher {
      if(job.catalogUrl){
       if(await this.cache.hasFreshCatalog(job.catalogUrl)){
        if(!this.current())return;
+       if(!sameJob())continue;
        this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;
       }
      }else{
       const keys=await this.cache.matchingProviderKeys([job.key,...job.aliasKeys]);
       if(!this.current())return;
+      if(!sameJob())continue;
       if(keys.has(job.key)){
        const sharedSha=keys.get(job.key);
        missingAliases=job.aliasKeys.filter(alias=>!keys.has(alias)||
         (alias.startsWith('[')&&!!sharedSha&&keys.get(alias)!==sharedSha));
        const existing=await this.cache.peekProvider(job.key);
        if(!this.current())return;
+       if(!sameJob())continue;
        if(existing&&job.query?.album===null&&job.query.editionId===undefined&&this.compilationChecks.get(job.key)?.signature!==this.querySignatures.get(job.key)){refreshCompilation=true;}
        else if(!missingAliases.length){this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;}
       }
      }
     }catch{/* The provider may still recover a transient cache read. */}
     if(!this.current())return;
+    if(!sameJob())continue;
     let covered=job.trackIds.length>0;
     try{
      const rows=this.readLocal?null:await this.readLocalBatch(job.trackIds);
      for(const id of job.trackIds){
       const row=this.readLocal?await this.readLocal(id):rows?.get(id)??{state:'unavailable'};
       if(!this.current())return;
+      if(!sameJob())continue jobs;
       if(artworkPriority(row)!=='local'&&artworkPriority(row)!=='hidden'){covered=false;break;}
      }
     }catch{covered=false;}
     if(!this.current())return;
+    if(!sameJob())continue;
     if(covered){
      this.done.set(job.key,'skipped');this.retryAt.delete(job.key);continue;
     }
@@ -231,6 +246,7 @@ export class ArtworkPrefetcher {
      this.attempts.set(job.key,(this.attempts.get(job.key)??0)+1);
      let blob:Blob|null=null;try{blob=await this.fetchCatalog(job.catalogUrl,this.cache);}catch{/* A catalog miss is transient for this pass. */}
      if(!this.current())return;
+     if(!sameJob())continue;
      if(blob){this.done.set(job.key,'hit');this.retryAt.delete(job.key);continue;}
      this.transient(job);continue;
     }
@@ -238,16 +254,20 @@ export class ArtworkPrefetcher {
      try{
       const existing=await this.cache.peekProvider(job.key);
       if(!this.current())return;
+      if(!sameJob())continue;
       if(existing){
        const validated:ValidatedArtwork=await validateArtwork(existing.blob);
        if(!this.current())return;
+       if(!sameJob())continue;
        await this.cache.saveProviderAliases(existing.album,validated,missingAliases);
        if(!this.current())return;
+       if(!sameJob())continue;
        this.written+=missingAliases.length;
        this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;
       }
      }catch{/* Invalid cache data does not block a fresh provider result. */}
     }
+    if(!live())continue;
     const signature=job.query?'v3:'+JSON.stringify(job.query):undefined;
     if(!this.jobSignatures.has(job.key)||signature!==this.querySignatures.get(job.key))continue;
     if(!job.query||signature===undefined){this.done.set(job.key,'miss');this.retryAt.delete(job.key);continue;}
@@ -258,33 +278,45 @@ export class ArtworkPrefetcher {
     let outcome:ProviderOutcome;
     this.attempts.set(job.key,(this.attempts.get(job.key)??0)+1);
     try{outcome=await this.provider.loadDetailed(job.query,{
-     signal:this.cache.signal,current:()=>this.current(),
-     onLookup:()=>this.lookupAttempts.set(job.key,(this.lookupAttempts.get(job.key)??0)+1),
+     signal:this.cache.signal,current:live,
+     onLookup:()=>{if(live())this.lookupAttempts.set(job.key,(this.lookupAttempts.get(job.key)??0)+1);},
     });}
     catch{outcome={state:'transient'};}
     if(!this.current())return;
-    if(signature!==this.querySignatures.get(job.key))continue;
+    if(!sameJob())continue;
     const markChecked=async()=>{
      const time=this.now(),checked={until:Number.MAX_SAFE_INTEGER,signature};
      this.compilationChecks.set(job.key,checked);
      await this.cache.saveProviderMiss(`compilation:${job.key}`,checked,time);
     };
+    const fillCompilationAliases=async()=>{
+     if(!missingAliases.length||!live())return;
+     const existing=await this.cache.peekProvider(job.key);
+     if(!existing||!live())return;
+     const validated=await validateArtwork(existing.blob);
+     if(live())await this.cache.saveProviderAliases(existing.album,validated,missingAliases);
+    };
     if(outcome.state==="hit"){
      if(refreshCompilation&&isCompilationAlbumName(outcome.album)){
       if(!outcome.collectionLookupDegraded)await markChecked();
-      if(missingAliases.length){const existing=await this.cache.peekProvider(job.key);if(existing)await this.cache.saveProviderAliases(existing.album,await validateArtwork(existing.blob),missingAliases);}
+      await fillCompilationAliases();
+      if(!live())continue;
       this.done.set(job.key,outcome.collectionLookupDegraded?'hit':'cached');this.retryAt.delete(job.key);continue;}
      const present=await this.cache.matchingProviderKeys(job.aliasKeys);
      const aliases=job.aliasKeys.filter(alias=>alias.startsWith('[')||!present.has(alias));
      if(!this.current())return;
+     if(!sameJob())continue;
      const saved=await this.cache.saveProvider(job.key,outcome.album,outcome.image,aliases);
+     if(!live())continue;
      if(!saved)return;
      if(!outcome.collectionLookupDegraded&&job.query.album===null&&job.query.editionId===undefined)await markChecked();
+     if(!live())continue;
      this.written+=1+aliases.length;this.done.set(job.key,'hit');this.retryAt.delete(job.key);continue;
     }
     if(outcome.state==='miss'){
      if(refreshCompilation)await markChecked();
-     if(refreshCompilation&&missingAliases.length){const existing=await this.cache.peekProvider(job.key);if(existing)await this.cache.saveProviderAliases(existing.album,await validateArtwork(existing.blob),missingAliases);}
+     if(refreshCompilation)await fillCompilationAliases();
+     if(!live())continue;
      this.done.set(job.key,'miss');this.retryAt.delete(job.key);
      if(outcome.definitive&&!refreshCompilation){
       const time=this.now(),miss={until:time+missTtl,signature};

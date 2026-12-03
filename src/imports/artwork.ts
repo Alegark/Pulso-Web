@@ -354,9 +354,21 @@ async function mp4MetadataView(file:File,omitTags:boolean,onOmit:(code:ArtworkFa
     if(b.type==='stsd'){
      // Variable-length sample descriptions: each needs its own size/FourCC.
      if(entries>Math.floor((length-header)/8))fail('tag-invalid');
-     let q=b.body+header;
-     for(let i=0;i<entries;i++){const entry=await mp4Box(file,q,b.end);q=entry.end;}
-     if(q!==b.end)fail('tag-invalid');
+     const descriptions=await bytesAt(file,b.body+header,length-header);
+     let offset=0;
+     for(let i=0;i<entries;i++){
+      const remaining=descriptions.length-offset;
+      if(remaining<8)fail('tag-invalid');
+      let size=u32(descriptions,offset),entryHeader=8;
+      if(size===1){
+       if(remaining<16)fail('tag-invalid');
+       size=u32(descriptions,offset+8)*4294967296+u32(descriptions,offset+12);
+       entryHeader=16;
+      }else if(size===0)size=remaining;
+      if(size<entryHeader||size>remaining)fail('tag-invalid');
+      offset+=size;
+     }
+     if(offset!==descriptions.length)fail('tag-invalid');
     }else{
      const stride=b.type==='stsc'?12:['co64','stts'].includes(b.type)?8:4;
      if(length-header!==(constant?0:entries*stride))fail('tag-invalid');

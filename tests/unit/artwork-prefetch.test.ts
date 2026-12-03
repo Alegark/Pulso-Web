@@ -13,6 +13,7 @@ import type {Track} from '../../src/library/library';
 
 const image:ValidatedArtwork={state:'ready',blob:new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64')],{type:'image/png'}),mime:'image/png',width:1,height:1,sha256:'a'.repeat(64)};
 const query=(editionId:number,trackId:number,title=`Tema ${trackId}`):PlayerArtworkQuery=>({title,artist:'Artista',album:null,durationSeconds:215,editionId,trackId});
+const day=24*60*60_000;
 const job=(n:number,overrides:Partial<ReturnType<typeof makeJob>>={})=>({...makeJob(n),...overrides});
 function makeJob(n:number){return {key:`edition:${n}`,aliasKeys:[] as string[],trackIds:[`track:${n}`],query:query(n,n+10000),fuzzy:false,tier:'rest' as const};}
 function localUnrecorded(){return async()=>({state:'unrecorded' as const,revision:0});}
@@ -22,7 +23,7 @@ function fakeProvider(handler:(q:PlayerArtworkQuery)=>Promise<ProviderOutcome>|P
 }
 
 test('V75-U6 · 30 pistas en 6 ediciones hacen 6 lookups y guardan 6 imágenes con el proveedor real',async()=>{
- const originalNow=Date.now;let now=2_000_000_000_000;Date.now=()=>{now+=100_000;return now;};
+ const originalNow=Date.now;let now=originalNow()-3*day;Date.now=()=>{now+=100_000;return now;};
  const tracks:Track[]=Array.from({length:30},(_,i)=>{
   const edition=9001+Math.floor(i/5),trackId=2001+Math.floor(i/5);
   return {id:`track:${i}`,assetId:null,title:`Tema ${trackId}`,artist:'Artista',album:'Etiqueta ID3',duration:215,favorite:false,revision:1,createdAt:new Date(0).toISOString(),manualOverrides:{},
@@ -331,7 +332,7 @@ test('T41-B4 · la precarga guarda la misma imagen de tarjeta bajo las claves de
  const jobs=buildArtworkPrefetchJobs({cards:[{key,saved:false,label:'Disco',artist:'Artista',trackIds:ids}],cardKey:card=>card.key,
   rowKeys,catalogCovers:new Map(),tracks:new Map(tracks.map(track=>[track.id,track])),looseTrackIds:ids,visibleCardKeys:new Set(),visibleTrackIds:new Set()});
  const now=Date.now,bitmap=globalThis.createImageBitmap;
- let time=now(),lookups=0,images=0;Date.now=()=>time+=100_000;
+ let time=now()-2*day,lookups=0,images=0;Date.now=()=>time+=100_000;
  globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
  const provider=new PlayerArtworkProvider(async input=>{
   if(new URL(String(input)).hostname==='itunes.apple.com'){
@@ -378,7 +379,7 @@ test('T41-B1 · un miss se reutiliza solo con la misma consulta',async()=>{
 });
 
 test('T41-B2 · solo la búsqueda válida sin candidatos escribe un miss',async()=>{
- const now=Date.now;let time=now();Date.now=()=>time+=100_000;
+ const now=Date.now;let time=now()-day;Date.now=()=>time+=100_000;
  let writes=0;
  try{
   for(const [response,expected] of [[()=>new Response(null,{status:404}),0],[()=>Response.json({resultCount:0,results:[]}),1]] as const){

@@ -17,7 +17,10 @@ async function run(asset:NonNullable<ReturnType<typeof copyAsset>>){
  try{
  check();if(asset.bytes>METADATA_RESCAN_LIMIT)fail('validate','internal','limit-exceeded',asset.backend);
  const current=async()=>{check();const a=copyAsset(await readRecord('assets',asset.id));check();if(!a||!sameAsset(a,asset))fail('verify','integrity','asset-changed',asset.backend);};
- await current();reader=await openAssetReader(asset);check();await current();
+ await current();
+ const opened=await openAssetReader(asset);
+ try{check();}catch(error){opened.release();throw error;}
+ reader=opened;await current();
  if(asset.backend==='idb'){
  const db=await openDatabase();try{
  const tx=admittedTransaction(db,'chunks'),done=transactionDone(tx);let count=0;

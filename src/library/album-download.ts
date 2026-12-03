@@ -48,15 +48,18 @@ export async function runAlbumDownload(p:{
   detail.tracks.map(()=>({state:'unattempted',trackId:null,confirmed:false,message:''}));
  const titles=detail.tracks.map(track=>track.title);
  coordinator.notice={title,titles,progress:{rows,message:'Comprobando copias…'}};
- coordinator.active=run;coordinator.running=true;notifyAlbumDownload(coordinator);
+ coordinator.active=run;coordinator.running=true;
+ let boundSession:(()=>boolean)|null=null;
+ let unsubscribe:(()=>void)|undefined;
+ try{
+ notifyAlbumDownload(coordinator);
  const accountCurrent=p.queued?client?.captureDownloadAccountCurrent?.():null;
- const boundSession=!p.queued&&client?.snapshot().phase==='connected'?client.captureBotsCurrent():null;
+ boundSession=!p.queued&&client?.snapshot().phase==='connected'?client.captureBotsCurrent():null;
  const current=()=>coordinator.active===run&&attempt.current()&&accountCurrent?.()!==false&&(!boundSession||boundSession()&&(revision===undefined||client!.botsSnapshot().revision===revision));
- const unsubscribe=client?.subscribeSearch(()=>{
+ unsubscribe=client?.subscribeSearch(()=>{
   let valid=false;try{valid=current();}catch{/* Revoked authority. */}
   if(!valid)abort.abort();
  });
- try{
   if(client?.snapshot().phase==='connected'&&current()){
    const search=client.searchSnapshot();
    if(!search.pending&&!search.cancelling&&search.error==='uncertain'&&!search.retryBlocked&&(search.retryAt===null||search.retryAt<=Date.now())){
@@ -94,12 +97,16 @@ export async function runAlbumDownload(p:{
   if(cancelled)return 'cancelled-by-user';
   throw error;
  }finally{
-  unsubscribe?.();
-  if(coordinator.active===run){
-   const confirmed=rows.filter(row=>row.confirmed).length;
-   downloadNotifications.notify('album',run,title,confirmed===detail.tracks.length?'Álbum guardado.':`Descarga detenida: ${confirmed} de ${detail.tracks.length} canciones guardadas.`,true,()=>attempt.current()&&(!coordinator.active||coordinator.active===run)&&(!boundSession||boundSession()));
-   coordinator.active=undefined;coordinator.running=false;
-   notifyAlbumDownload(coordinator);
+  try{unsubscribe?.();}finally{
+   if(coordinator.active===run){
+    try{
+     const confirmed=rows.filter(row=>row.confirmed).length;
+     downloadNotifications.notify('album',run,title,confirmed===detail.tracks.length?'Álbum guardado.':`Descarga detenida: ${confirmed} de ${detail.tracks.length} canciones guardadas.`,true,()=>attempt.current()&&(!coordinator.active||coordinator.active===run)&&(!boundSession||boundSession()));
+    }finally{
+     coordinator.active=undefined;coordinator.running=false;
+     notifyAlbumDownload(coordinator);
+    }
+   }
   }
  }
 }

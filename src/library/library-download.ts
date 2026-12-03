@@ -46,11 +46,23 @@ export async function downloadLibrarySelection(p:{
  const start=checkpoint?.cursor??0,resuming=checkpoint?.pending;
  const completed=new Map<string,AlbumRow>();
  const attempts=new Map<string,SavedCandidate[]>();
+ let replaying:Extract<PendingDownload,{kind:'save'}>|null=null;
  let confirmed=0;
  const mark=(cursor:number,pending:PendingDownload|null)=>{
   if(!checkpoint)return;
   const saved=confirmed;
   const progressed=saved>(checkpoint.saved??0);
+  // Keep the rejected candidates recoverable until another save supersedes them.
+  if(replaying&&cursor<start){
+   if(pending?.kind!=='save')return;
+   if(!p.parkDownload)throw Error('Cannot retain the resumed download receipt');
+   p.parkDownload(p.tracks[start].id,replaying);
+   replaying=null;
+  }
+  if(replaying){
+   if(cursor===start&&pending?.kind!=='save')pending=replaying;
+   else replaying=null;
+  }
   checkpoint={...checkpoint,cursor,pending,...(checkpoint.autoResume!==undefined&&progressed?{saved,autoAttempts:0}:{})};
   p.saveCheckpoint?.(checkpoint);
  };
@@ -61,7 +73,7 @@ export async function downloadLibrarySelection(p:{
    completed.set(trackId,{state:'reused',trackId,confirmed:true,message:'Ya descargada'});
    uncertainSingleTracks.delete(trackId);
   }else if(outcome?.state==='missing'){
-   if(receipt.attempts)attempts.set(trackId,receipt.attempts);
+   if(receipt.attempts?.length){attempts.set(trackId,receipt.attempts);return true;}
   }else{
    await parkSongDownload(p.attempt,receipt.operationId,p.signal);
    if(!live())return false;
@@ -78,6 +90,7 @@ export async function downloadLibrarySelection(p:{
   const resumedTrack=resuming?.kind==='save'?p.tracks[start]:undefined;
   if(resuming?.kind==='save'&&resumedTrack){
    if(!await reconcile(resumedTrack.id,resuming))return stop();
+   if(attempts.has(resumedTrack.id))replaying=resuming;
    if(completed.get(resumedTrack.id)?.reason==='parked'){
     if(!p.parkDownload)return stop();
     p.parkDownload(resumedTrack.id,resuming);
@@ -91,6 +104,7 @@ export async function downloadLibrarySelection(p:{
    const held=p.heldDownload?.(trackId);
    if(held?.kind==='save'&&!(trackId===resumedTrack?.id&&sameHeldDownload(held,resuming??null))){
     if(!await reconcile(trackId,held))return stop();
+    if(trackId===resumedTrack?.id&&replaying?.attempts&&!completed.has(trackId))attempts.set(trackId,replaying.attempts);
    }
   }
   for(let i=0;i<p.tracks.length;i++){
@@ -158,7 +172,10 @@ export async function downloadLibrarySelection(p:{
      const result=await downloadSong({...p,providers,revision:bots.revision,collection,measurement,choice,trackId:track.id,index:i,current:live,
       networkCurrent:()=>audioCurrent()&&wait.online(),audioCurrent,suspended:crossedSuspension,remoteClock,
       waitForDownload,previousAttempts:attempts.get(track.id),onFailedCandidates:candidates=>attempts.set(track.id,candidates),
-      mark:value=>{pending=value;mark(i,value);},message:status,progress:()=>{}});
+      mark:value=>{
+       pending=value;mark(i,value);
+       if(value.kind==='save'&&checkpoint&&held?.kind==='save'&&attempts.has(track.id))p.clearHeldDownload?.(track.id,held);
+      },message:status,progress:()=>{}});
      if(!live())return stop();
      if(result.state==='stopped')return storagePause();
      if(result.state!=='telegram'&&result.state!=='suspended'){
@@ -176,6 +193,7 @@ export async function downloadLibrarySelection(p:{
     else if(checkpoint)return stop();
     else uncertainSingleTracks.add(track.id);
    }
+   if(held?.kind==='save'&&attempts.has(track.id)&&row.reason!=='parked')p.clearHeldDownload?.(track.id,held);
    if(row.confirmed)confirmed++;
    mark(i+1,null);
    completed.set(track.id,row);
