@@ -120,3 +120,35 @@ Batería completa: `npm run check` PASS (1222/1222 unitarias, 89/89 Cloudflare, 
 Readback MCP: módulo 342200 bytes, SHA-256 `3b542953a6a1ab693cd518421106c9f8faf05bdfa649c6c80727ff1260940bbc`, 14 bindings y 15 reglas conservados; configuración, secretos por nombre y runtime coinciden. HTTPS: 52/52 rutas estáticas por bytes/SHA, latest y redirección 307/200 con meta, CSP y Turnstile, perfil y biblioteca anónimos 401; `sw.js` 56929 bytes, SHA-256 `1a63cdba757e75757d7d8056af8be3d7928b9735a5a73af395b7ca256aad5d74`. Chromium publicado en 1280×800 y 390×844: meta v83 y cero errores de consola o página. Manifiesto promovido: 9893 bytes, SHA-256 `ed2f8e7d31b8a8cc36132c3af93ea054e86d8f6bd300a25e0bdf7cb7494e4693`; evidencia privada en `.local/test-evidence/publish-v83/`.
 
 Prueba autenticada en Cloudflare: la ejecuta el orquestador. Las 16 pruebas físicas de iPhone siguen **NO EJECUTADAS**; P0-W permanece abierto.
+
+## 2026-12-03 · Prueba en Cloudflare con Telegram real (orquestador)
+
+Pedida por el propietario: «Prueba vos».
+
+**Entorno:**
+- v83 publicada en `/releases/d968152999633920.html`; la raíz sirve el meta `d968152999633920`.
+- Chromium con una copia temporal del perfil de prueba, autenticado en Pulso y con la sesión de Telegram de prueba.
+- Bots: KDMusic (1/2) y DeezerMusicBot (2/2).
+
+**Canción suelta desde Búsqueda: «Yellow» · Coldplay (versión original).**
+- KDMusic recibió **una sola** consulta («Probando KDMusic… (1/2)»).
+- El bot preparó el archivo y se descargaron 4,3 MB.
+- Se guardó la copia y empezó a reproducirse desde la copia local a los **12 s**.
+- **No se consultó DeezerMusicBot.**
+
+**Versiones que no tiene ningún bot: remix «Creep (Very 2021 Rmx)» y covers de «Creep».**
+- KDMusic no la entregó y se pasó a Deezer, que tampoco.
+- Terminó en «Ningún bot entregó un archivo válido · Reintentar» en menos de 3 s.
+- No hubo consultas repetidas a KDMusic.
+
+**Filas de Biblioteca.**
+- Al tocar la canción de una playlist no apareció `.collection-track-loading` ni ningún `progress`: 0 apariciones en 8 s, con muestreo cada 100 ms.
+- La cola quedó preparada.
+
+**Observación aparte, no relacionada con v83.** En la cuenta de prueba aparece el aviso «No pudimos sincronizar. Tus datos locales se conservan.», del área de sincronización de v81/v82. Queda pendiente de diagnóstico.
+
+**Limpieza y evidencia.**
+- Las copias del perfil y las capturas se eliminaron.
+- Los recuentos están en `.local/tmp/v83-live-0728/`.
+
+La aceptación física en iPhone sigue **NO EJECUTADA**.
