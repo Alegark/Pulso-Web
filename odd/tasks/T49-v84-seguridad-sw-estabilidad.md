@@ -37,7 +37,7 @@
 | `T49-U5` | Unitaria | Limpieza tras `signOut`, apertura y escaneo de B al cambiar durante el escaneo de A, bloqueo recalculado para A con un recibo tardío después de A→B→A, revisión protegida por `WRITER_LOCK` | PASS local (4/4, Ronda 5) |
 | `T49-S1` | Servidor / Cloudflare | Espaciado desde el inicio real en la instancia activa y HTTP 200 del coordinador tras recrear el relay con un checkpoint real de 950 ms y separar los inicios al menos 1.100 ms | PASS local (2/2, Ronda 5), servidor 91/91 y build Cloudflare de 55 archivos |
 | `T49-B1` | Navegador (Chromium + WebKit) | Matriz general, ticket autorizado y reproducción efectiva, rechazo de otra pestaña, rangos IDB y OPFS | Chromium 14/16 en corrida completa y 2/2 en repetición aislada. WebKit 16/16 en corrida completa. Tickets 2/2 y rangos 4/4 |
-| `T49-CF1` | Cloudflare vivo (HTTPS) | Verificación post-publicación: despliegue 100 %, bindings/reglas conservados vía Cloudflare MCP, 52 rutas HTTPS y Chromium escritorio/móvil sin errores | PENDIENTE |
+| `T49-CF1` | Cloudflare vivo (HTTPS) | Verificación post-publicación: despliegue 100 %, bindings/reglas conservados vía Cloudflare MCP, 52 rutas HTTPS y Chromium escritorio/móvil sin errores | PASS · publicación v84 |
 | `A1–E1` | iPhone físico (propietario) | 16 pruebas de `docs/guides/IPHONE-ACEPTACION.md` | PENDIENTES / NO EJECUTADAS |
 
 ## Ronda 1 · 2026-12-03
@@ -63,3 +63,9 @@
 - `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` y `git diff --check` PASS. El build de Cloudflare generó 55 archivos candidatos.
 - La segunda instancia del relay espera la reserva heredada con un presupuesto separado para esa espera. El coordinador devolvió HTTP 200 tras un checkpoint real de 950 ms y los dos fetches respetaron el mínimo de 1.100 ms entre inicios.
 - `T49-CF1` sigue PENDIENTE y las 16 pruebas físicas `A1–E1` siguen PENDIENTES / NO EJECUTADAS. La evidencia de `T49-B1` corresponde a la Ronda 3. Ronda local sin publicación, PR ni sincronización de Engram.
+
+## Publicación · 2026-12-03
+
+Cloudflare Workers Free (USD 0) sirve `/releases/e466d9119766a364.html`, código `946e6857604c71fb982f86102ceedcbc88d3518c`, deployment `876ccbca-dc97-49c8-94db-a18401fa37d7`, versión `a4abfaed-6657-4317-9f38-7f01b4157eb8` (88), tráfico 100 %. MCP confirmó 14 bindings y 15 reglas conservados, secretos por nombre y configuración/runtime coincidentes. HTTPS verificó 52/52 rutas por bytes/SHA, latest, redirección 307/200, meta, CSP, Turnstile y 401 anónimo. Chromium público en escritorio y móvil registró el service worker, confirmó el meta y no registró errores de consola ni página. Manifiesto promovido: 9.893 bytes, SHA-256 `2ff2505f5d7ed496a53f8e737dbcfb70c10a6fa21bea37d4f7f081c9f6708bf6`; recibos en `.local/test-evidence/publish-v84/`.
+
+La revisión independiente y CodeRabbit cerraron sin hallazgos bloqueantes ni altos; un hallazgo medio y tres bajos o menores quedan diferidos a Ola 2/3. Las 16 pruebas físicas `A1–E1` siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.
