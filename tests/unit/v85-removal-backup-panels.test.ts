@@ -20,6 +20,10 @@ import * as removal from './src/library/local-copy-removal';
 import {identityKey} from './src/library/local-copy-removal-snapshot';
 import {journalKey,markerKey} from './src/library/local-copy-removal-contract';
 import {previewCollectionRemoval,confirmCollectionRemoval} from './src/library/collection-removal';
+import {ACTIVE_LIBRARY_ACCOUNT} from './src/accounts/library-local';
+import {albumTrackChoice} from './src/library/album-acquisition';
+import {savedAlbumKey,savedAlbumGroupKey} from './src/library/saved-albums';
+import {songChoiceKey} from './src/library/selected-song';
 import {readInventoryInWorker} from './src/library/local-copy-inventory';
 import {previewOrganization,applyOrganization,exportOrganization,startOrganizationRecovery} from './src/library/organization-backup';
 import {editTrack} from './src/library/library';
@@ -30,7 +34,7 @@ import {OrganizationPanel} from './src/ui/OrganizationPanel';
 import {LibraryDownloadController} from './src/ui/LibraryDownloadController';
 import {albumCoordinator} from './src/library/album-download';
 import {collectionQueueStorageKey,createCollectionDownloadQueue} from './src/library/collection-download-queue';
-import {readLibraryDownloadCheckpoint,writeLibraryDownloadCheckpoint} from './src/library/library-download-checkpoint';
+import {readHeldLibraryDownload,readLibraryDownloadCheckpoint,writeHeldLibraryDownload,writeLibraryDownloadCheckpoint} from './src/library/library-download-checkpoint';
 
 const assert=(condition,message)=>{if(!condition)throw Error(message);};
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -365,6 +369,70 @@ export async function queueRemoval(){
   return [...preserved,readLibraryDownloadCheckpoint(account)===null,queue.read().length];
  }finally{Storage.prototype.removeItem=original;root.unmount();}
 }
+export async function sharedAliasBeyondLimit(){
+ const account=id(19);
+ const album=releaseId=>({version:1,savedAt:track.createdAt,failedTracks:[],
+  edition:{id:releaseId,title:'Edition '+releaseId,artist:'Roster artist',trackCount:1,releaseDate:null},
+  tracks:[{releaseId,trackId:100,disc:1,position:1,title:'Roster title',artist:'Roster artist',durationMs:60000}]});
+ const selected=album(1000),shared=album(8000);
+ const exactKey=record=>songChoiceKey(albumTrackChoice(record.tracks[0],record.edition.title));
+ const selectedKey=exactKey(selected),sharedKey=exactKey(shared);
+ const storedKey=key=>['music-catalog-alias',1,key];
+ const original=IDBObjectStore.prototype.openCursor;
+ await seedCopy();
+ await transact(['tracks','settings'],tx=>{
+  tx.objectStore('tracks').put({...track,accountId:account},track.id);
+  const store=tx.objectStore('settings');
+  store.put(account,ACTIVE_LIBRARY_ACCOUNT);
+  store.put(makeLibraryMembership(track.id,true),libraryMembershipKey(track.id));
+  for(const record of [selected,shared])store.put(record,savedAlbumKey(account,record.edition.id));
+  const put=key=>store.put({version:1,key,trackId:track.id,sha256:sha,bytes:1},storedKey(key));
+  put(selectedKey);put(sharedKey);
+  for(let i=0;i<25000;i++)put(songChoiceKey(albumTrackChoice(
+   {...album(i<1999?2000:9000).tracks[0],trackId:10000+i},'Unrelated')));
+ });
+ const db=await openDatabase();
+ try{
+  const range=IDBKeyRange.bound(['music-catalog-alias',1],storedKey(sharedKey),false,true);
+  const count=db.transaction('settings').objectStore('settings').count(range);
+  assert(await new Promise((resolve,reject)=>{count.onsuccess=()=>resolve(count.result);count.onerror=()=>reject(count.error);})===2000,'Shared alias is at row 2001');
+ }finally{closeDatabase(db);}
+ const reads=[];
+ IDBObjectStore.prototype.openCursor=function(query){
+  if(this.name==='settings')reads.push(query);
+  return original.apply(this,arguments);
+ };
+ try{
+  const preview=await previewCollectionRemoval({kind:'album',scope:'global-library',key:savedAlbumGroupKey(selected.edition.id)},context);
+  assert(preview.tracks===1&&preview.copiesEligible===0&&preview.retainedShared===1,'Shared copy stays protected');
+  const result=await confirmCollection(preview,host);
+  const membership=await readRecord('settings',libraryMembershipKey(track.id));
+  assert(result.metadata==='committed'&&result.removed===0&&membership.added===true,'Shared membership stays linked');
+  const expected=[selectedKey,sharedKey,selectedKey,sharedKey].map(key=>JSON.stringify(storedKey(key)));
+  return JSON.stringify(reads.map(key=>JSON.stringify(key)))===JSON.stringify(expected);
+ }finally{IDBObjectStore.prototype.openCursor=original;}
+}
+export async function rejectedCheckpointDiscard(){
+ const account=id(19),jobId=id(21),trackId=id(22),key='library:synthetic',title='Paused selection';
+ const queue=createCollectionDownloadQueue(localStorage,account);
+ const request={id:jobId,trackIds:[trackId],title,play:false};
+ queue.add({kind:'library',id:jobId,key,title,request});
+ const held={kind:'save',operationId:id(23)};
+ const pending={kind:'save',index:0,operationId:id(24)};
+ writeHeldLibraryDownload(account,trackId,held);
+ writeLibraryDownloadCheckpoint(account,{id:id(25),trackIds:[trackId],cursor:0,pending,collectionKey:key,queueId:jobId,title,autoResume:false});
+ const storageTarget=document.body.appendChild(document.createElement('div'));
+ const root=mount();
+ try{
+  flushSync(()=>root.render(createElement(LibraryDownloadController,{accountId:account,libraryLoaded:true,
+   tracks:[{...placeholder,id:trackId}],client:null,bots:null,connected:false,storageTarget})));
+  const discard=await until(()=>button('Descartar selección pendiente'));
+  flushSync(()=>discard.click());
+  await until(()=>document.body.textContent.includes('No se pudo descartar el progreso de la selección.'));
+  return [queue.read()[0]?.id===jobId,readLibraryDownloadCheckpoint(account)?.pending?.operationId===pending.operationId,
+   readHeldLibraryDownload(account,trackId)?.operationId===held.operationId,!!button('Descartar selección pendiente')];
+ }finally{root.unmount();storageTarget.remove();}
+}
 export async function rotatePending(){
  await seedCopy({detached:true});
  await seedReceipt();
@@ -431,6 +499,8 @@ type Cases={
  durations(mode:string):Promise<unknown>;
  archiveReceipt(mode:string):Promise<unknown>;
  queueRemoval():Promise<unknown>;
+ sharedAliasBeyondLimit():Promise<boolean>;
+ rejectedCheckpointDiscard():Promise<unknown>;
  rotatePending():Promise<unknown>;
  stalePanel(mode:string):Promise<unknown>;
 };
@@ -533,6 +603,12 @@ test('T50-U4.25 use-backup keeps the known duration for an existing local asset'
 });
 test('T50-U4.26 queue write failure preserves the paused download checkpoint',async()=>{
  assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.queueRemoval())),[1,1,true,0]);
+});
+test('T50-R7.1 alias at row 2001 protects shared audio and membership with only two alias reads per snapshot',async()=>{
+ assert.equal(await run(page=>page.evaluate(()=>v85Cases.sharedAliasBeyondLimit())),true);
+});
+test('T50-R7.2 rejected checkpoint discard keeps the queue, both receipts and the pending notice',async()=>{
+ assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.rejectedCheckpointDiscard())),[true,true,true,true]);
 });
 test('T50-U4.27 inspection advances past a pending reference with no target',async()=>{
  assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.rotatePending())),[2,'removed',1,[

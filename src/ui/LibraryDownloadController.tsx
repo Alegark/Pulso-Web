@@ -684,10 +684,15 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
    if(!props.accountId||flight.current||albumCoordinator.running)return;
    try{
     if(props.captureLifetime&&!props.captureLifetime()()){setNotice('Usa Pulso en esta pestaña para descartar la selección.');return;}
+    if(pending.collectionKey&&pending.queueId&&!hasControl())return;
+    if(!discardLibraryDownloadCheckpoint(props.accountId,pending)){
+     setNotice('No se pudo descartar el progreso de la selección.');
+     return;
+    }
     waiting.current=null;
+    setPending(readLibraryDownloadCheckpoint(props.accountId));
     if(pending.collectionKey&&pending.queueId&&!removeQueued(pending.collectionKey,props.accountId,pending.queueId))return;
-    discardLibraryDownloadCheckpoint(props.accountId,pending);
-    setPending(readLibraryDownloadCheckpoint(props.accountId));setNotice('');
+    setNotice('');
    }catch{setNotice('No se pudo descartar el progreso de la selección.');}
   }}>Descartar selección pendiente</button>,props.storageTarget)}
  </>;

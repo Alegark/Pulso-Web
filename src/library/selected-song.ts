@@ -143,6 +143,11 @@ function resolveAlias(track:Track,raw:Alias,choice:SongChoice):string|null{
 }
 
 export type SongAliases=ReadonlyMap<string,unknown>;
+/** Read one exact alias, preserving a present but invalid value for the resolver. */
+export async function readSongAliasEntry(store:IDBObjectStore,key:string):Promise<{value:unknown}|null>{
+ const row=await request(store.openCursor(aliasKey(key)));
+ return row?{value:row.value}:null;
+}
 export async function readSongAliasesFrom(store:IDBObjectStore,current=()=>true):Promise<SongAliases>{
  const entries=new Map<string,unknown>();
  await new Promise<void>((resolve,reject)=>{

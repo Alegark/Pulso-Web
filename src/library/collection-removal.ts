@@ -5,7 +5,8 @@ import {ACTIVE_LIBRARY_ACCOUNT} from '../accounts/library-local';
 import {admittedTransaction, closeDatabase, openExistingDatabase, request} from '../storage/database';
 import {transactionDone} from '../storage/transaction-done';
 import {WRITER_LOCK} from '../storage/asset-reader';
-import {readSongAliasesFrom} from './selected-song';
+import {readSongAliasEntry,songChoiceKey} from './selected-song';
+import {albumTrackChoice} from './album-acquisition';
 import {albumRemovalMembership,libraryAlbumCards,readSavedAlbumsFrom,savedAlbumKey,savedAlbumGroupKey} from './saved-albums';
 import {indexCopyProtection,listeningCacheAssets} from './listening-cache';
 import {copyLibraryMembership, libraryMembershipKey, makeLibraryMembership} from './library-membership';
@@ -66,8 +67,21 @@ async function snapshot(tx:IDBTransaction,c:CollectionContext,selection:Collecti
  const catalogEvidence=includeCatalog?view.flatMap(t=>t.catalogRelease?[[t.id,t.catalogRelease]]:[]):[];
  const savedAlbums=includeCatalog&&accountId?await readSavedAlbumsFrom(store,accountId):[];
  const owned=view.filter(t=>t.accountId===accountId);
+ const aliases=new Map<string,unknown>();
+ // Only exact keys from saved album rosters can affect removal membership.
+ // Read one row at a time and fail closed if the matching rows exceed the budget.
+ for(const saved of savedAlbums)for(const track of saved.tracks){
+  const key=songChoiceKey(albumTrackChoice(track,saved.edition.title));
+  if(!key||aliases.has(key))continue;
+  check(c);
+  const row=await readSongAliasEntry(store,key);
+  if(!row)continue;
+  const value:unknown=row.value;
+  describeRemovalData([key,value],budget);
+  aliases.set(key,value);
+ }
  const album=selection.kind==='album'?albumRemovalMembership(libraryAlbumCards(owned.filter(t=>membership.get(t.id)),savedAlbums,
-  savedAlbums.length?await readSongAliasesFrom(store):undefined,owned),selection.key):undefined;
+  aliases,owned),selection.key):undefined;
  const selectedAlbum=album?.selected?.saved?savedAlbums.find(record=>savedAlbumGroupKey(record.edition.id)===album.selected?.key):undefined;
  const shared=[...(album?.otherSavedTrackIds??[])].sort();
  const canonical=describeRemovalData([tr,pl,as,relevant,rawQueue,accountId,catalogEvidence,selectedAlbum??null,shared]);

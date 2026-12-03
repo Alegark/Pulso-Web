@@ -81,3 +81,15 @@ Las 14 regresiones originales de Ronda 1B están en `tests/unit/v85-removal-back
 - Los tres casos de la ronda pasaron en sus respectivos niveles. `npm run check` pasó typecheck y lint, y se detuvo en `test:unit` con 1 269/1 270 casos y cero omisiones. El único fallo fue `online player lyrics use bounded cache, preserve variants, rate limit and cancel stale work`, en el umbral de 950 ms entre peticiones. El reintento aislado de `tests/unit/player-lyrics-provider.test.ts` pasó 1/1.
 - Tras detenerse la cadena se ejecutaron por separado `npm run test:cloudflare` (91/91, cero omisiones) y `npm run test:py` (10/10).
 - Pasaron `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` (55 archivos en el candidato local) y `git diff --check`. `T50-CF1` sigue PENDIENTE y las 16 pruebas de `A1–E1` siguen PENDIENTES / NO EJECUTADAS.
+
+## Ronda 7
+
+| ID | Nivel | Evidencia local |
+|---|---|---|
+| `T50-R7.1` | U con IndexedDB de Chromium | Dos álbumes guardados comparten una copia mediante un alias en la fila 2 001. Con 25 000 filas ajenas, la vista previa y la confirmación leen dos claves exactas cada una. La vista previa ofrece cero copias retirables y la confirmación conserva la pertenencia a Biblioteca. Las filas coincidentes se cargan una a una y se contabilizan en el presupuesto de metadatos. |
+| `T50-R7.2` | U con React en Chromium | Al pulsar «Descartar selección pendiente» con dos recibos de guardado distintos, se preservan la entrada en cola y ambos recibos. El aviso comunica el rechazo y el control de descarte sigue disponible. |
+
+- La ejecución focal de `v85-removal-backup-panels.test.ts` pasó 19/19 casos.
+- `npm run check` pasó typecheck, lint y las suites unitaria (1 272/1 272), de Cloudflare (91/91) y de Python (10/10). Los runners Node registraron cero omisiones.
+- Pasaron `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` y `git diff --check`. La compilación aislada de Cloudflare exigió confirmar primero los cambios de código para generar el archivo de fuentes desde Git. El candidato local generó 55 archivos y apuntó a `/releases/6bdba355d0c053bd.html`.
+- `T50-CF1` sigue PENDIENTE y las 16 pruebas `A1–E1` siguen PENDIENTES / NO EJECUTADAS.
