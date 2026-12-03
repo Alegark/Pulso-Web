@@ -432,9 +432,12 @@ for(const mismatched of [false,true]){
     const row=disk.get(key);return row&&matches(row)?[[key,row.sha256]]:[];
    })),
    touch:async(key:string)=>{touches.push(key);readwrite++;},
-   put:async(key:string,artwork:ValidatedArtwork)=>{
-    puts.push(key);readwrite++;
-    disk.set(key,{...disk.get(key)!,blob:artwork.blob,sha256:artwork.sha256});
+   putProvider:async(entries:readonly {artworkKey:string}[],artwork:ValidatedArtwork)=>{
+    readwrite++;
+    for(const {artworkKey} of entries){
+     puts.push(artworkKey);
+     disk.set(artworkKey,{...disk.get(artworkKey)!,blob:artwork.blob,sha256:artwork.sha256});
+    }
    },
    setLimits:async()=>{},setProtectedKeys:()=>{},providerMisses:async()=>new Map(),
   }});

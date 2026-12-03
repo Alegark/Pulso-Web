@@ -131,25 +131,27 @@ export class PlayerArtworkCache {
   return this.remember(providerKey(key),{...artwork,sha256,fetchedAt:now,lastAccessedAt:now}).blob;
  }
 
- async saveProvider(key:string,album:string,image:ValidatedArtwork,aliases:readonly string[]=[]):Promise<Blob|null>{
-  return this.saveProviderKeys(key,album,image,aliases);
+ async saveProvider(key:string,album:string,image:ValidatedArtwork,aliases:readonly string[]=[],signal?:AbortSignal):Promise<Blob|null>{
+  return this.saveProviderKeys(key,album,image,aliases,signal);
  }
 
- async saveProviderAliases(album:string,image:ValidatedArtwork,aliases:readonly string[]):Promise<void>{
-  await this.saveProviderKeys(undefined,album,image,aliases);
+ async saveProviderAliases(album:string,image:ValidatedArtwork,aliases:readonly string[],signal?:AbortSignal):Promise<void>{
+  await this.saveProviderKeys(undefined,album,image,aliases,signal);
  }
 
- private async saveProviderKeys(key:string|undefined,album:string,image:ValidatedArtwork,aliases:readonly string[]):Promise<Blob|null>{
+ private async saveProviderKeys(key:string|undefined,album:string,image:ValidatedArtwork,aliases:readonly string[],signal?:AbortSignal):Promise<Blob|null>{
   const thumbnail=await artworkThumbnail(image);
-  if(this.signal.aborted)return null;
+  if(this.signal.aborted||signal?.aborted)return null;
   const now=Date.now(),blob=thumbnail?.blob??image.blob;
   const keys=[...(key?[key]:[]),...new Set(aliases)].filter((value,index)=>index===0||value!==key);
+  if(thumbnail)await this.storage?.putProvider(keys.map(value=>({artworkKey:providerKey(value),providerKey:value,album})),thumbnail,now,signal);
+  if(this.signal.aborted||signal?.aborted)return null;
+  const changed=new Set<string>();
   for(const value of keys){
-   if(this.signal.aborted)return null;
-   if(thumbnail)await this.storage?.put(providerKey(value),thumbnail,now,{key:value,album});
-   if(this.signal.aborted)return null;
-   this.set(value,{blob,album},now,(thumbnail??image).sha256);
+   this.remember(providerKey(value),{blob,album,sha256:(thumbnail??image).sha256,fetchedAt:now,lastAccessedAt:now},false,changed);
   }
+  if(changed.size)for(const listener of this.listeners)listener();
+  for(const value of changed)this.notifyKey(value);
   return key?this.get(key)?.blob??null:null;
  }
 
@@ -222,7 +224,7 @@ export class PlayerArtworkCache {
   void this.storage?.touch(key,now);
  }
 
- private remember(key:string,artwork:StoredArtwork,notify=true){
+ private remember(key:string,artwork:StoredArtwork,notify=true,batch?:Set<string>){
   const entry={...artwork,stamp:Symbol()};
   if(this.signal.aborted||artwork.blob.size>maxBytes)return entry;
   const previous=this.entries.get(key);
@@ -236,7 +238,7 @@ export class PlayerArtworkCache {
   }
   this.entries.set(key,entry);
   this.bytes+=artwork.blob.size;
-  let changed=!!entry.album;const changedKeys=new Set<string>();if(notify&&entry.album&&key.startsWith('provider:'))changedKeys.add(key.slice(9));
+  let changed=!!entry.album;const changedKeys=batch??new Set<string>();if((notify||batch)&&entry.album&&key.startsWith('provider:'))changedKeys.add(key.slice(9));
   for(const [oldest,old] of this.entries){
    if(this.entries.size<=maxEntries&&this.bytes<=maxBytes)break;
    this.entries.delete(oldest);
@@ -244,7 +246,7 @@ export class PlayerArtworkCache {
    changed||=!!old.album;if(old.album&&oldest.startsWith('provider:'))changedKeys.add(oldest.slice(9));
   }
   if(changed&&notify)for(const listener of this.listeners)listener();
-  for(const changedKey of changedKeys)this.notifyKey(changedKey);
+  if(!batch)for(const changedKey of changedKeys)this.notifyKey(changedKey);
   return entry;
  }
 }

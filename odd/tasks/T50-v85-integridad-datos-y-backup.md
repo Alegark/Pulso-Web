@@ -43,14 +43,29 @@
 
 | Caso | Nivel | Qué verifica | Estado |
 | :--- | :--- | :--- | :--- |
-| `T50-U1` | Unitaria | Importaciones y almacenamiento (puntos 1–7): reintento en `publishing`, `stsd` acotado, duplicado sellado, lectores liberados tras cancelación, buffer de 64 KiB y política viva en revalidación | PASS local · Ronda 1A · 7/7 |
-| `T50-U2` | Unitaria | Biblioteca, descargas y portadas (puntos 8–14): límite de alias, historial durable de candidatos, admisión y coordinador ante excepción, cooldown iTunes 429, identidad y reemplazo de trabajos en `artwork-prefetch` | PASS local · Ronda 1A · 8/8 |
-| `T50-U3` | Unitaria | Retirada de copias y colecciones (puntos 15–21): elegibilidad de preview, error vs ausencia de recibo, cursor acotado, recuperación ante edición ajena, retry de `ack` sin lock, `ack` de recibos conciliados, `buffer.byteLength` | PASS local · Ronda 1B · 7/7 |
-| `T50-U4` | Unitaria | Respaldo y paneles de gestión (puntos 22–28): presupuesto 24 MiB, duración `0` / `fingerprint` / duración conocida, aislamiento de recibos por UUID, checkpoint preservado si falla borrado de cola, rotación de referencias pendientes y salida de `applying` en `OrganizationPanel` | PASS local · Ronda 1B · 7/7 |
-| `T50-B1` | Navegador (Chromium + WebKit) | Batería completa de publicación (`npm run test:browser` + `npm run test:browser:run`) | PENDIENTE |
+| `T50-U1` | Unitaria | Importaciones y almacenamiento (puntos 1–7): reintento en `publishing`, `stsd` acotado, duplicado sellado, lectores liberados tras cancelación, buffer de 64 KiB y política viva en revalidación | PASS local · Ronda 3 · 7/7 |
+| `T50-U2` | U y B focal (Chromium para persistencia de U2.13) | Biblioteca, descargas y portadas (puntos 8–14): límite de alias, historial durable de candidatos, admisión y coordinador ante excepción, cooldown iTunes 429, identidad y reemplazo de trabajos en `artwork-prefetch` | PASS local · Ronda 3 · 12/12 (11 U, 1 B) |
+| `T50-U3` | B focal (Chromium) | Retirada de copias y colecciones (puntos 15–21): elegibilidad de preview, error vs ausencia de recibo, cursor acotado, recuperación ante edición ajena, retry de `ack` sin lock, `ack` de recibos conciliados, `buffer.byteLength` | PASS local · Ronda 3 · 8/8 |
+| `T50-U4` | B focal (Chromium) | Respaldo y paneles de gestión (puntos 22–28): presupuesto 24 MiB, duración `0` / `fingerprint` / duración conocida, aislamiento de recibos por UUID, checkpoint preservado si falla borrado de cola, rotación de referencias pendientes y salida de `applying` en `OrganizationPanel` | PASS local · Ronda 3 · 7/7 |
+| `T50-B1` | Navegador (Chromium + WebKit) | Batería completa de publicación (`npm run test:browser` + `npm run test:browser:run`) | PASS local · Ronda 3 · Chromium 16/16 y WebKit 16/16 |
 | `T50-CF1` | Cloudflare vivo (HTTPS) | Despliegue v85 (USD 0), verificación de bindings/reglas, 52/52 rutas HTTPS y Chromium escritorio/móvil sin errores | PENDIENTE |
 | `A1–E1` | iPhone físico (propietario) | 16 pruebas de `docs/guides/IPHONE-ACEPTACION.md` | PENDIENTES / NO EJECUTADAS |
 
 Las 15 regresiones de Ronda 1A están en `tests/unit/v85-storage-library-integrity.test.ts`. El reemplazo de trabajos de portada se prueba por separado para catálogo y proveedor.
 
-Las 14 regresiones de Ronda 1B están en `tests/unit/v85-removal-backup-panels.test.ts`. El runner unitario ejecuta estos casos focales en Chromium local sobre IndexedDB, Web Locks y React, con almacenamiento aislado por caso y fallos inyectados en las operaciones correspondientes.
+Las 14 regresiones originales de Ronda 1B están en `tests/unit/v85-removal-backup-panels.test.ts`. Conforme a SPEC §V.2, son casos de nivel B ejecutados por el comando `test:unit` en Chromium real con IndexedDB, Web Locks y React. Estos casos focales tienen su propia evidencia en la matriz. `T50-B1` corresponde a las matrices completas de Chromium y WebKit.
+
+## Ronda 3
+
+- `U1.2` verifica por separado el rechazo del MP4 inválido y el máximo de cinco llamadas a `Blob.slice`, tanto para el archivo válido como para el inválido.
+- `U2.8` lee 2 001 alias existentes con cursor y verifica que crear otro alias respeta el límite de escritura. `U2.9` conserva el historial de ambos recibos al retroceder el cursor y comprueba una interrupción tras un rechazo real. El siguiente intento excluye el candidato que ya falló.
+- `U2.13` comprueba el reemplazo durante la preparación de bytes y durante la transacción de portadas. Una caché nueva comprueba el estado persistido. Una portada de compilación inválida permite usar el resultado nuevo del proveedor.
+- `U3.15` conserva una generación de audio sustituida después del commit de metadatos. `U3.17` exige que la vista previa rechace la fila sobredimensionada. `U3.18` recalcula el resumen con las referencias actuales y rechaza una continuación si cambian las referencias pertinentes tras la inspección. Una edición ajena permite continuar.
+- `U3.20` liquida recibos terminales desde el controlador bajo la reserva y conserva el seguimiento si se deniega el lock de confirmación. `U4.27` conserva la primera referencia persistida y continúa y liquida el segundo journal real. `U4.28` exige una actualización de Biblioteca después de un commit confirmado que pierde `canWrite`.
+
+### Batería local `T50-B1`
+
+- `npm run check` pasó typecheck, lint, 1 269/1 269 casos de `test:unit`, 91/91 casos de `test:cloudflare` y 10/10 casos de `test:py`. Los dos runners Node registraron cero fallos y cero omisiones.
+- `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` y `npm run test:browser` pasaron. El candidato local de Cloudflare contiene 55 archivos y apunta a `/releases/7392bbceb1cadc74.html`.
+- `npm run test:browser:run` pasó 16/16 casos en Chromium 154.0.8037.57 y 16/16 en WebKit 27.2. Ambos motores registraron cero errores de página y cero solicitudes externas.
+- `git diff --check` pasó. `T50-CF1` sigue pendiente. Las 16 pruebas `A1–E1` siguen sin ejecutarse en el iPhone físico.

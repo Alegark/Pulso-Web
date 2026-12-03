@@ -243,16 +243,29 @@ export class PersistentArtwork {
   }catch{/* A failed touch only affects LRU order. */}
  }
 
- async put(artworkKey:string,image:ValidatedArtwork,now:number,provider?:{key:string;album:string}){
+ async put(artworkKey:string,image:ValidatedArtwork,now:number){
+  await this.putImages([{artworkKey}],image,now,this.signal);
+ }
+
+ async putProvider(entries:readonly {artworkKey:string;providerKey:string;album:string}[],image:ValidatedArtwork,now:number,signal=this.signal){
+  await this.putImages(entries,image,now,signal);
+ }
+
+ private async putImages(entries:readonly Pick<ArtworkRow,'artworkKey'|'providerKey'|'album'>[],image:ValidatedArtwork,now:number,signal:AbortSignal|undefined){
+  if(!entries.length)return;
   await this.ensureLimitsReady();
   await this.limitsWrite;
   try{
+   signal?.throwIfAborted();
    const {blob,mime,width,height,sha256}=image;
    const bytes=await blob.arrayBuffer();
    if(!fitsThumbnail({width,height,byteLength:bytes.byteLength}))return;
-   const row:ArtworkRow={version:1,accountId:this.accountId,artworkKey,bytes,mime,width,height,sha256,
-    byteLength:bytes.byteLength,fetchedAt:now,lastAccessedAt:now,...(provider?{providerKey:provider.key,album:provider.album}:{})};
-   try{await this.write(row);}
+   const rows=entries.map(entry=>({version:1 as const,accountId:this.accountId,bytes,mime,width,height,sha256,
+    byteLength:bytes.byteLength,fetchedAt:now,lastAccessedAt:now,...entry}));
+   const write=()=>transact(artworkStores,'readwrite',async tx=>{
+    for(const row of rows)await this.write(tx,row);
+   },signal);
+   try{await write();}
    catch(error){
     if(!(error instanceof DOMException)||error.name!=='QuotaExceededError')return;
     await transact(artworkStores,'readwrite',async tx=>{
@@ -262,8 +275,8 @@ export class PersistentArtwork {
      this.remove(tx,old.filter(row=>victims.has(row.artworkKey)));
      const stats=await read<Stats|undefined>(tx.objectStore('meta').get(this.accountId));
      this.stats(tx,old.filter(row=>!victims.has(row.artworkKey)),stats);
-    },this.signal);
-    await this.write(row);
+    },signal);
+    await write();
    }
   }catch{/* Keep validated artwork in memory if IndexedDB is unavailable or full. */}
  }
@@ -293,29 +306,27 @@ export class PersistentArtwork {
    ...(current?.providerMisses?{providerMisses:current.providerMisses}:{})} satisfies Stats);
  }
 
- private async write(row:ArtworkRow){
-  await transact(artworkStores,'readwrite',async tx=>{
-   const store=tx.objectStore('artwork');
-   const [old,stats]=await Promise.all([
-    read<ArtworkRow|undefined>(store.get([this.accountId,row.artworkKey])),
-    read<Stats|undefined>(tx.objectStore('meta').get(this.accountId)),
-   ]);
-   if(old&&old.fetchedAt>row.fetchedAt)return;
-   store.put(row);
-   if(row.providerKey){
-    tx.objectStore('catalog').put({accountId:this.accountId,kind:linkKind,cacheKey:row.providerKey,artworkKey:row.artworkKey} satisfies ArtworkLink);
-   }
-   const limits=!this.limitsWereSet&&validArtworkLimits(stats?.artworkLimits)?stats.artworkLimits:this.limits;
-   if(stats){
-    const usage:ArtworkUsage={count:stats.artworkCount+(old?0:1),bytes:stats.artworkBytes-(old?.byteLength??0)+row.byteLength,
-     providers:(stats.providerCount??0)+Number(!!row.providerKey)-Number(!!old?.providerKey)};
-    if(!artworkOverHighWater(usage,limits)){this.recordUsage(tx,usage,stats);return;}
-   }
-   const entries=await this.accountRows(tx);
-   const victims=new Set(selectArtworkEvictions(entries,limits,this.protectedKeys));
-   this.remove(tx,entries.filter(entry=>victims.has(entry.artworkKey)));
-   this.stats(tx,entries.filter(entry=>!victims.has(entry.artworkKey)),stats);
-  },this.signal);
+ private async write(tx:IDBTransaction,row:ArtworkRow){
+  const store=tx.objectStore('artwork');
+  const [old,stats]=await Promise.all([
+   read<ArtworkRow|undefined>(store.get([this.accountId,row.artworkKey])),
+   read<Stats|undefined>(tx.objectStore('meta').get(this.accountId)),
+  ]);
+  if(old&&old.fetchedAt>row.fetchedAt)return;
+  store.put(row);
+  if(row.providerKey){
+   tx.objectStore('catalog').put({accountId:this.accountId,kind:linkKind,cacheKey:row.providerKey,artworkKey:row.artworkKey} satisfies ArtworkLink);
+  }
+  const limits=!this.limitsWereSet&&validArtworkLimits(stats?.artworkLimits)?stats.artworkLimits:this.limits;
+  if(stats){
+   const usage:ArtworkUsage={count:stats.artworkCount+(old?0:1),bytes:stats.artworkBytes-(old?.byteLength??0)+row.byteLength,
+    providers:(stats.providerCount??0)+Number(!!row.providerKey)-Number(!!old?.providerKey)};
+   if(!artworkOverHighWater(usage,limits)){this.recordUsage(tx,usage,stats);return;}
+  }
+  const entries=await this.accountRows(tx);
+  const victims=new Set(selectArtworkEvictions(entries,limits,this.protectedKeys));
+  this.remove(tx,entries.filter(entry=>victims.has(entry.artworkKey)));
+  this.stats(tx,entries.filter(entry=>!victims.has(entry.artworkKey)),stats);
  }
 }
 

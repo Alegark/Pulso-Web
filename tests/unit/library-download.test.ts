@@ -26,7 +26,7 @@ import type {TelegramSessionClient} from '../../src/telegram/session-client';
 import type {BotSearchTarget} from '../../src/telegram/bot-search-protocol';
 const selection=Array.from({length:4},(_,i)=>({...track,id:`11111111-1111-4111-8111-11111111111${i+1}`,title:`Pista ${i+1}`}));
 const batch=():LibraryDownloadCheckpoint=>({id:crypto.randomUUID(),trackIds:selection.map(t=>t.id),cursor:0,pending:null});
-function fixture(checkpoint=batch(),options:{onAudio?:()=>void;twoBots?:boolean;absent?:boolean;flood?:boolean|number;expired?:boolean;alternates?:boolean;tracks?:Track[];parked?:Map<string,HeldDownload>}={}){
+function fixture(checkpoint=batch(),options:{onAudio?:()=>void;onMessage?:(message:string)=>void;twoBots?:boolean;absent?:boolean;flood?:boolean|number;expired?:boolean;alternates?:boolean;tracks?:Track[];parked?:Map<string,HeldDownload>}={}){
  const requests:string[]=[],queries:string[]=[],downloads:string[]=[],abort=new AbortController();
  const parked=options.parked??new Map<string,HeldDownload>(),checkpoints:LibraryDownloadCheckpoint[]=[];
  let flooded=false,expired=false;
@@ -70,9 +70,43 @@ function fixture(checkpoint=batch(),options:{onAudio?:()=>void;twoBots?:boolean;
    checkpoint,saveCheckpoint:v=>{saved=v;checkpoints.push(v);},parkDownload:(id,pending)=>parked.set(id,pending),
    heldDownload:id=>parked.get(id)??null,clearHeldDownload:(id,expected)=>{
     if(sameHeldDownload(parked.get(id)??null,expected))parked.delete(id);
-   },update:(v,message)=>{rows=v;messages.push(message);}}),
+   },update:(v,message)=>{rows=v;messages.push(message);options.onMessage?.(message);}}),
  };
 }
+
+test('T50-U2.9 a real candidate rejection survives interruption and is excluded after restart',async()=>{
+ const run=fixture(batch(),{alternates:true,onMessage:message=>{if(message.includes('La opción no coincide'))run.abort.abort();}});
+ run.attempt.save=async()=>({state:'failed',trackId:null,rejection:'import-tag-mismatch'});
+ run.attempt.reconcileDownload=async()=>({state:'missing',trackId:null});
+ const flight=run.run();
+ assert.equal(await flight,'stopped');
+ const checkpoint=copyLibraryDownloadCheckpoint(JSON.parse(JSON.stringify(run.checkpoint)))!;
+ assert.equal(checkpoint.pending?.kind,'network');
+ assert.equal(checkpoint.candidateHistory?.[0]?.[1][0]?.digest,'a'.repeat(64));
+ const resumed=fixture(checkpoint,{alternates:true});
+ assert.equal(await resumed.run(),'finished');
+ assert.deepEqual(resumed.downloads,['alternate','row']);
+});
+
+test('T50-U2.9 checkpoint and held receipts preserve both exclusions before cursor rewind',async()=>{
+ const [first,second]=['a','b'].map(value=>({kind:'save' as const,operationId:crypto.randomUUID(),attempts:[{digest:value.repeat(64),rowKey:value.repeat(64)}]}));
+ const id=selection[2].id;
+ const parked=new Map<string,HeldDownload>([[id,second]]);
+ const run=fixture({...batch(),cursor:2,pending:{...first,index:2}},{alternates:true,parked});
+ run.attempt.inspectDownload=async()=>null;
+ const reconciled:string[]=[];
+ run.attempt.reconcileDownload=async operationId=>{reconciled.push(operationId);return {state:'missing',trackId:null};};
+ run.attempt.lookup=async choice=>{if(choice.id==='local:'+selection[0].id)run.abort.abort();return null;};
+ assert.equal(await run.run(),'stopped');
+ assert.deepEqual(reconciled,[first.operationId,second.operationId]);
+ assert.equal(parked.has(id),false);
+ const checkpoint=copyLibraryDownloadCheckpoint(JSON.parse(JSON.stringify(run.checkpoint)))!;
+ assert.deepEqual(checkpoint.candidateHistory,[[id,[...first.attempts,...second.attempts]]]);
+ const resumed=fixture(checkpoint,{alternates:true,parked});
+ assert.equal(await resumed.run(),'finished');
+ assert.equal(resumed.rows[2].reason,'no-valid-file');
+ assert.equal(resumed.rows[3].confirmed,true);
+});
 
 test('a definite failure after two reused tracks leaves the fourth track eligible',async()=>{
  const run=fixture(),save=run.attempt.save;

@@ -12,25 +12,40 @@ interface TrackingStorage {getItem(key:string):string|null;setItem(key:string,va
 const storage=():TrackingStorage=>sessionStorage;
 export function readRemovalTracking(store:()=>TrackingStorage=storage){
  let raw:string|null;
- try{raw=store().getItem(COPY_REMOVAL_TRACKING_KEY);}catch{return {tracking:null,invalid:false,unavailable:true};}
- if(raw===null)return {tracking:null,invalid:false,unavailable:false};
- try{const tracking=raw.length<=256?removal.copyRemovalTracking(JSON.parse(raw)):null;
- return {tracking,invalid:!tracking,unavailable:false};
- }catch{return {tracking:null,invalid:true,unavailable:false};}
+ try{raw=store().getItem(COPY_REMOVAL_TRACKING_KEY);}catch{return {tracking:null,references:[],invalid:false,unavailable:true};}
+ if(raw===null)return {tracking:null,references:[],invalid:false,unavailable:false};
+ try{
+  const decoded:unknown=raw.length<=8192?JSON.parse(raw):null;
+  const references=(Array.isArray(decoded)?decoded:[decoded]).map(removal.copyRemovalTracking);
+  if(references.length<=33&&references.every((value):value is Tracking=>value!==null))
+   return {tracking:references[0]??null,references,invalid:false,unavailable:false};
+ }catch{/* Invalid stored reference. */}
+ return {tracking:null,references:[],invalid:true,unavailable:false};
 }
 export function persistRemovalTracking(value:Tracking,store:()=>TrackingStorage=storage):boolean{
- try{const old=readRemovalTracking(store);if(old.invalid||old.unavailable||old.tracking&&!same(old.tracking,value))return false;
- store().setItem(COPY_REMOVAL_TRACKING_KEY,JSON.stringify(value));const read=readRemovalTracking(store);return !!read.tracking&&same(read.tracking,value);
+ try{
+  const old=readRemovalTracking(store);if(old.invalid||old.unavailable)return false;
+  if(old.references.some(ref=>same(ref,value)))return true;
+  if(old.references.length>=33)return false;
+  const next=[...old.references,value];
+  store().setItem(COPY_REMOVAL_TRACKING_KEY,JSON.stringify(next.length===1?value:next));
+  return readRemovalTracking(store).references.some(ref=>same(ref,value));
  }catch{return false;}
 }
 export function clearRemovalTracking(value:Tracking,store:()=>TrackingStorage=storage):boolean{
- try{const read=readRemovalTracking(store);if(read.invalid||read.unavailable)return false;if(!read.tracking)return true;if(!same(read.tracking,value))return false;
- store().removeItem(COPY_REMOVAL_TRACKING_KEY);return store().getItem(COPY_REMOVAL_TRACKING_KEY)===null;
+ try{
+  const old=readRemovalTracking(store);if(old.invalid||old.unavailable)return false;
+  const next=old.references.filter(ref=>!same(ref,value));
+  if(next.length===old.references.length)return true;
+  if(next.length)store().setItem(COPY_REMOVAL_TRACKING_KEY,JSON.stringify(next.length===1?next[0]:next));
+  else store().removeItem(COPY_REMOVAL_TRACKING_KEY);
+  const read=readRemovalTracking(store);
+  return !read.invalid&&!read.unavailable&&read.references.length===next.length&&next.every((ref,i)=>same(ref,read.references[i]));
  }catch{return false;}
 }
 export interface CopyRemovalStartup {readonly pending:readonly Tracking[];readonly unknown:boolean;readonly storageUnavailable:boolean}
 export async function scanCopyRemovalStartup(context:removal.RemovalReadContext,core:Pick<typeof removal,'readPendingCopyRemovals'>=removal,store:()=>TrackingStorage=storage):Promise<CopyRemovalStartup>{
- const saved=readRemovalTracking(store);const pending:Tracking[]=saved.tracking?[saved.tracking]:[];
+ const saved=readRemovalTracking(store);const pending:Tracking[]=[...saved.references];
  let unknown=saved.invalid&&!saved.unavailable;
  try{const found=await core.readPendingCopyRemovals(context);if(found.length>32)unknown=true;
  for(const value of found.slice(0,32)){const ref=removal.copyRemovalTracking(value);if(!ref){unknown=true;continue;}if(!pending.some(p=>same(p,ref)))pending.push(ref);}
@@ -77,6 +92,7 @@ const reason=(value:string):RemovalPanelReason=>({busy:'busy',limit:'limit',miss
 export function createCopyRemovalController(host:CopyRemovalHost,core:typeof removal=removal,prepareRuntime=prepareCopyRemovalRuntime,store:()=>TrackingStorage=storage){
  let view:RemovalView=empty,run:Run|null=null,disposed=false,unknown=true,pending:Tracking[]=[];
  let initialized=false;
+ const acknowledged=new Set<string>();
  function publish(patch:Partial<RemovalView>){if(disposed)return;view=Object.freeze({...view,...patch,working:run?.settling?true:patch.working??view.working,pendingCount:pending.length+(unknown?1:0)});host.changed();}
  function gate(){if(!disposed)host.blocking(unknown||pending.length>0||run!==null,run===null&&(unknown||pending.length>0));}
  function own(r:Run){return !disposed&&run===r;}
@@ -100,7 +116,18 @@ export function createCopyRemovalController(host:CopyRemovalHost,core:typeof rem
   if(!own(r))return;
   const current=own(r)&&safe(r.raw)&&!!r.reservation?.current(),tracking=r.tracking;
   let resolved=!!tracking&&current&&removalResolved(outcome,tracking);
-  if(resolved&&tracking){if(clearRemovalTracking(tracking,store))pending=pending.filter(p=>!same(p,tracking));else{resolved=false;unknown=true;}}
+  if(resolved&&tracking){
+   if(outcome.preparation==='recorded'){
+    const persisted=persistRemovalTracking(tracking,store);
+    if(!persisted)unknown=true;
+    resolved=!!r.context&&persisted&&await core.acknowledgeCopyRemoval(outcome,r.context);
+    if(resolved)acknowledged.add(tracking.operationId);
+   }
+   if(resolved){
+    if(clearRemovalTracking(tracking,store)){acknowledged.delete(tracking.operationId);pending=pending.filter(p=>!same(p,tracking));}
+    else{resolved=false;unknown=true;}
+   }
+  }
   if(!resolved&&tracking)add(tracking);
   publish({state:resolved?'result':'uncertain',outcome,working:false,canConfirm:false,canContinue:false,canInspect:!resolved||pending.length>0||unknown,revision:null,declaration:null,confirmed:false,reason:null,
    message:resolved&&(outcome.publication==='unknown'||outcome.physical==='unknown')?'El registro confirma que el intento terminó. El vínculo actual de la copia no puede deducirse de ese resultado histórico.':outcome.primary?'No se pudo completar toda la retirada. Se conserva el resultado comprobado y el seguimiento necesario.':null});
@@ -173,7 +200,12 @@ export function createCopyRemovalController(host:CopyRemovalHost,core:typeof rem
     const target=await core.readCopyRemovalTarget(tracking,{signal:r.abort.signal,current:()=>live(r)});
     r.token.end();r.token=null;
     if(!live(r))return;
-    if(!target){pending.push(pending.shift()!);publish({state:'uncertain',working:false,canInspect:true,message:'No podemos recuperar la biblioteca original o el destino de esta retirada. Su resultado histórico sigue desconocido.'});return;}
+    if(!target){
+     if(acknowledged.has(tracking.operationId)&&clearRemovalTracking(tracking,store)){
+      acknowledged.delete(tracking.operationId);pending=pending.filter(ref=>!same(ref,tracking));
+      publish({state:'result',working:false,canInspect:pending.length>0||unknown,message:'Se confirmó el cierre de esta retirada.'});return;
+     }
+     pending.push(pending.shift()!);publish({state:'uncertain',working:false,canInspect:true,message:'No podemos recuperar la biblioteca original o el destino de esta retirada. Su resultado histórico sigue desconocido.'});return;}
     if(!await reserve(r,target)||!live(r)||!r.context)return;
     const inspected=await core.inspectCopyRemoval(tracking,r.context);
     if(!live(r)){if(own(r))publish({state:'uncertain',working:false,canInspect:true,message:'El resultado necesita una revisión con el control actual.'});return;}

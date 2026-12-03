@@ -27,6 +27,7 @@ function harness(options:any={}){
   async planCopyRemoval(_candidate:any,c:any){events.push('plan');assert.ok(c.current(),'fresh guard after reserve changed epoch');assert.ok(c.runtimeProtectionCurrent(target));contexts.push(c);return {kind:'ready',plan,tracking:ref,planRevision:1,summary};},
   releaseCopyRemovalPlan(){events.push('release-plan');},
   async confirmCopyRemoval(_p:any,_consent:any,c:any){confirms++;assert.equal(c,contexts.at(-1));assert.deepEqual(readRemovalTracking(()=>store).tracking,ref,'tracking read back before core dispatch');events.push('confirm');return options.confirm?await options.confirm():outcome();},
+  async acknowledgeCopyRemoval(){return true;},
   async cancelCopyRemoval(){events.push('cancel');return outcome({publication:'unknown',preparation:'not-dispatched'});},
   async readPendingCopyRemovals(){events.push('scan');return [];},
   async readCopyRemovalTarget(){events.push('target');return options.missing?null:target;},
@@ -88,10 +89,11 @@ test('return focus uses fallback for connected disabled opener',()=>{
 });
 
 
-test('tracking cleanup distinguishes unavailable, corrupt and mismatched values from absence',()=>{
+test('tracking cleanup preserves other references and rejects corrupt or unavailable storage',()=>{
  assert.equal(clearRemovalTracking(ref,()=>({getItem(){throw Error('synthetic unavailable');},setItem(){},removeItem(){throw Error('must not remove');}})),false);
  assert.equal(clearRemovalTracking(ref,()=>memory('{')),false);
- assert.equal(clearRemovalTracking(ref,()=>memory(JSON.stringify({...ref,operationId:'33333333-3333-4333-8333-333333333333'}))),false);
+ const other=JSON.stringify({...ref,operationId:'33333333-3333-4333-8333-333333333333'});
+ const otherStore=memory(other);assert.equal(clearRemovalTracking(ref,()=>otherStore),true);assert.equal(otherStore.getItem(),other);
  assert.equal(clearRemovalTracking(ref,()=>memory()),true);
  const saved=memory(JSON.stringify(ref));assert.equal(clearRemovalTracking(ref,()=>saved),true);assert.equal(saved.getItem(),null);
 });

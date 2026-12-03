@@ -63,6 +63,7 @@ export async function downloadSong(p:Omit<Parameters<typeof acquireFromOrderedBo
   previousAttempts=attempts;
   p.onFailedCandidates?.(attempts);
   failedDigests.add(audio.sha256);
+  excludedRowKeys.add(rowKey);
   network();
   const reason=rejection==='import-tag-mismatch'?'metadatos':'duración';
   p.message(rejection?`La opción no coincide (${reason}) · probando otra…`:'Probando otra opción…');

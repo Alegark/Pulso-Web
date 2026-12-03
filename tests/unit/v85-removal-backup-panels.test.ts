@@ -8,6 +8,8 @@ import {chromiumPath,chromiumSkipReason} from '../../scripts/chromium-path.mjs';
 // Run the production entry points with native IDB, Web Locks and React. Inject
 // failures at the operation boundary and give every case its own browser context.
 const fixture=`
+import {PlayerArtworkCache} from './src/library/player-artwork-cache';
+import {ArtworkPrefetcher} from './src/library/artwork-prefetch';
 import {createElement} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
@@ -23,7 +25,7 @@ import {previewOrganization,applyOrganization,exportOrganization,startOrganizati
 import {editTrack} from './src/library/library';
 import {libraryMembershipKey,makeLibraryMembership} from './src/library/library-membership';
 import {Activity} from './src/playback/ownership';
-import {createCopyRemovalController} from './src/ui/local-copy-removal-state';
+import {createCopyRemovalController,persistRemovalTracking,readRemovalTracking,scanCopyRemovalStartup} from './src/ui/local-copy-removal-state';
 import {OrganizationPanel} from './src/ui/OrganizationPanel';
 import {LibraryDownloadController} from './src/ui/LibraryDownloadController';
 import {albumCoordinator} from './src/library/album-download';
@@ -95,6 +97,36 @@ const lockFailure=async(work)=>{
  try{return await work();}finally{navigator.locks.request=original;}
 };
 
+export async function replacedArtworkDuringWrite(inTransaction){
+ const account=id(29),cache=new PlayerArtworkCache(account);
+ let enter,release,requests=0;
+ const entered=new Promise(resolve=>{enter=resolve;});
+ const unblocked=new Promise(resolve=>{release=resolve;});
+ class WaitingBlob extends Blob {
+  async arrayBuffer(){enter();await unblocked;return super.arrayBuffer();}
+ }
+ const BlobType=inTransaction?Blob:WaitingBlob;
+ const image={state:'ready',blob:new BlobType([bytes],{type:'image/png'}),mime:'image/png',width:1,height:1,sha256:sha};
+ const prefetcher=new ArtworkPrefetcher({cache,online:()=>true,visible:()=>true,idle:()=>true,readLocalBatch:async()=>new Map(),
+  provider:{loadDetailed:async()=>++requests===1?{state:'hit',album:'Old',image}:{state:'miss'}}});
+ const job={key:'edition',aliasKeys:['old'],trackIds:[],fuzzy:false,tier:'rest',query:{title:'Tema',artist:'Artista',album:'Edición',durationSeconds:60,editionId:1,trackId:2}};
+ const next={...job,aliasKeys:['new']};
+ const put=IDBObjectStore.prototype.put;
+ try{
+  if(inTransaction)IDBObjectStore.prototype.put=function(value,...rest){
+   const result=put.call(this,value,...rest);
+   if(this.name==='catalog'&&value.cacheKey==='old'){enter();prefetcher.schedule([next]);}
+   return result;
+  };
+  prefetcher.schedule([job]);const flight=prefetcher.resume();
+  await Promise.race([entered,flight.then(()=>{throw Error('Expected blocked native cache save');})]);
+  if(!inTransaction)prefetcher.schedule([next]);
+  release();await flight;
+  const cold=new PlayerArtworkCache(account);
+  try{return [requests,!!cache.get(job.key),!!cache.get('old'),!!await cold.peekProvider(job.key),!!await cold.peekProvider('old')];}
+  finally{cold.retire();}
+ }finally{IDBObjectStore.prototype.put=put;release();prefetcher.dispose();cache.retire();}
+}
 export async function retainedFavorite(){
  await seedCopy({withPlaylist:true});
  const alias={...track,id:id(12),assetId:null,favorite:true};
@@ -113,6 +145,27 @@ export async function retainedFavorite(){
   const outcome=await confirmCollection(preview,{...host,async reserve(){reservations++;return host.reserve();}});
   const saved=await readRecord('tracks',track.id);
   return [outcome.metadata,outcome.removed,outcome.skipped,reservations,saved.assetId,(await readRecord('tracks',alias.id)).favorite];
+ }finally{navigator.locks.request=original;}
+}
+export async function replacedCollectionAsset(){
+ await seedCopy({withPlaylist:true});
+ const preview=await previewCollection();
+ const replacement={...asset,storageKey:id(24),revision:2};
+ const original=navigator.locks.request;
+ let reservations=0;
+ try{
+  navigator.locks.request=async function(){
+   const result=await original.apply(this,arguments);
+   if(result?.metadata==='committed')await transact(['assets','chunks','jobs','settings'],tx=>{
+    tx.objectStore('assets').put(replacement,asset.id);
+    tx.objectStore('chunks').put(bytes,[replacement.storageKey,0]);
+    tx.objectStore('jobs').put({version:1,operationId:id(26),owner:id(11),revision:2,state:'sealed',backend:'idb',storageKey:replacement.storageKey,bytes:1,expectedBytes:1,asset:replacement,track,expectedAssetRevision:1,result:{track,duplicate:false}},id(26));
+    tx.objectStore('settings').put({operationId:id(26),owner:id(11),everPublished:true},['asset-ownership','idb',replacement.storageKey]);
+   });
+   return result;
+  };
+  const result=await confirmCollection(preview,{...host,async reserve(){reservations++;return host.reserve();}});
+  return [preview.copiesEligible,result.metadata,result.skipReasons,reservations,!!await readRecord('chunks',[replacement.storageKey,0])];
  }finally{navigator.locks.request=original;}
 }
 export async function receiptSettlement(mode){
@@ -152,12 +205,13 @@ export async function scanLimit(mode){
  const next=IDBCursor.prototype.continue;
  IDBCursor.prototype.continue=function(...args){continued++;return next.apply(this,args);};
  try{
-  await previewCollection();
+  try{await previewCollection();}
+  catch(error){return [error.message,bulk,continued];}
   throw Error('Expected snapshot to reject');
- }catch(error){return [error.message,bulk,continued];}
+ }
  finally{IDBObjectStore.prototype.getAll=getAll;IDBObjectStore.prototype.getAllKeys=getKeys;IDBCursor.prototype.continue=next;}
 }
-export async function continuationAfterRename(){
+export async function continuationAfterRename(related){
  await seedCopy();
  const unrelated={...playlist,entries:[]};
  await writeRecord('playlists',unrelated.id,unrelated);
@@ -176,8 +230,11 @@ export async function continuationAfterRename(){
   assert(result.state==='deleting'&&result.recoveryRequired,'Durable deleting receipt');
  }finally{IDBObjectStore.prototype.delete=remove;}
  await writeRecord('playlists',unrelated.id,{...unrelated,name:'Renamed list',revision:2});
+ if(related)await writeRecord('playlists',unrelated.id,{...playlist,revision:3});
  const inspected=await removal.inspectCopyRemoval(plan.tracking,context);
+ assert(inspected.summary?.playlistEntries===(related?1:0),'Summary reflects the current references');
  assert(inspected.continuation,'Continue after independent edit: '+inspected.outcome.primary?.code);
+ if(related)await writeRecord('playlists',unrelated.id,{...playlist,name:'Updated related list',revision:4});
  const result=await removal.continueCopyRemoval(inspected.continuation,{...consent,planRevision:inspected.planRevision},context);
  return [result.state,await removal.acknowledgeCopyRemoval(result,context),await readRecord('chunks',[asset.storageKey,0])===undefined];
 }
@@ -192,11 +249,23 @@ export async function retryAcknowledgement(){
  const ack=()=>removal.acknowledgeUnreferencedCopyRemoval(result,context);
  return [await lockFailure(ack),await ack(),await ack()];
 }
-export async function reconciledAcknowledgement(state,present){
+function removalController(core=removal){
+ const activity=new Activity();activity.open();
+ return createCopyRemovalController({activity,changed(){},canStart:()=>true,canRecover:()=>true,captureRaw:()=>()=>true,
+  reserve:()=>({kind:'reserved',reservation:{current:()=>true,release(){}}}),blocking(){},refresh:async()=>{}},
+  core,async()=>({kind:'ready',runtime:{current:()=>true,release(){}}}));
+}
+export async function reconciledAcknowledgement(state,present,deny=false){
  await seedCopy({detached:true,present});
  await seedReceipt(state);
- const inspected=await removal.inspectCopyRemoval(tracking,context);
- return [inspected.outcome.state,inspected.outcome.physical,await removal.acknowledgeCopyRemoval(inspected.outcome,context),!!await readRecord('settings',journalKey(tracking.operationId))];
+ assert(persistRemovalTracking(tracking),'Persisted receipt');
+ const controller=removalController({...removal,acknowledgeCopyRemoval:(...args)=>deny?lockFailure(()=>removal.acknowledgeCopyRemoval(...args)):removal.acknowledgeCopyRemoval(...args)});
+ controller.initialize(await scanCopyRemovalStartup(context));
+ try{
+  await controller.callbacks(controller.getView()).inspect();
+  const view=controller.getView();
+  return [view.outcome.state,view.outcome.physical,view.state,!!readRemovalTracking().tracking,!!await readRecord('settings',journalKey(tracking.operationId))];
+ }finally{await controller.dispose();}
 }
 export async function viewBudget(shared){
  if(shared){
@@ -264,24 +333,30 @@ export async function queueRemoval(){
  }finally{Storage.prototype.removeItem=original;root.unmount();}
 }
 export async function rotatePending(){
- const activity=new Activity();activity.open();
- const other={...tracking,operationId:id(25)};
- const inspected=[];
- const controller=createCopyRemovalController({activity,changed(){},canStart:()=>true,canRecover:()=>true,captureRaw:()=>()=>true,
-  reserve:()=>({kind:'reserved',reservation:{current:()=>true,release(){}}}),blocking(){},refresh:async()=>{}},
-  {...removal,async readCopyRemovalTarget(value){inspected.push(value.operationId);return value.operationId===other.operationId?asset:null;},
-   async inspectCopyRemoval(){return {outcome:{tracking:other,state:'removed',physical:'absent',publication:'unpublished',recoveryRequired:false,preparation:'recorded',primary:null},continuation:null,planRevision:null,summary:null};}},
-  async()=>({kind:'ready',runtime:{current:()=>true,release(){}}}),()=>sessionStorage);
- controller.initialize({pending:[tracking,other],unknown:false,storageUnavailable:false});
+ await seedCopy({detached:true});
+ await seedReceipt();
+ const orphan={...tracking,incarnation:id(25)};
+ assert(persistRemovalTracking(orphan),'Persisted orphan');
+ const controller=removalController();
+ controller.initialize(await scanCopyRemovalStartup(context));
  try{
-  for(let i=0;i<3;i++)await controller.callbacks(controller.getView()).inspect();
-  return [inspected,controller.getView().pendingCount];
+  await controller.callbacks(controller.getView()).inspect();
+  const before=controller.getView().pendingCount;
+  await controller.callbacks(controller.getView()).inspect();
+  let view=controller.getView();
+  assert(view.canContinue,'Real recovery continuation');
+  controller.callbacks(view).declaration(consent.declaration);
+  view=controller.getView();controller.callbacks(view).confirmed(true);
+  view=controller.getView();await controller.callbacks(view).continue({...consent,planRevision:view.revision});
+  return [before,controller.getView().outcome.state,controller.getView().pendingCount,readRemovalTracking().references,
+   !!await readRecord('settings',journalKey(tracking.operationId)),!!await readRecord('chunks',[asset.storageKey,0])];
  }finally{await controller.dispose();}
 }
 export async function stalePanel(mode){
  const activity=new Activity();activity.open();
  const root=mount();
- const render=canWrite=>flushSync(()=>root.render(createElement(OrganizationPanel,{activity,canWrite,onStatus(){},onCommitted:async()=>{}})));
+ let refreshes=0;
+ const render=canWrite=>flushSync(()=>root.render(createElement(OrganizationPanel,{activity,canWrite,onStatus(){},onCommitted:async()=>{refreshes++;}})));
  render(true);
  const input=document.querySelector('input[type=file]'),transfer=new DataTransfer();
  transfer.items.add(backup());input.files=transfer.files;
@@ -303,18 +378,20 @@ export async function stalePanel(mode){
   render(false);release();
   await until(()=>activity.count===0);
   render(true);
-  return [!!button('Cancelar restauración'),!!button('Crear nueva vista previa'),button('Preparar exportación').disabled];
+  return [!!button('Cancelar restauración'),!!button('Crear nueva vista previa'),button('Preparar exportación').disabled,refreshes];
  }finally{release();navigator.locks.request=original;root.unmount();}
 }
 `;
 
 type Cases={
+ replacedArtworkDuringWrite(inTransaction:boolean):Promise<unknown>;
+ replacedCollectionAsset():Promise<unknown>;
  retainedFavorite():Promise<unknown>;
  receiptSettlement(mode:string):Promise<unknown>;
  scanLimit(mode:string):Promise<[string,number,number]>;
- continuationAfterRename():Promise<unknown>;
+ continuationAfterRename(related?:boolean):Promise<unknown>;
  retryAcknowledgement():Promise<unknown>;
- reconciledAcknowledgement(state:string,present:boolean):Promise<unknown>;
+ reconciledAcknowledgement(state:string,present:boolean,deny?:boolean):Promise<unknown>;
  viewBudget(shared:boolean):Promise<boolean>;
  mergedBudget():Promise<unknown>;
  durations(mode:string):Promise<unknown>;
@@ -363,8 +440,16 @@ async function run<T>(work:(page:Page)=>Promise<T>):Promise<T>{
  }finally{await context.close();}
 }
 
+test('T50-U2.13 replacing an artwork job during persistence publishes no stale cover or alias',async()=>{
+ for(const inTransaction of [false,true]){
+  assert.deepEqual(await run(page=>page.evaluate(mode=>v85Cases.replacedArtworkDuringWrite(mode),inTransaction)),[2,false,false,false,false]);
+ }
+});
 test('T50-U3.15 favorite retained by preview stays out of cleanup after metadata commit',async()=>{
  assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.retainedFavorite())),['committed',0,1,0,'00000000-0000-4000-8000-000000000001',false]);
+});
+test('T50-U3.15 cleanup preserves the replacement generation published after metadata commit',async()=>{
+ assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.replacedCollectionAsset())),[1,'committed',['changed'],0,true]);
 });
 test('T50-U3.16 settlement restores tracking after stale read and accepts confirmed absence',async()=>{
  for(const [mode,expected] of [['stale',['receipt-uncertain',2,true,true]],['absent',['acknowledgement-uncertain',1,false,false]]] as const){
@@ -379,15 +464,17 @@ test('T50-U3.17 collection scan stops at the row and byte bounds without bulk cl
 });
 test('T50-U3.18 unrelated playlist edit allows continuation from detached recovery',async()=>{
  assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.continuationAfterRename())),['removed',true,true]);
+ assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.continuationAfterRename(true))),['deleting',false,false]);
 });
 test('T50-U3.19 strict terminal acknowledgement retries after writer lock refusal',async()=>{
  assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.retryAcknowledgement())),[false,true,false]);
 });
 test('T50-U3.20 inspection brands terminal receipts only after absence verification',async()=>{
  for(const state of ['detached','removed']){
-  assert.deepEqual(await run(page=>page.evaluate(state=>v85Cases.reconciledAcknowledgement(state,false),state)),['removed','absent',true,false]);
+  assert.deepEqual(await run(page=>page.evaluate(state=>v85Cases.reconciledAcknowledgement(state,false),state)),['removed','absent','result',false,false]);
  }
- assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.reconciledAcknowledgement('removed',true))),['removed','present',false,true]);
+ assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.reconciledAcknowledgement('removed',true))),['removed','present','uncertain',true,true]);
+ assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.reconciledAcknowledgement('removed',false,true))),['removed','absent','uncertain',true,true]);
 });
 test('T50-U3.21 inventory charges the backing buffer exactly once',async()=>{
  assert.equal(await run(page=>page.evaluate(()=>v85Cases.viewBudget(false))),true);
@@ -411,13 +498,13 @@ test('T50-U4.26 queue write failure preserves the paused download checkpoint',as
  assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.queueRemoval())),[1,1,true,0]);
 });
 test('T50-U4.27 inspection advances past a pending reference with no target',async()=>{
- assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.rotatePending())),[[
-  '00000000-0000-4000-8000-000000000007','00000000-0000-4000-8000-000000000025','00000000-0000-4000-8000-000000000007',
- ],1]);
+ assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.rotatePending())),[2,'removed',1,[
+  {incarnation:'00000000-0000-4000-8000-000000000025',operationId:'00000000-0000-4000-8000-000000000007'},
+ ],false,false]);
 });
 test('T50-U4.28 stale apply leaves the applying phase after success or error',async()=>{
  for(const mode of ['success','error']){
-  assert.deepEqual(await run(page=>page.evaluate(mode=>v85Cases.stalePanel(mode),mode)),[false,true,false]);
+  assert.deepEqual(await run(page=>page.evaluate(mode=>v85Cases.stalePanel(mode),mode)),[false,true,false,mode==='success'?1:0]);
  }
 });
 

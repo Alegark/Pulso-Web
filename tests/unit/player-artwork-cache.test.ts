@@ -82,18 +82,26 @@ test('V64-07 · preload batches missing keys and hydrates memory',async()=>{
  assert.ok(cache.get('one'));assert.ok(cache.get('two'));
 });
 
-test('V75-U4 · saveProvider comparte una miniatura con alias y notifica al completar cada clave',async()=>{
- const cache=new PlayerArtworkCache();const writes:unknown[][]=[],notifications:string[][]=[];
- (cache as unknown as {storage:{put:(...args:unknown[])=>Promise<void>}}).storage={put:async(...args)=>{writes.push(args);}};
- cache.subscribe(()=>notifications.push(['album','fila-1','fila-2'].filter(key=>cache.get(key))));
+test('V75-U4 · saveProvider guarda una miniatura compartida y publica todas las claves juntas',async()=>{
+ const cache=new PlayerArtworkCache();
+ const writes:{keys:string[];image:ValidatedArtwork}[]=[],notifications:string[][]=[],keyNotifications:string[]=[];
+ const keys=['album','fila-1','fila-2'];
+ const storage={async putProvider(entries:readonly {artworkKey:string}[],image:ValidatedArtwork){
+  writes.push({keys:entries.map(entry=>entry.artworkKey),image});
+ }};
+ Object.assign(cache,{storage});
+ cache.subscribe(()=>notifications.push(keys.filter(key=>cache.get(key))));
+ for(const key of keys)cache.subscribeKey(key,()=>keyNotifications.push(key));
  const image:ValidatedArtwork={state:'ready',blob:new Blob([new Uint8Array([1,2,3])],{type:'image/png'}),mime:'image/png',width:1,height:1,sha256:'a'.repeat(64)};
- const blob=await cache.saveProvider('album','Edición',image,['fila-1','fila-2','album','fila-1']);
- assert.equal(blob,image.blob);
- assert.deepEqual(writes.map(args=>args[0]),['provider:album','provider:fila-1','provider:fila-2']);
- assert.ok(writes.every(args=>args[1]===writes[0][1]),'se debe reutilizar la misma miniatura para clave y alias');
- assert.deepEqual(['album','fila-1','fila-2'].map(key=>cache.get(key)?.album),['Edición','Edición','Edición']);
- assert.equal(notifications.length,3);assert.deepEqual(notifications.at(-1),['album','fila-1','fila-2']);
- cache.retire();
+ try{
+  const blob=await cache.saveProvider('album','Edición',image,['fila-1','fila-2','album','fila-1']);
+  assert.equal(blob,image.blob);
+  assert.deepEqual(writes,[{keys:keys.map(key=>'provider:'+key),image}]);
+  assert.equal(writes[0].image,image);
+  assert.deepEqual(keys.map(key=>cache.get(key)?.album),['Edición','Edición','Edición']);
+  assert.deepEqual(notifications,[keys]);
+  assert.deepEqual(keyNotifications,keys);
+ }finally{cache.retire();}
 });
 
 test('T42 solo notifica la clave afectada y su expulsión',()=>{

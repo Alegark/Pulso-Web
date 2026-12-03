@@ -10,7 +10,7 @@ import {copyLibraryMembership,libraryMembershipKey} from './library-membership';
 import {ARTWORK_PREFIX,type Artwork} from './artwork';
 import {LYRICS_PREFIX,type LyricsRecord} from './lyrics';
 import {normalizeSnapshot} from '../playback/queue-restore';
-import type {LocalAsset} from './library';
+import type {LocalAsset,Playlist} from './library';
 import {REMOVAL_LIMITS as L,removalUUID as uuid,positive,journalKey,markerKey,copyRemovalConsent,copyRemovalTracking,type RemovalTracking,type RemovalCandidate,type RemovalPlan,type RemovalContinuation,type RemovalReadContext,type RemovalContext,type RemovalDiscovery,type RemovalPreview,type RemovalBlocked,type RemovalSummary,type RemovalJournalV1,type RemovalConsent,type RemovalOutcome,type RemovalInspection} from './local-copy-removal-contract';
 import {removalStores,scanRemovalSnapshot,scanRemovalPrefix,validateRemovalSnapshot,validateRemovalPrefix,validateTrack,identityKey,describeRemovalData,changed,corrupt,checkRemovalChunks,type RemovalSnapshot} from './local-copy-removal-snapshot';
 export type * from './local-copy-removal-contract';
@@ -22,7 +22,7 @@ const plans=new WeakMap<RemovalPlan,PlanData>();
 const settledOutcomes=new WeakMap<RemovalOutcome,{context:RemovalContext;target:LocalAsset;tracking:RemovalTracking;state:'removed'|'not-committed';revision:number}>();
 const strictOutcomeResults=new WeakSet<RemovalOutcome>();
 const acknowledging=new WeakSet<RemovalOutcome>();
-const continuations=new WeakMap<RemovalContinuation,{journal:RemovalJournalV1;context:RemovalContext;planRevision:number;used:boolean}>();
+const continuations=new WeakMap<RemovalContinuation,{journal:RemovalJournalV1;context:RemovalContext;planRevision:number;projection:string;used:boolean}>();
 let activePlan:RemovalPlan|null=null;
 let planning=false;
 const confirmedAborts=new WeakSet<object>();
@@ -81,6 +81,23 @@ function detachedProjection(s:RemovalSnapshot,a:LocalAsset):string {
  return removalStores.map(n=>n+':'+s.entries[n].filter(e=>n!=='assets'||e.key!==a.id).map(e=>{
  if(n!=='tracks')return e.descriptor;const t=validateTrack(e.value,e.key);return t.assetId===a.id?describeRemovalData([e.key,{...t,assetId:null,audioFingerprint:{algorithm:'sha256',sha256:a.sha256,bytes:a.bytes},revision:t.revision+1}]):e.descriptor;
  }).join('|')).join('\n');
+}
+function recoveryReferences(s:RemovalSnapshot,j:RemovalJournalV1){
+ const ids=new Set(j.tracks.map(track=>track.id));
+ const tracks=s.entries.tracks.filter(row=>{
+  const track=validateTrack(row.value,row.key);
+  return ids.has(track.id)||track.audioFingerprint?.sha256===j.target.sha256&&track.audioFingerprint.bytes===j.target.bytes;
+ });
+ for(const row of tracks)ids.add(row.key as string);
+ const playlists=s.entries.playlists.flatMap(row=>{
+  const playlist=row.value as Playlist;
+  const entries=playlist.entries.filter(entry=>ids.has(entry.trackId));
+  return entries.length?[[row.key,playlist.name,entries]]:[];
+ });
+ const queue=normalizeSnapshot(s.entries.settings.find(row=>row.key==='library-playback')?.value)?.snapshot;
+ const queueEntries=queue?.entries.filter(entry=>ids.has(entry.trackId))??[];
+ const currentEntry=queueEntries.find(entry=>entry.id===queue?.currentEntryId)?.id;
+ return describeRemovalData([tracks.map(row=>row.descriptor),playlists,queueEntries,currentEntry]);
 }
 /** Short read, no Activity held, no durable writes. Root must reserve AFTER this
  * settles and create a NEW context because reserve invalidates old guards. */
@@ -241,7 +258,13 @@ export async function inspectCopyRemoval(tracking:RemovalTracking,c:RemovalConte
  return {outcome:outcome(j,null,'present'),continuation:null,planRevision:j.revision+1,summary:j.summary};
  }).then(async result=>{
  if(!j||!['detached','deleting'].includes(j.state)||result.outcome.physical!=='present')return result;
- const captured=j;await verifyDetached(captured,c);return fenced(captured,async()=>{await coherent(captured,c);check(c,captured.target);const token=Object.freeze({}) as RemovalContinuation;const revision=captured.revision+1;continuations.set(token,{journal:captured,context:c,planRevision:revision,used:false});return {...result,continuation:token,planRevision:revision};});
+ const captured=j;await verifyDetached(captured,c);return fenced(captured,async()=>{
+  const snapshot=await coherent(captured,c);check(c,captured.target);
+  const {summary}=validateRemovalSnapshot(snapshot,captured.target,true,captured);
+  const token=Object.freeze({}) as RemovalContinuation;const revision=captured.revision+1;
+  continuations.set(token,{journal:captured,context:c,planRevision:revision,projection:recoveryReferences(snapshot,captured),used:false});
+  return {...result,continuation:token,planRevision:revision,summary};
+ });
  });
  }catch(e){return {outcome:{...outcome(j,fromKnownError(e,{phase:'reconcile',backend:j?.target.backend??'idb'}),'unknown','unknown'),state:'unknown',recoveryRequired:true},continuation:null,planRevision:null,summary:null};}
 }
@@ -249,6 +272,6 @@ export async function continueCopyRemoval(token:RemovalContinuation,value:Remova
  const d=continuations.get(token),consent=copyRemovalConsent(value);if(!d||d.used||d.context!==c||!consent||consent.planRevision!==d.planRevision)return outcome(d?.journal??null,makeFailure('validate','internal','input-invalid','none'));d.used=true;let j=d.journal;
  try{await verifyDetached(j,c);return await fenced(j,async()=>{const expected=await coherent(j,c);check(c,j.target);
  // Store NEW explicit declaration with CAS before authorizing this deletion.
- j=await transaction(removalStores,'readwrite',c,async tx=>{const s=await scanRemovalSnapshot(tx,()=>check(c,j.target));snapshotCAS(s,j,true,expected.canonical);check(c,j.target);const next={...j,revision:j.revision+1,planRevision:consent.planRevision,consent};putJournal(tx,next);return next;});j=await remove(j,c,now=>{j=now;});return markTerminal(outcome(j),j,c);});
+ j=await transaction(removalStores,'readwrite',c,async tx=>{const s=await scanRemovalSnapshot(tx,()=>check(c,j.target));snapshotCAS(s,j,true,expected.canonical);if(recoveryReferences(s,j)!==d.projection)changed();check(c,j.target);const next={...j,revision:j.revision+1,planRevision:consent.planRevision,consent};putJournal(tx,next);return next;});j=await remove(j,c,now=>{j=now;});return markTerminal(outcome(j),j,c);});
  }catch(e){return outcome(j,fromKnownError(e,{phase:'cleanup',backend:j.target.backend}));}
 }

@@ -135,6 +135,7 @@ export async function confirmCollectionRemoval(token:CollectionPreviewToken,cons
   try{check(c);
    const discovery=await discoverCopyRemoval({namespace:'local',trackId:track.id,expectedTrackRevision:track.revision},host.readContext());
    if(discovery.kind!=='candidate'){skip(discovery.reason);continue;}
+   if(!sameSourceAsset(asset,discovery.target)){skip("changed");continue;}
    const reserved=await host.reserve(discovery.target);if(reserved.kind==='blocked'){skip(reserved.reason);continue;}
    try{check(c);const context:RemovalContext={signal:c.signal,current:()=>c.current()&&reserved.context.current(),runtimeProtectionCurrent:a=>c.current()&&reserved.context.runtimeProtectionCurrent(a)};const planned=await planUnreferencedCopyRemoval(discovery.candidate,context);if(planned.kind!=='ready'){skip(planned.reason);continue;}
     if(c.signal.aborted||!c.current()){releaseCopyRemovalPlan(planned.plan);return stop('cancelled');}

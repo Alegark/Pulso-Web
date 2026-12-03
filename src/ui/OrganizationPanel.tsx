@@ -145,12 +145,16 @@ export function OrganizationPanel({activity, canWrite, captureWriteCurrent, onSt
     const id = preview.operationId; storeOperation(id); setOperation(id); setPhase('apply'); setPending(true); setError('');
     try {
       await applyOrganization(preview.planId, active.signal, observe(attempt));
-      if(!ownsState())return;
+      if(!ownsState()){
+        if(mounted.current)await callbacks.current.onCommitted(attempt??undefined).catch(()=>{});
+        return;
+      }
       if(current())await committed(attempt,current);
       else {
         activity.block('backup-uncertain', false);
         if(storedOperation()===id)storeOperation(null);
         setOperation(null);setPreview(null);
+        await callbacks.current.onCommitted(attempt??undefined).catch(()=>{});
       }
     }
     catch (cause) {

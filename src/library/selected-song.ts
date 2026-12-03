@@ -68,9 +68,9 @@ function alias(value:unknown,key:string):Alias|null {
  * is a bounded, read-only indicator aid; it does not verify or hash audio. */
 export async function readSongAliasKeys(track:Track,current:()=>boolean):Promise<ReadonlySet<string>> {
  if(!current()||!validAudioFingerprint(track.audioFingerprint))return new Set();const db=await openExistingDatabase();
- try{if(!current())return new Set();const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings'),range=aliasRange();
-  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,ALIAS_LIMIT+1)),request<unknown[]>(store.getAll(range,ALIAS_LIMIT+1))]);await done;if(!current()||keys.length>ALIAS_LIMIT||keys.length!==values.length)return new Set();const out=new Set<string>();
-  for(let i=0;i<keys.length;i++){const k=keys[i];if(!Array.isArray(k)||k.length!==3||typeof k[2]!=='string')continue;const a=alias(values[i],k[2]);if(a&&a.trackId===track.id&&a.sha256===track.audioFingerprint.sha256&&a.bytes===track.audioFingerprint.bytes)out.add(a.key);}return out;
+ try{if(!current())return new Set();const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings');
+  const aliases=await readSongAliasesFrom(store,current);await done;if(!current())return new Set();const out=new Set<string>();
+  for(const [key,value] of aliases){const a=alias(value,key);if(a&&a.trackId===track.id&&a.sha256===track.audioFingerprint.sha256&&a.bytes===track.audioFingerprint.bytes)out.add(a.key);}return out;
  }finally{closeDatabase(db);}
 }
 /** Presentation only: accept an unambiguous catalogue artist for these exact bytes. */
@@ -80,13 +80,11 @@ export async function readSongDisplayArtist(track:Track,current:()=>boolean):Pro
  try{
   if(!current())return null;
   const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings');
-  const range=aliasRange();
-  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,ALIAS_LIMIT+1)),request<unknown[]>(store.getAll(range,ALIAS_LIMIT+1))]);await done;
-  if(!current()||keys.length>ALIAS_LIMIT||keys.length!==values.length)return null;
+  const aliases=await readSongAliasesFrom(store,current);await done;
+  if(!current())return null;
   const names=new Set<string>();
-  for(let i=0;i<keys.length;i++){
-   const k=keys[i];if(!Array.isArray(k)||k.length!==3||typeof k[2]!=='string')continue;
-   const a=alias(values[i],k[2]);if(!a||a.trackId!==track.id||a.sha256!==track.audioFingerprint.sha256||a.bytes!==track.audioFingerprint.bytes)continue;
+  for(const [key,value] of aliases){
+   const a=alias(value,key);if(!a||a.trackId!==track.id||a.sha256!==track.audioFingerprint.sha256||a.bytes!==track.audioFingerprint.bytes)continue;
    try{
     const parts:unknown=JSON.parse(a.key);if(!Array.isArray(parts)||parts.length!==5||typeof parts[0]!=='string'||typeof parts[1]!=='string'||typeof parts[2]!=='string'||!(parts[3]===null||typeof parts[3]==='string')||!(parts[4]===null||typeof parts[4]==='number'))continue;
     const source=parts[0].startsWith('lrclib:')?'lrclib':parts[0].startsWith('itunes:')?'itunes':parts[0].startsWith('musicbrainz:')?'musicbrainz':null;if(!source)continue;
@@ -107,13 +105,11 @@ export async function readSongArtworkIdentity(track:Track,current:()=>boolean):P
  try{
   if(!current())return null;
   const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings');
-  const range=aliasRange();
-  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,ALIAS_LIMIT+1)),request<unknown[]>(store.getAll(range,ALIAS_LIMIT+1))]);await done;
-  if(!current()||keys.length>ALIAS_LIMIT||keys.length!==values.length)return null;
+  const aliases=await readSongAliasesFrom(store,current);await done;
+  if(!current())return null;
   const matches=new Map<string,PlayerArtworkQuery>();
-  for(let i=0;i<keys.length;i++){
-   const key=keys[i];if(!Array.isArray(key)||key.length!==3||typeof key[2]!=='string')continue;
-   const a=alias(values[i],key[2]);if(!a||a.trackId!==track.id||a.sha256!==track.audioFingerprint.sha256||a.bytes!==track.audioFingerprint.bytes)continue;
+  for(const [key,value] of aliases){
+   const a=alias(value,key);if(!a||a.trackId!==track.id||a.sha256!==track.audioFingerprint.sha256||a.bytes!==track.audioFingerprint.bytes)continue;
    try{
     const parts:unknown=JSON.parse(a.key);if(!Array.isArray(parts)||parts.length!==5||typeof parts[0]!=='string'||typeof parts[1]!=='string'||typeof parts[2]!=='string'||!(parts[3]===null||typeof parts[3]==='string')||typeof parts[4]!=='number'||!Number.isFinite(parts[4])||parts[4]<=0||Math.abs(parts[4]-track.duration)>5)continue;
     const source=parts[0].startsWith('musicbrainz:')?'musicbrainz':'itunes';
@@ -147,13 +143,18 @@ function resolveAlias(track:Track,raw:Alias,choice:SongChoice):string|null{
 }
 
 export type SongAliases=ReadonlyMap<string,unknown>;
-export async function readSongAliasesFrom(store:IDBObjectStore):Promise<SongAliases>{
- const range=aliasRange();
- const [keys,values]=await Promise.all([request(store.getAllKeys(range,ALIAS_LIMIT+1)),request(store.getAll(range,ALIAS_LIMIT+1))]);
- if(keys.length>ALIAS_LIMIT||keys.length!==values.length)throw Error('song-alias-limit');
+export async function readSongAliasesFrom(store:IDBObjectStore,current=()=>true):Promise<SongAliases>{
  const entries=new Map<string,unknown>();
- keys.forEach((key,index)=>{
-  if(Array.isArray(key)&&key.length===3&&typeof key[2]==='string')entries.set(key[2],values[index]);
+ await new Promise<void>((resolve,reject)=>{
+  const scan=store.openCursor(aliasRange());
+  scan.onerror=()=>reject(scan.error);
+  scan.onsuccess=()=>{
+   const cursor=scan.result;
+   if(!cursor||!current()){resolve();return;}
+   const key=cursor.key;
+   if(Array.isArray(key)&&key.length===3&&typeof key[2]==='string')entries.set(key[2],cursor.value);
+   cursor.continue();
+  };
  });
  return entries;
 }

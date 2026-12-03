@@ -56,6 +56,12 @@ function installDatabase(t:TestContext,rows:Rows={}){
     Array.isArray(key)&&Array.isArray(range.lower)&&range.lower.every((part,i)=>key[i]===part)).slice(0,count);
    return {
     get:(key:IDBValidKey)=>respond(structuredClone(table[find(key)]?.[1])),
+    openCursor(range:{lower:IDBValidKey}){
+     const entries=select(range);let index=0;
+     const req=respond<unknown>(null);
+     const next=()=>{const entry=entries[index++];req.result=entry?{key:entry[0],value:structuredClone(entry[1]),continue:()=>queueMicrotask(()=>{next();req.onsuccess();})}:null;};
+     next();return req;
+    },
     count:(range:{lower:IDBValidKey})=>respond(select(range).length),
     getAll:(range?:{lower:IDBValidKey},count?:number)=>respond(structuredClone(select(range,count).map(([,value])=>value))),
     getAllKeys:(range?:{lower:IDBValidKey},count?:number)=>respond(structuredClone(select(range,count).map(([key])=>key))),
@@ -94,15 +100,17 @@ test('T50-U1.2 validates 50,000 MP4 sample descriptions with bounded Blob reads'
  let slices=0;
  class CountedFile extends File {
   override slice(start?:number,end?:number,type?:string){
-   assert.ok(++slices<=5,'Blob reads must be proportional to tables');
+   slices++;
    return super.slice(start,end,type);
   }
  }
  const file=new CountedFile([raw],'table.m4a');
  assert.equal(await audioMetadataView(file,'audio/mp4'),file);
+ assert.ok(slices<=5);
  slices=0;
  raw.writeUInt32BE(16,raw.length-8);
- await assert.rejects(audioMetadataView(new CountedFile([raw],'invalid.m4a'),'audio/mp4'));
+ await assert.rejects(audioMetadataView(new CountedFile([raw],'invalid.m4a'),'audio/mp4'),{name:'Error',message:'tag-invalid'});
+ assert.ok(slices<=5);
 });
 
 test('T50-U1.3 the first terminal cleanup write seals a confirmed duplicate',async t=>{
@@ -152,21 +160,21 @@ test('T50-U1.7 delivery after the last revalidation policy is removed keeps admi
  finally{restore();}
 });
 
-test('T50-U2.8 the 2,001st alias leaves the existing bulk reads usable',async t=>{
+test('T50-U2.8 legacy overflow keeps every existing alias readable',async t=>{
  const choice=(n:number):SongChoice=>({source:'itunes',id:'itunes:1:1:1:'+n,title:track.title,artist:track.artist,album:track.album,duration:track.duration});
- const keys=Array.from({length:2000},(_,i)=>songChoiceKey(choice(i+1))!);
+ const keys=Array.from({length:2001},(_,i)=>songChoiceKey(choice(i+1))!);
  assert.ok(keys.every(Boolean));
  installDatabase(t,{tracks:[[track.id,{...track,catalogChoice:choice(1)}]],assets:[[asset.id,asset]],
   settings:keys.map(key=>[['music-catalog-alias',1,key],{version:1,key,trackId:track.id,sha256:sha,bytes:1}]),
  });
- assert.equal(await rememberSongAlias(choice(2001),track.id,sha,1,current),false);
+ assert.equal(await rememberSongAlias(choice(2002),track.id,sha,1,current),false);
  const db=await openDatabase();
  try{
   const tx=admittedTransaction(db,'settings'),done=committed(tx);
   const aliases=await readSongAliasesFrom(tx.objectStore('settings'));await done;
   assert.deepEqual([...aliases.keys()],keys);
  }finally{closeDatabase(db);}
- assert.equal((await readSongAliasKeys(track,current)).size,2000);
+ assert.equal((await readSongAliasKeys(track,current)).size,2001);
  assert.equal(await readSongDisplayArtist(track,current),track.artist);
 });
 
@@ -187,9 +195,11 @@ test('T50-U2.9 closing before retry preserves the missing receipt and candidates
   },client:{searchSnapshot:()=>({available:false})} as never,providers:[],revision:1,current,signal:abort.signal,update:()=>{},
    checkpoint:readLibraryDownloadCheckpoint(account)!,saveCheckpoint:value=>writeLibraryDownloadCheckpoint(account,value)});
   assert.equal(outcome,'stopped');
-  assert.deepEqual(readLibraryDownloadCheckpoint(account)?.pending,pending);
+  const saved=readLibraryDownloadCheckpoint(account);
+  assert.equal(saved?.pending,null);
+  assert.deepEqual(saved?.candidateHistory,[[track.id,pending.attempts]]);
  }
- assert.equal(reconciled,2);
+ assert.equal(reconciled,1);
 });
 
 test('T50-U2.10 abort settles admission even when unsubscribe throws',async t=>{
@@ -286,6 +296,18 @@ test('T50-U2.13 ignores provider work replaced while reading aliases for the sam
   assert.equal(save.mock.calls.length,0);
   assert.equal(requests,2);
   assert.equal(prefetcher.stats.outcomes.edition,'miss');
+ }finally{prefetcher.dispose();cache.retire();}
+});
+
+test('T50-U2.13 an invalid cached compilation falls back to the provider hit',async()=>{
+ const cache=new PlayerArtworkCache();
+ cache.set(baseJob.key,{album:'Greatest Hits',blob:new Blob(['invalid cached image'])});
+ const prefetcher=new ArtworkPrefetcher({...environment,cache,provider:{loadDetailed:async()=>({state:'hit',album:'Greatest Hits',image})}});
+ try{
+  prefetcher.schedule([{...baseJob,query:{...query,album:null,editionId:undefined},aliasKeys:['alias']}]);
+  await prefetcher.resume();
+  assert.equal(prefetcher.stats.outcomes.edition,'hit');
+  assert.equal(cache.get('alias')?.blob,image.blob);
  }finally{prefetcher.dispose();cache.retire();}
 });
 
