@@ -110,3 +110,13 @@ Las pruebas focales pasan de 11/18 a 18/18. B-a documenta una garantía que ya s
 - Con el código final, 10/10 en Chromium y 10/10 en WebKit al repetir los cinco casos focales y `bot-timeout`, `bot-unsupported`, `manual-lane`, `manual-lane-settled` y `single`.
 
 Las 16 pruebas físicas de iPhone siguen NO EJECUTADAS.
+
+## Publicación de v83
+
+Publicada en Cloudflare Workers Free (USD 0) desde `be14933`: entrada `/releases/d968152999633920.html`, deployment `d4d5d605-18c5-4042-9155-06202416232c`, versión `058d0f50-d36e-41c4-a01e-8c1a5ec4dcb5` (87), tráfico 100 %.
+
+Batería completa: `npm run check` PASS (1222/1222 unitarias, 89/89 Cloudflare, 10/10 Python; tipos y lint PASS), `npm run typecheck:tests`, `npm run build`, `npm run test:browser` y `npm run test:browser:run` PASS. Chromium y WebKit: 16/16 módulos, 240/240 casos en cada motor. No hubo módulos fallidos en HEAD, por lo que no se requirió comparación por módulo con v82.
+
+Readback MCP: módulo 342200 bytes, SHA-256 `3b542953a6a1ab693cd518421106c9f8faf05bdfa649c6c80727ff1260940bbc`, 14 bindings y 15 reglas conservados; configuración, secretos por nombre y runtime coinciden. HTTPS: 52/52 rutas estáticas por bytes/SHA, latest y redirección 307/200 con meta, CSP y Turnstile, perfil y biblioteca anónimos 401; `sw.js` 56929 bytes, SHA-256 `1a63cdba757e75757d7d8056af8be3d7928b9735a5a73af395b7ca256aad5d74`. Chromium publicado en 1280×800 y 390×844: meta v83 y cero errores de consola o página. Manifiesto promovido: 9893 bytes, SHA-256 `ed2f8e7d31b8a8cc36132c3af93ea054e86d8f6bd300a25e0bdf7cb7494e4693`; evidencia privada en `.local/test-evidence/publish-v83/`.
+
+Prueba autenticada en Cloudflare: la ejecuta el orquestador. Las 16 pruebas físicas de iPhone siguen **NO EJECUTADAS**; P0-W permanece abierto.

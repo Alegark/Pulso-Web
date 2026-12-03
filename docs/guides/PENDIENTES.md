@@ -1,8 +1,10 @@
 # Pendientes abiertos · 2026-11-29
 
-## Estado tras v82
+## Estado tras v83
 
-Publicada v82 (`/releases/e25ce44e910d052f.html`), rama `fix/v82-sincronizacion-local-first`: sincronización local-first que protege la biblioteca persistida ante respuestas nulas o desactualizadas. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador. Las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
+Publicada v83 (`/releases/d968152999633920.html`), rama `fix/v83-bots-kdmusic`: KDMusic realiza una sola consulta por gesto, se acepta el audio entregado, la salud se calcula por canción y las filas de Biblioteca ya no muestran la barra «Preparando canción…».
+
+Siguen abiertos dos hallazgos bajos de la revisión: (a) un rechazo de `searchBot` en el propio cliente con estado anterior `acknowledged` sigue pasando a Deezer sin contactar a KDMusic (`ordered-bot-acquisition.ts:263`); en modo suelto, tratar `!queryId` como no despachado; (b) un `expired` con acuse en la descarga puede volver a consultar a KDMusic si hay otra opción y el menú no está retenido. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador. Se conservan los pendientes heredados y las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
 
 ### Antecedentes de v76
 
