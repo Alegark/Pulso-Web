@@ -16,7 +16,7 @@ function wav(){
 }
 export async function openTemporaryTelegram(identity:unknown,signal:AbortSignal){
  const base=await setupSdk(identity,signal),bytes=wav();
- let title='',peer=0,mode='',flooded=false;
+ let title='',peer=0,mode='',flooded=false,advanceDeadline=false;
  const history=(messages:unknown[]=[])=>({_:'messages.messages',messages,users:[],chats:[]});
  const report=async(kind:string,details:object)=>await (await fetch('/__playlist-event',{method:'POST',body:JSON.stringify({kind,workerAt:Date.now(),...details})})).json();
  const resolveIdentity=async(username:string)=>{
@@ -41,6 +41,7 @@ export async function openTemporaryTelegram(identity:unknown,signal:AbortSignal)
    async readHistory(_peer,_min,limit){
     if(limit===1)return history();
     if(title==='Pista 3'&&peer===101){
+     if(mode==='v83-kd-timeout'){advanceDeadline=true;return history();}
      if(mode==='bot-timeout')return history();
      if(mode==='bot-unsupported')throw new BotSearchProjectionError('unsupported');
     }
@@ -61,13 +62,13 @@ export async function openTemporaryTelegram(identity:unknown,signal:AbortSignal)
     if(reply.flood==='unknown')throw {text:'FLOOD_WAIT'};
     if(reply.flood)throw {text:'FLOOD_WAIT',seconds:reply.flood};
     if(title==='Pista 3'&&mode==='cooldown'&&!flooded){flooded=true;throw {errorMessage:'FLOOD_WAIT_2'};}
-    if(title==='Pista 3'&&!['v79','autoheal','single','cooldown','ack-lost','long-cooldown','unknown-cooldown','reconnect','suspend','notifications-off','stop','bot-timeout','bot-unsupported','manual-lane'].includes(mode))return new Uint8Array(0);
+    if(title==='Pista 3'&&!['v79','v83-kd-timeout','v83-kd-refused','v83-kd-delivers','autoheal','single','cooldown','ack-lost','long-cooldown','unknown-cooldown','reconnect','suspend','notifications-off','stop','bot-timeout','bot-unsupported','manual-lane'].includes(mode))return new Uint8Array(0);
     // Real worker rejects the invalid header; the second bot offers good bytes.
     if(title==='Pista 3'&&['autoheal','single'].includes(mode)&&peer===101)return new Uint8Array(Math.min(limit,bytes.length-offset));
     bytes[bytes.length-1]=Number(title.at(-1))+10;
     return bytes.slice(offset,offset+limit);
    },
    invalidateSession(){void base.close();},
-  });
+  },{now:()=>{const offset=advanceDeadline?180_000:0;advanceDeadline=false;return Date.now()+offset;},setTimeout:(fn,ms)=>setTimeout(fn,ms),clearTimeout:timer=>clearTimeout(timer)});
  }};
 }

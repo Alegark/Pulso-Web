@@ -91,9 +91,6 @@
 /* Selected music keeps the row's geometry; keyboard focus remains explicit. */
 .pulso-app .library-detail .collection-track-main { position:relative; }
 .pulso-app .library-detail .collection-track-main[aria-current="true"]:not(:focus-visible) { outline:none; }
-.collection-track-loading { grid-column:2;grid-row:2;min-inline-size:0;color:var(--pulso-accent-text);font-size:.8rem; }
-.collection-track-loading progress { display:block;inline-size:100%;block-size:4px;margin-block:.3rem;accent-color:var(--pulso-accent-text); }
-.pulso-app .library-detail .tracks>li:has(.collection-track-loading)>.track-actions-trigger { grid-column:3;grid-row:1; }
 
 .library-detail .tracks .collection-track-art-wrap { position:relative; width:48px; height:48px; border-radius:.3rem; }
 .library-detail .tracks li[data-track-pending="true"] .collection-track-main { opacity:.65; }

@@ -51,6 +51,25 @@ document.documentElement.dataset.testBuild=${JSON.stringify(release)};window.tes
   if(id.endsWith('/telegram/session-client.ts')){
    return code+`
 const testSearchBot=TelegramSessionClient.prototype.searchBot;
+const testDownloadBot=TelegramSessionClient.prototype.downloadBot;
+const testSearchSnapshot=TelegramSessionClient.prototype.searchSnapshot;
+TelegramSessionClient.prototype.downloadBot=async function(...args){
+ const state=testSearchSnapshot.call(this);
+ if(!window.testV83Mode||state.expectedTarget?.title!=='Pista 3')return testDownloadBot.apply(this,args);
+ if(window.testV83Mode==='v83-kd-refused'&&!window.testV83Refused){
+  window.testV83Refused=true;
+  return null;
+ }
+ const audio=await testDownloadBot.apply(this,args);
+ if(audio&&window.testV83Mode==='v83-kd-delivers'&&!window.testV83PendingInjected){
+  window.testV83PendingInjected=true;
+  this.searchSnapshot=()=>{
+   delete this.searchSnapshot;
+   return {...testSearchSnapshot.call(this),pending:true};
+  };
+ }
+ return audio;
+};
     TelegramSessionClient.prototype.searchBot=function(...args){
      if(window.testStartManualLane&&args[0].target?.title==='Pista 3'){
       window.testStartManualLane=false;
@@ -86,8 +105,9 @@ const fallbackModes=['bot-timeout','bot-unsupported','manual-lane','manual-lane-
 const updateModes=['update-resume','update-offline','update-startup','update-single','update-album','update-timeout','update-stopped','update-attempted','update-auto','update-auto-busy','update-auto-external-version','update-priority-album','update-priority-song','update-album-cancelled','update-album-other-edition'];
 const allModes=[...updateModes,...channelModes,...fallbackModes,'autoheal','missing','missing-metadata','invalid','cooldown','staging','parked','ack-lost','connected','single','album'];
 const v79Modes=['v79-retry','v79-other-track','v79-fallback','v79-partial'];
+const v83Modes=['v83-kd-timeout','v83-kd-refused','v83-kd-delivers'];
 const modes=process.env.PLAYLIST_RESUME_MODE?process.env.PLAYLIST_RESUME_MODE.split(','):allModes;
-assert.ok(modes.every(mode=>[...allModes,...v79Modes].includes(mode)),'Unknown playlist resume test case');
+assert.ok(modes.every(mode=>[...allModes,...v79Modes,...v83Modes].includes(mode)),'Unknown playlist resume test case');
 const reasons={
  missing:['1 no existe','No existe en tus bots'],
  'missing-metadata':['1 sin datos','Faltan datos para buscarla'],
@@ -147,6 +167,7 @@ try{
   const browser=await launcher.launch(engine==='chromium'?{executablePath:'/usr/bin/chromium',headless:true}:{headless:true});
   report[engine]=browser.version();
   try{for(const mode of modes){
+   const v83=v83Modes.includes(mode);
    const v79=v79Modes.includes(mode),v79Partial=mode==='v79-partial',v79Fallback=mode==='v79-fallback';
    const suspending=mode==='suspend'||mode==='suspend-short';
    const updating=updateModes.includes(mode),albumMode=mode==='album'||mode==='update-album',singleMode=mode==='single'||mode==='update-single';
@@ -171,7 +192,7 @@ try{
    try{
     await context.route('**/*',async route=>{
      const url=new URL(route.request().url());
-     if((albumMode||albumHandoff||v79)&&url.origin==='https://itunes.apple.com'){
+     if((albumMode||albumHandoff||v79||v83)&&url.origin==='https://itunes.apple.com'){
       const album={wrapperType:'collection',collectionType:'Album',collectionId:201,collectionName:'Álbum de prueba',
        artistName:'Artista prueba',trackCount:2};
       const tracks=[3,4].map((n,index)=>({wrapperType:'track',kind:'song',collectionId:201,trackId:300+n,
@@ -198,7 +219,7 @@ try{
       /^Pista [1-4](?: Artista prueba)?$/i.test(url.searchParams.get('term')??'');
      if((updating||fixtureCover)&&url.origin==='https://itunes.apple.com')return route.fulfill({headers:{'access-control-allow-origin':'*'},json:{resultCount:0,results:[]}});
      if((albumMode||updating)&&url.origin==='https://lrclib.net')return route.fulfill({headers:{'access-control-allow-origin':'*'},json:[]});
-     if(v79&&url.origin==='https://lrclib.net')return route.fulfill({json:[],headers:{
+     if((v79||v83)&&url.origin==='https://lrclib.net')return route.fulfill({json:[],headers:{
       'access-control-allow-origin':'*','access-control-allow-headers':'Lrclib-Client',
      }});
      if(url.origin!==origin){report.external.push(url.origin);return route.abort();}
@@ -260,6 +281,7 @@ try{
       }
       if(mode==='update-priority-song'&&event.kind==='read'){gateProbes++;await searchGate;}
       const network=event.kind==='read'&&event.title==='Pista 3'&&(mode==='reconnect'&&thirdSearches<=2||mode==='wake-restore'&&thirdSearches===1);
+      if(v83)return route.fulfill({json:{mode}});
       if(v79){
        const invalidAck=event.kind==='search'&&event.title==='Pista 3'&&event.peer===101&&(v79Fallback||thirdSearches===1);
        return route.fulfill({json:{mode:'v79',invalidAck}});
@@ -279,6 +301,7 @@ try{
      }
      return route.fulfill({json:cloud});
     });
+    if(v83)await context.addInitScript(mode=>{window.testV83Mode=mode;},mode);
     await context.addInitScript(({loseAck,channel,fallback,mode,user,updating})=>{
      if(mode==='manual-lane'||mode==='manual-lane-settled')window.testStartManualLane=true;
      if(mode==='manual-lane-settled')window.testManualLaneCompletesFirst=true;
@@ -429,7 +452,7 @@ try{
     await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();
     await page.locator('.library-grid button').filter({hasText:'Playlist pendiente'}).click();
     await page.getByRole('heading',{name:'Playlist pendiente',exact:true}).waitFor();
-    const operationId=fresh||v79&&!v79Partial?null:await page.evaluate(async ({user,ids,staging,parked,readyCopies,v79Partial})=>{
+    const operationId=fresh||v83||v79&&!v79Partial?null:await page.evaluate(async ({user,ids,staging,parked,readyCopies,v79Partial})=>{
      const operationId=staging?crypto.randomUUID():null;
      const db=await new Promise((resolve,reject)=>{const q=indexedDB.open('pulso-web-local-v1');q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
      try{await new Promise((resolve,reject)=>{
@@ -461,6 +484,30 @@ try{
     const dock=page.getByRole('region',{name:'Descargas',exact:true});
     const handle=dock.locator('.download-dock__handle');
     const panel=dock.locator('.download-dock__panel');
+    if(v83){
+     await page.locator('.bot-providers-list li').first().waitFor({state:'attached'});
+     assert.equal(await page.locator('.bot-providers-list li').count(),2);
+     await page.locator('.shell-nav').getByRole('button',{name:'Buscar',exact:true}).click();
+     await page.getByRole('searchbox',{name:'Canción, álbum o artista'}).fill('Pista 3');
+     await page.locator('[data-suggestion-id="local:'+ids[2]+'"]').click();
+     if(mode==='v83-kd-refused'){
+      // The direct audio row has no retained menu to retry.
+      await page.waitForFunction(()=>window.testV83Refused);
+      await page.waitForFunction(()=>document.querySelector('.song-load-retry')||
+       window.__TESTONLY_outcomes.some(result=>result.writeState==='published'));
+      assert.equal(await page.locator('.music-search-selection').getByRole('alert').textContent({timeout:1000}),'Telegram no respondió a tiempo');
+      assert.equal(await page.getByRole('button',{name:'Reintentar',exact:true}).isVisible(),true);
+      assert.equal(trace.filter(e=>e.kind==='read').length,0);
+     }else{
+      await page.waitForFunction(()=>window.__TESTONLY_outcomes.some(result=>result.writeState==='published'));
+      const readPeers=[...new Set(trace.filter(e=>e.kind==='read').map(e=>e.peer))];
+      assert.deepEqual(readPeers,mode==='v83-kd-delivers'?[101]:[102]);
+      if(mode==='v83-kd-delivers')assert.equal(await page.evaluate(()=>window.testV83PendingInjected),true);
+     }
+     assert.deepEqual(trace.filter(e=>e.kind==='search').map(e=>e.peer),mode==='v83-kd-timeout'?[101,102]:[101]);
+     report.cases.push({engine,mode,status:'PASS'});
+     continue;
+    }
     if(v79){
      if(v79Partial){
       await page.reload({waitUntil:'commit'});
@@ -983,7 +1030,7 @@ try{
      }
     }
     report.cases.push({engine,mode,searches:searches.map(e=>e.title),linked,fallbackDelayMs,status:'PASS'});
-   }catch(error){releaseStartupProbe();report.cases.push({engine,mode,status:'FAIL',error:String(error.stack??error),trace:trace.map(({kind,title,workerAt})=>({kind,title,workerAt})),dock:await page?.locator('.download-dock').textContent({timeout:500}).catch(()=>null),outcomes:await page?.evaluate(()=>window.__TESTONLY_outcomes).catch(()=>[]),notices:await page?.evaluate(()=>window.testUpdateNotices).catch(()=>[])});}
+   }catch(error){releaseStartupProbe();report.cases.push({engine,mode,status:'FAIL',error:String(error.stack??error),trace:trace.map(({kind,title,peer,workerAt})=>({kind,title,peer,workerAt})),songNotice:v83?await page?.locator('.music-search-selection').textContent({timeout:500}).catch(()=>null):undefined,dock:await page?.locator('.download-dock').textContent({timeout:500}).catch(()=>null),outcomes:await page?.evaluate(()=>window.__TESTONLY_outcomes).catch(()=>[]),notices:await page?.evaluate(()=>window.testUpdateNotices).catch(()=>[])});}
    finally{
     const result=report.cases.at(-1);
     if(result?.engine===engine&&result.mode===mode){

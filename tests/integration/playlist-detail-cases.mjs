@@ -74,6 +74,21 @@ export async function runPlaylistDetail({browser,origin,engine,check,report,run,
    await page.locator('.mini-player__expand').click();await page.locator('.player-surface').getByRole('button',{name:'Cola',exact:true}).click();assert.equal(await page.locator('.player-queue ol>li').count(),3);await page.getByRole('button',{name:'Cerrar reproductor',exact:true}).click();
    await back();await page.locator('.library-grid button').filter({hasText:'Para después'}).click();
   });
+  await check(`${engine}: a loading playlist row keeps playback without a progress bar`,async()=>{
+   await back();await openList();
+   const row=detail.locator('.collection-track-main').first();
+   await row.click();
+   const loadingRow=row.locator('..');
+   const playing=loadingRow.locator('.playback-indicator--overlay');
+   await playing.waitFor();
+   await page.evaluate(()=>window.__audio[0].dispatchEvent(new Event('waiting')));
+   await playing.waitFor({state:'hidden'});
+   const loading=await loadingRow.locator('.collection-track-loading').count();
+   const progress=await loadingRow.getByRole('progressbar').count();
+   await page.evaluate(()=>window.__audio[0].dispatchEvent(new Event('playing')));await playing.waitFor();
+   await back();await openList('Para después');
+   assert.deepEqual({loading,progress},{loading:0,progress:0});
+  });
   await check(`${engine}: selected song has no border and media artwork survives player collapse`,async()=>{
    await back();await openList();
    const rows=detail.locator('.collection-track-main');await rows.nth(0).click();
@@ -96,9 +111,6 @@ export async function runPlaylistDetail({browser,origin,engine,check,report,run,
    await rows.nth(1).click();await page.waitForFunction(old=>navigator.mediaSession.metadata?.artwork[0]?.src&&navigator.mediaSession.metadata.artwork[0].src!==old,first.src);
    assert.equal(await page.evaluate(()=>navigator.mediaSession.metadata.title),await rows.nth(1).locator('strong').innerText());
    await page.screenshot({path:`${run}/${engine}-selected-song-no-border.png`});
-   await page.evaluate(()=>window.__audio[0].dispatchEvent(new Event('waiting')));
-   await rows.nth(1).locator('..').getByRole('progressbar').waitFor();assert.equal(await detail.locator('.collection-track-loading').count(),1);
-   await page.evaluate(()=>window.__audio[0].dispatchEvent(new Event('playing')));await detail.locator('.collection-track-loading').waitFor({state:'hidden'});
    await back();await openList('Para después');
   });
   await check(`${engine}: playlist rename persists and empty/favorites covers are honest`,async()=>{

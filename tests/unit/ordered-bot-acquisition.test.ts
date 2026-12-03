@@ -279,3 +279,71 @@ test('a reused menu that conflicts on wake stays eligible on the same bot',async
  assert.equal(progress.resumeBot,0);
  assert.equal(progress.completed.size,0);
 });
+
+function acquireSingle(client:TelegramSessionClient,accept:Parameters<typeof acquireFromOrderedBots>[0]['accept']=async()=>'saved',song=target){
+ const authority=client.captureBotsCurrent();
+ return acquireFromOrderedBots({client,providers,revision:4,target:song,signal:new AbortController().signal,
+  current:()=>true,networkCurrent:authority,audioCurrent:authority,progress:()=>{},accept});
+}
+
+for(const error of ['timeout','busy'] as const)test(`v83 U1: acknowledged ${error} advances without resending`,async()=>{
+ const f=fixture([error,error,error,'success']);
+ const snapshot=f.client.searchSnapshot.bind(f.client);
+ f.client.searchSnapshot=()=>{
+  const state=snapshot();
+  return state.providerRef==='two'?{...state,error:null}:state;
+ };
+ f.client.downloadBot=async(_row,_allowed,admit)=>{
+  admit?.({queryId:snapshot().queryId!,cancel:()=>{}});
+  return audio;
+ };
+ assert.equal((await acquireSingle(f.client)).state,'audio');
+ assert.deepEqual(f.searches,['one','two']);
+});
+
+test('v83 U2: admitted bytes are saved despite a pending snapshot',async()=>{
+ const f=fixture(['success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ const download=f.client.downloadBot.bind(f.client);
+ let pendingReads=0;
+ f.client.downloadBot=async(...args)=>{
+  const result=await download(...args);
+  if(f.searches.at(-1)==='one')pendingReads=1;
+  return result;
+ };
+ f.client.searchSnapshot=()=>({...snapshot(),pending:pendingReads-->0});
+ const saved:string[]=[];
+ assert.equal((await acquireSingle(f.client,async()=>{saved.push(f.searches.at(-1)!);return 'saved';})).state,'audio');
+ assert.deepEqual(saved,['one']);
+ assert.deepEqual(f.searches,['one']);
+});
+
+test('v83 U3: refusal before admission retries the same row on the retained menu',async()=>{
+ const f=fixture(['success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ f.client.searchSnapshot=()=>({...snapshot(),expiresAt:Date.now()+30_000});
+ const download=f.client.downloadBot.bind(f.client),refs:string[]=[];
+ f.client.downloadBot=async(row,...args)=>{refs.push(row);return refs.length===1?null:download(row,...args);};
+ assert.equal((await acquireSingle(f.client)).state,'audio');
+ assert.deepEqual(f.searches,['one']);
+ assert.deepEqual(refs,['row0','row0']);
+});
+
+test('v83 U4: two metadata rejections in one song count as one health failure',async()=>{
+ const f=fixture(['success','success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ f.client.searchSnapshot=()=>{
+  const state=snapshot(),first=state.rows[0];
+  return {...state,expiresAt:Date.now()+30_000,rows:first&&state.providerRef==='one'?[first,{...first,rowRef:'alternate'}]:state.rows};
+ };
+ f.client.downloadBot=async(ref,_allowed,admit)=>{
+  f.downloads.push(ref);admit?.({queryId:snapshot().queryId!,cancel:()=>{}});
+  return {...audio,target:snapshot().expectedTarget!};
+ };
+ let rejected=0;
+ assert.equal((await acquireSingle(f.client,async()=>{
+  if(f.searches.at(-1)!=='one')return 'saved';
+  rejected++;return 'import-tag-mismatch';
+ })).state,'audio');
+ assert.equal(rejected,2);
+ assert.deepEqual(f.searches,['one','two']);
+ assert.equal((await acquireSingle(f.client,undefined,{...target,album:'Another album'})).state,'audio');
+ assert.deepEqual(f.searches,['one','two','one']);
+});
