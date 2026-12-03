@@ -1,3 +1,4 @@
+import {bindPlaybackOwner} from './owner-binding';
 import {copyRealmControl,REALM_PROTOCOL} from '../storage/database-realm-protocol';
 import type {DatabaseLifecycleState} from '../storage/database';
 import {AppFailure,makeFailure} from '../errors/app-failure';
@@ -30,12 +31,12 @@ export function attachDatabaseTransportLifecycle(listener:(state:DatabaseLifecyc
  container.addEventListener('controllerchange',change);container.addEventListener('message',message);
  return ()=>{listeners.delete(observe);container.removeEventListener('controllerchange',change);container.removeEventListener('message',message);};
 }
-async function supportsLifecycle(controller:ServiceWorker):Promise<boolean>{
+async function supportsLifecycle(controller:ServiceWorker):Promise<'binding'|'legacy'|false>{
  return new Promise(resolve=>{
  const channel=new MessageChannel();let settled=false;
- const finish=(value:boolean)=>{if(settled)return;settled=true;clearTimeout(timer);channel.port1.close();channel.port2.close();resolve(value);};
+ const finish=(value:'binding'|'legacy'|false)=>{if(settled)return;settled=true;clearTimeout(timer);channel.port1.close();channel.port2.close();resolve(value);};
  const timer=window.setTimeout(()=>finish(false),1500);
- channel.port1.onmessage=event=>{const m=event.data;finish(m?.version===1&&m.type==='transport-capabilities'&&m.idbLifecycle===1);};
+ channel.port1.onmessage=event=>{const m=event.data;finish(m?.version===1&&m.type==='transport-capabilities'&&m.idbLifecycle===1?(m.ownerBinding===1?'binding':'legacy'):false);};
  try{controller.postMessage({version:1,type:'transport-capabilities'},[channel.port2]);}catch{finish(false);}
  });
 }
@@ -47,6 +48,8 @@ export async function revalidateDatabaseTransport(ownerProof:string,current:()=>
  const supported=await supportsLifecycle(controller);
  if(!current()||controller!==navigator.serviceWorker.controller)throw failure();
  if(!supported){if(closed)throw failure();return;}
+ if(supported==='binding')await bindPlaybackOwner(controller,ownerProof,current);
+ if(!current()||controller!==navigator.serviceWorker.controller)throw failure();
  const observed=lifecycleRevision;
  const channel=new MessageChannel();const requestId=crypto.randomUUID();
  await new Promise<void>((resolve,reject)=>{

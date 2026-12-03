@@ -26,7 +26,9 @@ async function run(message:Extract<WorkerRequest,{type:'inventory'}>|Extract<Wor
  // Observe the existing directory/file before acquiring a reader. The reader
  // also opens with create:false after acquiring its generation lock.
  if(asset.backend==='opfs')try{await(await(await navigator.storage.getDirectory()).getDirectoryHandle(ASSET_DIRECTORY,{create:false})).getFileHandle(asset.storageKey,{create:false});}catch(error){if(nativeDOMName(error)==='NotFoundError')fail('verify','integrity','asset-missing','opfs');throw error;}
- reader=await openAssetReader(asset);await current();
+ const opened=await openAssetReader(asset);
+ try{checkCopyContext(context);}catch(error){opened.release();throw error;}
+ reader=opened;await current();
  if(asset.backend==='idb'){
  const db=await openDatabase();try{const tx=admittedTransaction(db,'chunks');const done=committed(tx);void done.catch(()=>{});let count=0;
  await new Promise<void>((resolve,reject)=>{const req=tx.objectStore('chunks').openKeyCursor(IDBKeyRange.bound([asset.storageKey],[asset.storageKey,[]]));req.onerror=()=>reject(req.error);req.onsuccess=()=>{try{checkCopyContext(context);const c=req.result;if(!c){if(count!==asset.chunks)fail('verify','integrity','asset-missing','idb');resolve();return;}const k=c.key;if(!Array.isArray(k)||k.length!==2||!Number.isSafeInteger(k[1])||count>=asset.chunks)fail('verify','integrity','length-mismatch','idb');if(k[1]!==count)fail('verify','integrity','asset-missing','idb');count++;c.continue();}catch(error){reject(error);try{tx.abort();}catch{/* settled */}}};});await done;

@@ -2,4 +2,5 @@
 .selected-song-actions p { margin:.2rem 0; }.selected-song-actions [role=alert] { color:var(--pulso-danger); }
 .selected-song-actions progress,.song-load-lookup progress { display:block; inline-size:100%; block-size:4px; accent-color:var(--pulso-accent-text); }
 .selected-song-actions button,.song-load-lookup button { min-width:44px; min-height:44px; color:inherit; background:transparent; border:1px solid var(--pulso-border); border-radius:.5rem; }
+.song-load-cancel,.song-load-retry { margin-block-start:.25rem; }
 .album-tracks .music-search-selection { grid-column:1/-1; min-inline-size:0; }

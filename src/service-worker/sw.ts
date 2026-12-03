@@ -12,17 +12,21 @@ import {resolveRange} from './ranges';
 import {cachedShellResponse} from './shell-response';
 import {appDocumentPath,cachedAppDocument,freshShellDocument,migrateLegacyShells,pruneShellCaches} from './shell-updates';
 import {copySourceAsset,copySourceRequest,sameSourceAsset,sourceUUID,sourceProof,type SourceCause,type PinnedRequest,type ReleaseRequest} from '../playback/local-source-protocol';
+import {bindingLockPrefix,playbackLock} from '../playback/owner-binding';
 import type {LocalAsset} from '../library/library';
+import type {MediaTraceCode} from '../playback/advance-trace';
 declare const self: ServiceWorkerGlobalScope;
-interface Ticket { assetId: string; namespace: 'local'; owner: string; generation: string; ownerProof: string; version?:2; asset?:LocalAsset }
+interface Ticket { assetId: string; namespace: 'local'; owner: string; generation: string; ownerProof: string; lockClientId: string; version?:2; asset?:LocalAsset }
 const PROTOCOL='pulso-idb-realm';
 let lifecycle:DatabaseLifecycleState|null=null;
 let schemaNotReady=false;
-let revalidating=false;
+let revalidating:Promise<void>|null=null;
 let epoch=0;
 // Proofs belong to a specific media selection. Subsequent range requests may
 // reuse the completed scan, but must still serve the exact bytes it verified.
 const verifiedAssets=new Map<string,Uint8Array>();
+type Verification={promise:Promise<Uint8Array|'unknown'|'invalid'>;abort:AbortController;users:number};
+const verifyingAssets=new Map<string,Verification>();
 function rememberVerified(key:string,proof:Uint8Array){
  if(verifiedAssets.has(key))return;
  if(verifiedAssets.size>=16)verifiedAssets.delete(verifiedAssets.keys().next().value!);
@@ -35,26 +39,75 @@ const fatal=()=>lifecycle==='versionchange'||lifecycle==='version-incompatible';
 const notice=()=>lifecycle?{protocol:PROTOCOL,version:1,type:'sw-anomaly',state:lifecycle}:null;
 function check(){if(lifecycle||schemaNotReady)throw new Error('storage-unavailable');assertDatabaseUse('read');}
 function tell(client:Client){const message=notice();if(message)try{client.postMessage(message);}catch{/* Client may have closed. */}}
+function trace(client:Client,code:MediaTraceCode){
+ try{client.postMessage({version:1,type:'local-media-status',code});}catch{/* Client may have closed. */}
+}
+function revalidate(){
+ if(fatal())return Promise.reject(new Error('storage-unavailable'));
+ if(revalidating)return revalidating;
+ const observed=epoch;
+ revalidating=Promise.resolve().then(async()=>{
+  await revalidateDatabaseRealm();const db=await openDatabase();
+  try{
+   const tx=admittedTransaction(db,'settings');const done=committed(tx);void done.catch(()=>{});
+   await request(tx.objectStore('settings').get('queue'));await done;
+   if(epoch!==observed)throw new Error('storage-unavailable');
+   lifecycle=null;schemaNotReady=false;
+  }finally{closeDatabase(db);}
+ }).finally(()=>{revalidating=null;});
+ return revalidating;
+}
 // Install before any event handler. Work permission never includes schema authority.
 registerDatabaseAdmissionPolicy({open:phase=>{
  if(phase==='upgrade'){schemaNotReady=true;return false;}
- return revalidating&&!fatal()||!lifecycle&&!schemaNotReady;
-},use:()=>revalidating&&!fatal()||!lifecycle&&!schemaNotReady,revalidate:()=>revalidating&&!fatal()});
+ return revalidating!==null&&!fatal()||!lifecycle&&!schemaNotReady;
+},use:()=>revalidating!==null&&!fatal()||!lifecycle&&!schemaNotReady,revalidate:()=>revalidating!==null&&!fatal()});
 subscribeDatabaseLifecycle(state=>{
  if(!fatal())lifecycle=state;
  epoch++;verifiedAssets.clear();
+ for(const item of verifyingAssets.values())item.abort.abort();
+ verifyingAssets.clear();
  for(const item of [...active]){try{item.invalidate();}finally{tell(item.client);}}
  retireDatabaseRealm();
 });
-async function ownerAllowed(ownerProof:unknown):Promise<boolean>{
- if(typeof ownerProof!=='string'||!/^pulso-web:local:owner:[a-f0-9-]{36}$/.test(ownerProof))return false;
- const locks=await self.navigator.locks.query();
- const proof=locks.held?.find(lock=>lock.name===ownerProof);
- return !!proof&&!!locks.held?.some(lock=>lock.name==='pulso-web:local:playback'&&lock.clientId===proof.clientId);
+let binding:{swClientId:string;lockClientId:string;ownerProof:string}|undefined;
+function holdsPlayback(held:readonly LockInfo[],lockClientId:string,ownerProof:string):boolean{
+ return held.some(lock=>lock.name===playbackLock&&lock.mode==='exclusive'&&lock.clientId===lockClientId)
+  &&held.some(lock=>lock.name===ownerProof&&lock.mode==='exclusive'&&lock.clientId===lockClientId);
+}
+async function ownerLockClient(ownerProof:unknown,swClientId:string):Promise<string|null>{
+ const bound=binding;
+ if(!bound||bound.swClientId!==swClientId||bound.ownerProof!==ownerProof)return null;
+ const {held=[]}=await self.navigator.locks.query();
+ return holdsPlayback(held,bound.lockClientId,bound.ownerProof)?bound.lockClientId:null;
+}
+async function ticketOwnerAllowed(ticket:Ticket):Promise<boolean>{
+ if(!ticket.lockClientId||!sourceProof(ticket.ownerProof))return false;
+ const {held=[]}=await self.navigator.locks.query();
+ return holdsPlayback(held,ticket.lockClientId,ticket.ownerProof);
+}
+async function bindOwner(source:Client,port:MessagePort,ownerProof:unknown):Promise<void>{
+ let bound=false;
+ try{
+  if(!sourceProof(ownerProof)||!await actualClient(source.id))return;
+  const nonce=crypto.randomUUID();
+  const confirmed=await new Promise<boolean>(resolve=>{
+   const timer=setTimeout(()=>resolve(false),5000);
+   port.onmessage=event=>{clearTimeout(timer);resolve(event.data?.confirm===true);};
+   port.postMessage({nonce});
+  });
+  if(!confirmed)return;
+  const {held=[]}=await self.navigator.locks.query();
+  const lockClientId=held.find(lock=>lock.name===bindingLockPrefix+nonce&&lock.mode==='exclusive')?.clientId;
+  if(!lockClientId||!holdsPlayback(held,lockClientId,ownerProof))return;
+  binding={swClientId:source.id,lockClientId,ownerProof};
+  bound=true;
+ }catch{/* Failure to inspect locks leaves the requester unauthorized. */}
+ finally{try{port.postMessage({bound});}finally{port.close();}}
 }
 async function actualClient(id:string):Promise<Client|null>{
  if(!id)return null;const client=await self.clients.get(id);
- return client&&new URL(client.url).origin===self.location.origin?client:null;
+ return client?.id===id&&new URL(client.url).origin===self.location.origin?client:null;
 }
 const SHELL = 'pulso-shell-BUILD_ID';
 const FILES: string[] = SHELL_FILES;
@@ -62,7 +115,7 @@ self.addEventListener('install', event => { event.waitUntil((async()=>{
  await (await caches.open(SHELL)).addAll(FILES);
  // Migrate navigation entries only after the new complete shell was cached.
  // The older worker remains active, including its audio readers and tickets.
- await migrateLegacyShells(caches,SHELL);
+ try{await migrateLegacyShells(caches,SHELL);}catch{/* The current shell is already complete. */}
 })()); });
 self.addEventListener('activate',event=>{event.waitUntil((async()=>{
  try{await pruneShellCaches(caches,SHELL);}catch{/* Cache cleanup must not prevent activation. */}
@@ -71,10 +124,11 @@ self.addEventListener('activate',event=>{event.waitUntil((async()=>{
 // No skipWaiting: una versión nueva espera el cierre de clientes anteriores.
 self.addEventListener('message',event=>{
  const source=event.source as Client|null;const port=event.ports[0];const m=event.data;
- if(!source||!port||new URL(source.url).origin!==self.location.origin||m?.version!==1)return;
+ if(!source?.id||!source.url||!port||new URL(source.url).origin!==self.location.origin||m?.version!==1)return;
  if(m.type==='transport-capabilities'){
- port.postMessage({version:1,type:'transport-capabilities',readerProtocol:'local-assets-v1',backends:['idb','opfs'],idbLifecycle:1,physicalSources:1,verifyOnRead:1});port.close();return;
+ port.postMessage({version:1,type:'transport-capabilities',readerProtocol:'local-assets-v1',backends:['idb','opfs'],idbLifecycle:1,physicalSources:1,verifyOnRead:1,ownerBinding:1});port.close();return;
  }
+ if(m.type==='bind-playback-owner'){event.waitUntil(bindOwner(source,port,m.ownerProof));return;}
  if(m.type==='pinned-local-sources'||m.type==='release-local-sources'){event.waitUntil(physicalSources(source,port,m));return;}
  if(m.type!=='fixture-tickets'&&!(m.protocol===PROTOCOL&&m.type==='revalidate'))return;
  if(m.type==='revalidate'&&copyRealmControl(m)?.type!=='revalidate'){port.postMessage({version:1,error:'No se pudo autorizar la lectura local.',status:403});port.close();return;}
@@ -83,31 +137,25 @@ self.addEventListener('message',event=>{
  let db:IDBDatabase|undefined;
  const item:ActiveRead={client,invalidate:()=>{}};active.add(item);
  try{
- if(!await ownerAllowed(m.ownerProof)){port.postMessage({version:1,error:'No se pudo autorizar la lectura local.',status:403});return;}
+ const lockClientId=await ownerLockClient(m.ownerProof,client.id);
+ if(!lockClientId){port.postMessage({version:1,error:'No se pudo autorizar la lectura local.',status:403});return;}
  if(m.type==='revalidate'){
  if(typeof m.requestId!=='string'||!/^[a-f0-9-]{36}$/.test(m.requestId))return;
  if(!fatal()){
- const observed=epoch;revalidating=true;
- try{
- await revalidateDatabaseRealm();db=await openDatabase();
- const tx=admittedTransaction(db,'settings');const done=committed(tx);void done.catch(()=>{});
- await request(tx.objectStore('settings').get('queue'));await done;
- if(epoch!==observed||!await ownerAllowed(m.ownerProof))throw new Error('storage-unavailable');
- if(epoch!==observed)throw new Error('storage-unavailable');
- lifecycle=null;schemaNotReady=false;
- }finally{revalidating=false;}
+  const observed=epoch;await revalidate();
+  if(await ownerLockClient(m.ownerProof,client.id)!==lockClientId||epoch!==observed)throw new Error('storage-unavailable');
  }
  port.postMessage({protocol:PROTOCOL,version:1,type:'revalidated',requestId:m.requestId,state:lifecycle??(schemaNotReady?'schema-not-ready':'ready')});return;
  }
  const ids=m.assetIds as unknown;
  if(!Array.isArray(ids)||ids.length>1000||ids.some(id=>typeof id!=='string'||!/^(fixture-[ABC]|[a-f0-9-]{36})$/.test(id)))throw new Error('invalid-request');
  check();db=await openDatabase();check();
- if(!await ownerAllowed(m.ownerProof))throw new Error('owner-required');check();
+ if(await ownerLockClient(m.ownerProof,client.id)!==lockClientId)throw new Error('owner-required');check();
  const generation=crypto.randomUUID();const tokens=ids.map(()=>crypto.randomUUID());
  const tx=admittedTransaction(db,'tickets','readwrite');const done=committed(tx);const store=tx.objectStore('tickets');
  const cursor=store.openCursor();cursor.onsuccess=()=>{const c=cursor.result;if(c){if((c.value as Ticket).version!==2&&(c.value as Ticket).owner===client.id&&(c.value as Ticket).generation!==generation)c.delete();c.continue();}};
- ids.forEach((assetId,i)=>store.put({assetId,namespace:'local',owner:client.id,generation,ownerProof:m.ownerProof} satisfies Ticket,tokens[i]));
- await done;check();if(!await ownerAllowed(m.ownerProof))throw new Error('owner-required');check();
+ ids.forEach((assetId,i)=>store.put({assetId,namespace:'local',owner:client.id,generation,ownerProof:m.ownerProof,lockClientId} satisfies Ticket,tokens[i]));
+ await done;check();if(await ownerLockClient(m.ownerProof,client.id)!==lockClientId)throw new Error('owner-required');check();
  port.postMessage({version:1,tokens});
  }catch{
  tell(client);
@@ -129,13 +177,14 @@ async function physicalSources(source:Client,port:MessagePort,value:unknown):Pro
  current();
  // Release may run after the proof lock was dropped: exact stored proof + client
  // + request + token identify only that resource. It grants no media authority.
- if(m.type==='pinned-local-sources'&&!await ownerAllowed(m.ownerProof)){cause='owner-unavailable';respondFailure();return;}
+ const lockClientId=m.type==='pinned-local-sources'?await ownerLockClient(m.ownerProof,client.id):null;
+ if(m.type==='pinned-local-sources'&&!lockClientId){cause='owner-unavailable';respondFailure();return;}
  current();db=await openDatabase();current();
- const result=await ticketTransaction(db,m,client.id,current);
+ const result=await ticketTransaction(db,m,client.id,current,lockClientId);
  if(result){cause=result;respondFailure();return;}
  current();
  if(m.type==='pinned-local-sources'){
- if(!await ownerAllowed(m.ownerProof)){cause='owner-unavailable';respondFailure();return;}current();
+ if(await ownerLockClient(m.ownerProof,client.id)!==lockClientId){cause='owner-unavailable';respondFailure();return;}current();
  port.postMessage({version:1,type:m.type,requestId:m.requestId,tokens:m.tokens,assets:m.expected});
  }else port.postMessage({version:1,type:m.type,requestId:m.requestId,released:true});
  }catch{if(client)tell(client);respondFailure();}
@@ -160,7 +209,7 @@ async function departedTicketOwners(db:IDBDatabase,clientId:string):Promise<Set<
  }));
  return departed;
 }
-async function ticketTransaction(db:IDBDatabase,m:PinnedRequest|ReleaseRequest,clientId:string,current:()=>void):Promise<SourceCause|null> {
+async function ticketTransaction(db:IDBDatabase,m:PinnedRequest|ReleaseRequest,clientId:string,current:()=>void,lockClientId:string|null):Promise<SourceCause|null> {
  const departed=m.type==='pinned-local-sources'?await departedTicketOwners(db,clientId):null;
  current();
  const tx=admittedTransaction(db,m.type==='pinned-local-sources'?['assets','tickets']:['tickets'],'readwrite');
@@ -169,6 +218,7 @@ async function ticketTransaction(db:IDBDatabase,m:PinnedRequest|ReleaseRequest,c
  // Queue all native requests synchronously. No locks, hashing or other async IO
  // inside the transaction; success is exposed only after its oncomplete.
  if(m.type==='pinned-local-sources'){
+ if(!lockClientId)throw Error('owner-required');
  if(departed?.size){
   const cursor=tickets.openCursor();
   cursor.onsuccess=()=>{
@@ -186,7 +236,7 @@ async function ticketTransaction(db:IDBDatabase,m:PinnedRequest|ReleaseRequest,c
  try{
  current();const actual=copySourceAsset(get.result);
  if(!actual||!sameSourceAsset(actual,expected)){failure=get.result===undefined?'asset-missing':!actual?'local-corrupt':'asset-changed';tx.abort();return;}
- tickets.add({version:2,assetId:actual.id,asset:actual,namespace:'local',owner:clientId,generation:m.requestId,ownerProof:m.ownerProof} satisfies Ticket,m.tokens[i]);
+ tickets.add({version:2,assetId:actual.id,asset:actual,namespace:'local',owner:clientId,generation:m.requestId,ownerProof:m.ownerProof,lockClientId} satisfies Ticket,m.tokens[i]);
  }catch{try{tx.abort();}catch{/* already terminal */}}
  };
  });
@@ -200,18 +250,62 @@ async function ticketTransaction(db:IDBDatabase,m:PinnedRequest|ReleaseRequest,c
  await done;current();return null;
  }catch(error){if(failure)return failure;throw error;}
 }
+async function sharedVerification(key:string,asset:LocalAsset,pinned:boolean,signal:AbortSignal){
+ let item=verifyingAssets.get(key);
+ if(!item){
+  const abort=new AbortController(),observed=epoch;
+  const current=()=>{check();if(epoch!==observed||abort.signal.aborted)throw new Error('storage-unavailable');};
+  const created:Verification={abort,users:0,promise:Promise.resolve().then(async()=>{
+   let reader:Awaited<ReturnType<typeof openAssetReader>>|undefined;
+   try{
+    current();reader=await openAssetReader(asset,!pinned,{signal:abort.signal});current();
+    const hashes=new Uint8Array(asset.chunks*32);
+    let offset=0;
+    const result=await reader.verifyDetailed(true,{check:current,onChunk:chunk=>{hashes.set(sha256(chunk),offset);offset+=32;}});
+    current();
+    return result.state==='valid'?hashes:result.state==='unknown'?'unknown':'invalid';
+   }catch(error){return abort.signal.aborted||epoch!==observed||verificationFailure(error,asset.backend).state==='unknown'?'unknown':'invalid';}
+   finally{reader?.release();if(verifyingAssets.get(key)===created)verifyingAssets.delete(key);}
+  })};
+  item=created;verifyingAssets.set(key,item);
+ }
+ const verification=item;
+ verification.users++;
+ return new Promise<Uint8Array|'unknown'|'invalid'>(resolve=>{
+  let settled=false;
+  const finish=(value:Uint8Array|'unknown'|'invalid')=>{
+   if(settled)return;settled=true;
+   signal.removeEventListener('abort',cancel);
+   if(--verification.users===0&&verifyingAssets.get(key)===verification){verifyingAssets.delete(key);verification.abort.abort();}
+   resolve(value);
+  };
+  const cancel=()=>finish('unknown');
+  signal.addEventListener('abort',cancel,{once:true});
+  if(signal.aborted){cancel();return;}
+  void verification.promise.then(finish,()=>finish('unknown'));
+ });
+}
 async function media(event: FetchEvent): Promise<Response> {
   const req = event.request; const url = new URL(req.url);
-  const fail = (status: number) => new Response(null, {status, headers: {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}});
+  let client:Client|null=null;
+  const fail = (status:403|404|409|416|503) => {
+   if(client)trace(client,`sw-${status}`);
+   return new Response(null,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  };
   if (req.mode === 'navigate' || !['GET','HEAD'].includes(req.method)) return fail(403);
   const token = url.pathname.slice('/_pulso/media/'.length);
   if (!/^[a-f0-9-]{36}$/.test(token)) return fail(403);
   const selection=url.searchParams.get('selection');
   const selectionId=sourceUUID(selection)?selection:null;
-  const client=await actualClient(event.clientId);if(!client)return fail(403);
+  client=await actualClient(event.clientId);if(!client)return fail(403);
+  const requester=client;
+  if(lifecycle==='connection-closed'){
+   try{await revalidate();trace(requester,'sw-idb-revalidated');}
+   catch{tell(requester);return fail(503);}
+  }
   const notifyInvalid=()=>{
    if(req.signal.aborted||req.method!=='GET'||selectionId===null)return;
-   try{client.postMessage({version:1,type:'local-media-invalid',url:url.href});}catch{/* Client may have closed. */}
+   try{requester.postMessage({version:1,type:'local-media-invalid',url:url.href});}catch{/* Client may have closed. */}
   };
   const invalid=()=>{notifyInvalid();return fail(409);};
   let db:IDBDatabase|undefined;let streamOwns=false;let released=false;let readerRelease=()=>{};
@@ -220,7 +314,7 @@ async function media(event: FetchEvent): Promise<Response> {
   const release=()=>{if(released)return;released=true;readerAbort.abort();req.signal.removeEventListener('abort',abort);readerRelease();if(db)closeDatabase(db);active.delete(item);};
   const invalidate=()=>{if(streamController)try{streamController.error(new Error('storage-unavailable'));}catch{/* terminal */}release();};
   const abort=()=>invalidate();
-  const item:ActiveRead={client,invalidate};active.add(item);
+  const item:ActiveRead={client:requester,invalidate};active.add(item);
   req.signal.addEventListener('abort',abort,{once:true});
   const current=()=>{check();if(released||req.signal.aborted)throw new Error('storage-unavailable');};
   try{
@@ -231,9 +325,7 @@ async function media(event: FetchEvent): Promise<Response> {
   if (!ticket || ticket.namespace !== 'local' || (!event.clientId || event.clientId !== ticket.owner)) return fail(403);
   current();const owner = await self.clients.get(ticket.owner);
   if (!owner || new URL(owner.url).origin !== self.location.origin) return fail(403);
-  const locks = await self.navigator.locks.query();
-  const proof = locks.held?.find(lock => lock.name === ticket.ownerProof);
-  if (!proof || !locks.held?.some(lock => lock.name === 'pulso-web:local:playback' && lock.clientId === proof.clientId)) return fail(403);
+  if(!await ticketOwnerAllowed(ticket))return fail(403);
   if(ticket.version!==undefined&&ticket.version!==2||ticket.version!==2&&Object.hasOwn(ticket,'asset'))return fail(403);
   const pinned=ticket.version===2?copySourceAsset(ticket.asset):null;
   if(ticket.version===2&&(!pinned||pinned.id!==ticket.assetId||!sourceUUID(ticket.generation)||!sourceProof(ticket.ownerProof)))return fail(403);
@@ -243,24 +335,24 @@ async function media(event: FetchEvent): Promise<Response> {
   if (!fixture) {
     if (!validAsset(asset)) return fail(409);
     const range = resolveRange(req.method === 'HEAD' ? null : req.headers.get('Range'), asset.bytes);
-    if (!range) return new Response(null, {status:416,headers:{'Content-Range':`bytes */${asset.bytes}`,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+    if(!range){trace(requester,'sw-416');return new Response(null,{status:416,headers:{'Content-Range':`bytes */${asset.bytes}`,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});}
     const headers = new Headers({'Content-Type':asset.mime,'Content-Length':String(range.end-range.start),'Accept-Ranges':'bytes','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'"});
     if(range.partial)headers.set('Content-Range',`bytes ${range.start}-${range.end-1}/${asset.bytes}`);
     if(req.method==='HEAD')return new Response(null,{status:200,headers});
-    let reader:Awaited<ReturnType<typeof openAssetReader>>;
-    try{reader=await openAssetReader(asset,!pinned,{signal:readerAbort.signal,database:db});}catch(error){const verification=verificationFailure(error,asset.backend);return verification.state==='unknown'?fail(503):invalid();}
-    readerRelease=()=>reader.release();
-    current();
+    // A fresh selection owns its own scan, even while the previous one finishes.
     const key=JSON.stringify([token,selectionId,asset.backend,asset.storageKey,asset.revision,asset.sha256,asset.bytes]);
     let proof=verifiedAssets.get(key);
     if(!proof){
-      const hashes=new Uint8Array(asset.chunks*32);
-      let offset=0;
-      const verification=await reader.verifyDetailed(true,{check:current,onChunk:chunk=>{hashes.set(sha256(chunk),offset);offset+=32;}});
+      const verification=await sharedVerification(key,asset,!!pinned,readerAbort.signal);
       current();
-      if(verification.state!=='valid')return verification.state==='unknown'?fail(503):invalid();
-      proof=hashes;
+      if(typeof verification==='string')return verification==='unknown'?fail(503):invalid();
+      proof=verification;
     }
+    let reader:Awaited<ReturnType<typeof openAssetReader>>;
+    try{reader=await openAssetReader(asset,!pinned,{signal:readerAbort.signal,database:db});}catch(error){const verification=verificationFailure(error,asset.backend);return verification.state==='unknown'?fail(503):invalid();}
+    readerRelease=()=>reader.release();current();
+    if(!await ticketOwnerAllowed(ticket))return fail(403);
+    current();
     if(pinned){const actual=copySourceAsset(await readRecordFrom<unknown>(db,'assets',pinned.id));current();if(!actual||!sameSourceAsset(actual,pinned))return invalid();}
     rememberVerified(key,proof);
     const verifiedChunks=proof;
@@ -280,6 +372,7 @@ async function media(event: FetchEvent): Promise<Response> {
       }catch(error){
         if(!released&&!req.signal.aborted){
           verifiedAssets.delete(key);
+          trace(requester,'sw-stream-failed');
           if(verificationFailure(error,asset.backend).state!=='unknown')notifyInvalid();
         }
         release();controller.error(error);
@@ -289,7 +382,7 @@ async function media(event: FetchEvent): Promise<Response> {
   }
   if (!validManifest(asset, fixture)) return fail(404);
   const range = resolveRange(req.method === 'HEAD' ? null : req.headers.get('Range'), asset.bytes);
-  if (!range) return new Response(null, {status: 416, headers: {'Content-Range': `bytes */${asset.bytes}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}});
+  if(!range){trace(requester,'sw-416');return new Response(null,{status:416,headers:{'Content-Range':`bytes */${asset.bytes}`,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});}
   const headers = new Headers({'Content-Type': asset.mime, 'Content-Length': String(range.end-range.start), 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'"});
   if (range.partial) headers.set('Content-Range', `bytes ${range.start}-${range.end-1}/${asset.bytes}`);
   if (req.method === 'HEAD') return new Response(null, {status: 200, headers});
@@ -304,7 +397,7 @@ async function media(event: FetchEvent): Promise<Response> {
   }
   if (offset !== asset.bytes || bytesToHex(hash.digest()) !== asset.sha256) return fail(409);
   current();return new Response(new Blob(selected as BlobPart[], {type: asset.mime}), {status: range.partial ? 206 : 200, headers});
-  }catch{tell(client);return fail(503);}finally{if(!streamOwns)release();}
+  }catch{tell(requester);return fail(503);}finally{if(!streamOwns)release();}
 }
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
@@ -314,7 +407,7 @@ self.addEventListener('fetch', event => {
     event.respondWith(freshShellDocument(event.request,async()=> cachedAppDocument(await caches.open(SHELL),url.pathname,FILES)));return;
   }
   if (event.request.method === 'GET' && FILES.includes(url.pathname)) {
-    event.respondWith(caches.open(SHELL).then(async cache => {const cached=await cache.match(url.pathname,{ignoreVary:true});return cached?cachedShellResponse(cached):fetch(event.request);}));
+    event.respondWith(caches.open(SHELL).then(cache=>cache.match(url.pathname,{ignoreVary:true})).catch(()=>undefined).then(cached=>cached?cachedShellResponse(cached):fetch(event.request)));
   }
 });
 declare const SHELL_FILES: string[];

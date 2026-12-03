@@ -5,6 +5,9 @@ import {prepareAccountLibrary} from '../../src/accounts/library-local';
 import {PlayerArtworkCache} from '../../src/library/player-artwork-cache';
 import {readArtwork,setManualArtwork} from '../../src/library/artwork';
 import {CatalogArtwork} from '../../src/ui/CatalogArtwork';
+import {ArtworkPrefetcher} from '../../src/library/artwork-prefetch';
+import {PlayerArtworkProvider,type ProviderOutcome} from '../../src/library/player-artwork-provider';
+import type {ValidatedArtwork} from '../../src/cache/thumbnail';
 import './artwork-rows-dock-fixture';
 import type {Track,Playlist} from '../../src/library/library';
 
@@ -62,4 +65,24 @@ async function testPreload(keys:string[]){
  try{await cache.preload(keys);await cache.preload(keys);return count;}
  finally{cache.retire();IDBDatabase.prototype.transaction=native;}
 }
-Object.assign(window,{seedPersistentCache:seed,showEmbedded,hideAlbumTrack,testPreload});
+const v75Image:ValidatedArtwork={state:'ready',blob:new Blob([new Uint8Array([1,2,3])],{type:'image/png'}),mime:'image/png',width:1,height:1,sha256:'a'.repeat(64)};
+const v75Job=(key:string,aliasKey:string,trackId:string)=>({key,aliasKeys:[aliasKey],trackIds:[trackId],query:{title:'V75',artist:'Fixture',album:null,durationSeconds:45,editionId:7777,trackId:7778},fuzzy:false,tier:'visible' as const});
+async function artworkRows(){
+ const db=await new Promise<IDBDatabase>((resolve,reject)=>{const req=indexedDB.open('pulso-web-cache-v1');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+ try{return await new Promise<unknown[]>((resolve,reject)=>{const tx=db.transaction('artwork','readonly'),req=tx.objectStore('artwork').getAll();req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
+ finally{db.close();}
+}
+async function runV75PrefetchChecks(trackId:string){
+ const provider={async loadDetailed():Promise<ProviderOutcome>{return {state:'hit',album:'Edición fixture',image:v75Image};}};
+ const cache=new PlayerArtworkCache(owner),prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:async()=>({state:'unrecorded',revision:0}),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+ try{prefetcher.schedule([v75Job('v75-fixture-edition','v75-fixture-row',trackId)]);await prefetcher.resume();}
+ finally{prefetcher.dispose();}
+ const rows=await artworkRows(),stored=rows.filter(row=>{const v=row as {accountId:string;artworkKey:string};return v.accountId===owner&&['provider:v75-fixture-edition','provider:v75-fixture-row'].includes(v.artworkKey);});
+ const other=new PlayerArtworkCache(second);let otherRead;try{otherRead=await other.readProvider('v75-fixture-edition');}finally{other.retire();}
+ const raceCache=new PlayerArtworkCache(owner);let release!:(value:ProviderOutcome)=>void,started!:()=>void;const entered=new Promise<void>(resolve=>{started=resolve;});
+ const waitingProvider={loadDetailed:()=>new Promise<ProviderOutcome>(resolve=>{release=resolve;started();})};
+ const race=new ArtworkPrefetcher({cache:raceCache,provider:waitingProvider,readLocal:async()=>({state:'unrecorded',revision:0}),fetchCatalog:async()=>null,online:()=>true,visible:()=>true,idle:()=>true});
+ const beforeRace=(await artworkRows()).length;race.schedule([v75Job('v75-retired-edition','v75-retired-row',trackId)]);const pending=race.resume();await entered;raceCache.retire();release({state:'hit',album:'Edición retirada',image:v75Image});await pending;const afterRace=(await artworkRows()).length;race.dispose();
+ return {stored:stored.map(row=>{const v=row as {accountId:string;artworkKey:string};return [v.accountId,v.artworkKey];}),otherVisible:!!otherRead,retiredWrites:afterRace-beforeRace};
+}
+Object.assign(window,{seedPersistentCache:seed,showEmbedded,hideAlbumTrack,testPreload,runV75PrefetchChecks});

@@ -1,14 +1,13 @@
 import type {NetworkTiming} from '../diagnostics/download-timing';
 import {cooldownDeadline} from './rpc-failure';
 import {botDownloadTransferMs,BOT_DOWNLOAD_MAX_BYTES} from './bot-download-bytes';
-import {clearTelegramSessionLease} from './saved-session';
 import {BOT_SEARCH_BOUNDS,isBotSearchFileError,parseBotSearchCommand,type BotSearchCommand,type BotSearchRow,type BotSearchTarget,type BotSearchError,type BotSearchDelivery,type BotDownloadedAudio} from './bot-search-protocol';
 import type {QrLoginChallenge} from './qr-login-protocol';
 import {parseBotSearchBridgeReply} from './bot-search-bridge-protocol';
 import {parseBotProvidersCommand,parseBotUsername,type BotProvidersCommand,type BotProviderRow,type BotProvidersReply} from './bot-providers-protocol';
 import {parseBotProvidersBridgeReply} from './bot-providers-bridge-protocol';
 import type {Activity,ActivityToken} from '../playback/ownership';
-import {initialSessionState,parseSessionCommand,parseSessionReply,type ConnectionCommand,type SessionCommand,type SessionError,type SessionState} from './session-protocol';
+import {initialSessionState,isConnectionClosed,parseSessionCommand,parseSessionReply,type ConnectionCommand,type SessionCommand,type SessionError,type SessionState} from './session-protocol';
 import {TELEGRAM_CONNECTION_IDLE_MS} from './connection-lifecycle';
 import {SOURCES_BOUNDS,dataRecord,parseSourcesCommand,type AccountBinding,type SourceRow,type SourcesCommand,type Folder,type PageEnd,type SourcesError} from './sources-protocol';
 import {parseSourcesBridgeReply} from './sources-bridge-protocol';
@@ -28,7 +27,6 @@ interface Pending {request:string;type:SessionCommand['type'];token:ActivityToke
 /** One worker under owner authority. Credentials remain worker-private. */
 export class TelegramSessionClient {
  #qrChallenge:QrLoginChallenge|null=null;
- #vaultGeneration:string|null=null;
  #recoveringGeneration:string|null=null;
  #knownGeneration:string|null=null;
  private search:BotSearchSnapshot=emptySearch();private searchPlan:SearchPlan|null=null;private searchEpoch=0;private searchGuards=new WeakMap<()=>boolean,()=>boolean>();private retiredSearch=new Map<string,BotSearchCommand>();private searchExpiry:ReturnType<typeof setTimeout>|null=null;
@@ -37,14 +35,14 @@ export class TelegramSessionClient {
  private remoteRetryAt:number|null=null;
  private sources:SourcesSnapshot=emptySources();private sourceRead:SourcesPending|null=null;private sourceControl:SourcesPending|null=null;private cursor:string|null=null;private retired=new Map<string,SourcesCommand>();private sourcesIdle:ReturnType<typeof setTimeout>|null=null;
  private sourcesUntil:number|null=null;private projectionEpoch=0;private sourcesExpiryDirty=false;
- private worker:SessionWorker|null=null;private session='';private pending:Pending|null=null;private guard:()=>boolean=()=>false;private state:SessionState=initialSessionState();private stopped=false;private clearingLogout=false;
+ private worker:SessionWorker|null=null;private session='';private pending:Pending|null=null;private guard:()=>boolean=()=>false;private state:SessionState=initialSessionState();private stopped=false;
  private connectionVisible:boolean|null=null;
  private connectionWork=()=>false;
  private connectionHolds=new Set<object>();
  private connectionSuspended=false;
  private connectionIdleSince:number|null=null;
  private connectionTimer:ReturnType<typeof setTimeout>|null=null;
- constructor(private activity:Activity,private captureCurrent:()=>()=>boolean,private changed:(state:SessionState)=>void,private factory:()=>SessionWorker=()=>new Worker(new URL('./session.worker.ts',import.meta.url),{type:'module'}),private timeoutMs=45000,private sourcesChanged:(state:SourcesSnapshot)=>void=()=>{},private sourcesTimeoutMs=20000,private graceMs=2000,private botsChanged:(state:BotsSnapshot)=>void=()=>{},private searchChanged:(state:BotSearchSnapshot)=>void=()=>{},private captureCommandCurrent:()=>()=>boolean=captureCurrent,private clearLogoutVault=async(generation:string|null)=>{if(!generation)throw Error('session-storage');await clearTelegramSessionLease(generation);}){}
+ constructor(private activity:Activity,private captureCurrent:()=>()=>boolean,private changed:(state:SessionState)=>void,private factory:()=>SessionWorker=()=>new Worker(new URL('./session.worker.ts',import.meta.url),{type:'module'}),private timeoutMs=45000,private sourcesChanged:(state:SourcesSnapshot)=>void=()=>{},private sourcesTimeoutMs=20000,private graceMs=2000,private botsChanged:(state:BotsSnapshot)=>void=()=>{},private searchChanged:(state:BotSearchSnapshot)=>void=()=>{},private captureCommandCurrent:()=>()=>boolean=captureCurrent){}
  configureConnectionLifecycle(visible:boolean,work:()=>boolean){
   this.connectionWork=work;
   this.setConnectionVisibility(visible);
@@ -134,7 +132,7 @@ export class TelegramSessionClient {
   const timeout=BOT_SEARCH_BOUNDS.downloadResolveMs+botDownloadTransferMs(BOT_DOWNLOAD_MAX_BYTES)+BOT_SEARCH_BOUNDS.settlementMs;
   const p:SearchPlan={worker,command,token,current:()=>root()&&token.current()&&this.worker===worker&&this.session===session&&this.botBinding?.accountRef===binding.accountRef&&this.botBinding?.accountEpoch===binding.accountEpoch&&(this.state.phase==='disconnecting'||this.bots.revision===revision),timer:setTimeout(()=>{if(this.searchPlan===p)this.cancelSearch(p,true);},timeout),until:Date.now()+timeout,cancelCommand:null,cancelAck:false,done:false,cancelled:false,resolveDownload,timing};
   if(callbackBudgetMs!==undefined&&this.search.expiresAt!==null){
-   p.menu={expiresAt:this.search.expiresAt,rows:this.search.rows.filter(row=>row.kind==='option'&&row.rowRef!==rowRef)};
+   p.menu={expiresAt:this.search.expiresAt,rows:this.search.rows.filter(row=>row.kind==='option')};
    p.menuAfterSuccess=menuAfterSuccess;
   }
   this.searchPlan=p;this.search={...this.search,error:null,delivery:'not-dispatched',expiresAt:null,providerNotice:null,downloadProgress:{bytes:0,total:0}};if(this.searchExpiry!==null)clearTimeout(this.searchExpiry);this.searchExpiry=null;
@@ -168,15 +166,18 @@ export class TelegramSessionClient {
    if(reply.type==='bot-search.sending'){this.search={...this.search,delivery:'uncertain'};this.publishSearch();return true;}
    if(reply.type==='bot-search.download-progress'){const prev=this.search.downloadProgress;if(prev&&reply.bytes<prev.bytes){this.quarantineSearch('protocol');return true;}this.search={...this.search,downloadProgress:{bytes:reply.bytes,total:reply.total}};this.publishSearch();return true;}
    p.done=true;
-   const menu=!p.cancelled&&p.menu?.rows.length&&p.menu.expiresAt>Date.now()?p.menu:null;
+   // A rejection before dispatch leaves the selected option eligible for another click.
+   const retainedMenu=!p.cancelled&&p.menu?.rows.length&&p.menu.expiresAt>Date.now()?p.menu:null;
+   const selectedRow=p.command.type==='bot-search.download'?p.command.rowRef:null;
+   const menu=retainedMenu&&{...retainedMenu,rows:retainedMenu.rows.filter(row=>row.rowRef!==selectedRow)};
    if(reply.type==='bot-search.downloaded'){if(p.command.type!=='bot-search.download'){this.quarantineSearch('protocol');return true;}if(!p.cancelled&&Date.now()<p.until){p.audio=reply.audio;this.search={...this.search,error:null,rows:[],downloadProgress:null};}}
    if(this.state.phase==='connected'){
     if(reply.type==='bot-search.error')this.search={...this.search,delivery:reply.delivery,error:p.cancelled?this.search.error:reply.error,
-     ...(menu&&isBotSearchFileError(reply.error)?menu:p.menu?{rows:[]}:{})};
+     ...(reply.delivery==='not-dispatched'&&retainedMenu?retainedMenu:menu?.rows.length&&isBotSearchFileError(reply.error)?menu:p.menu?{rows:[]}:{})};
     else if(reply.type==='bot-search.result'){
      const valid=!p.cancelled&&Date.now()<p.until&&Date.now()<reply.expiresAt&&reply.expiresAt<=Date.now()+BOT_SEARCH_BOUNDS.resultTtlMs;
-     this.search={...this.search,delivery:reply.delivery,rows:valid?[...(menu?.rows??[]),...reply.rows].slice(0,BOT_SEARCH_BOUNDS.rows):[],expiresAt:valid?(menu?Math.min(menu.expiresAt,reply.expiresAt):reply.expiresAt):null,error:valid?null:p.cancelled?this.search.error:'expired'};
-    }else if(reply.type==='bot-search.downloaded'&&p.audio&&menu&&p.menuAfterSuccess==='retain')this.search={...this.search,...menu,delivery:'acknowledged'};
+     this.search={...this.search,delivery:reply.delivery,rows:valid?[...(menu?.rows??[]),...reply.rows].slice(0,BOT_SEARCH_BOUNDS.rows):[],expiresAt:valid?(menu?.rows.length?Math.min(menu.expiresAt,reply.expiresAt):reply.expiresAt):null,error:valid?null:p.cancelled?this.search.error:'expired'};
+    }else if(reply.type==='bot-search.downloaded'&&p.audio&&menu?.rows.length&&p.menuAfterSuccess==='retain')this.search={...this.search,...menu,delivery:'acknowledged'};
     if(this.search.expiresAt!==null){
      const epoch=this.searchEpoch;
      this.searchExpiry=setTimeout(()=>{if(this.searchEpoch===epoch)this.expireSearch();},Math.max(0,this.search.expiresAt-Date.now()));
@@ -265,19 +266,14 @@ export class TelegramSessionClient {
  snapshot():SessionState{return {...this.state};}
  private current(){try{return !this.stopped&&this.guard();}catch{return false;}}
  private publish(state:SessionState){this.state={...state};this.reconcileConnection();this.changed(this.snapshot());}
- private drop(){this.clearConnectionTimer();this.connectionIdleSince=null;this.connectionSuspended=false;this.#qrChallenge=null;this.#vaultGeneration=null;if(this.searchPlan){clearTimeout(this.searchPlan.timer);this.searchPlan.token.end();this.searchPlan.resolveDownload?.(null);this.searchPlan=null;}this.invalidateSearch();this.retiredSearch.clear();this.search=emptySearch();const w=this.worker;this.worker=null;if(w){w.onmessage=w.onerror=w.onmessageerror=null;w.terminate();}if(this.pending){clearTimeout(this.pending.timer);this.pending.token.end();this.pending=null;}if(this.botPlan){clearTimeout(this.botPlan.timer);this.botPlan.token.end();this.botPlan=null;}this.botEpoch++;this.commandEpoch++;this.retiredBots.clear();this.bots=emptyBots();this.botBinding=null;this.publishBots();this.session='';this.guard=()=>false;for(const p of [this.sourceRead,this.sourceControl])if(p){clearTimeout(p.timer);p.token.end();}this.sourceRead=this.sourceControl=null;this.cursor=null;this.retired.clear();if(this.sourcesIdle!==null)clearTimeout(this.sourcesIdle);this.sourcesIdle=null;this.sourcesUntil=null;this.projectionEpoch++;this.sources=emptySources();this.publishSources();}
+ private drop(){this.clearConnectionTimer();this.connectionIdleSince=null;this.connectionSuspended=false;this.#qrChallenge=null;if(this.searchPlan){clearTimeout(this.searchPlan.timer);this.searchPlan.token.end();this.searchPlan.resolveDownload?.(null);this.searchPlan=null;}this.invalidateSearch();this.retiredSearch.clear();this.search=emptySearch();const w=this.worker;this.worker=null;if(w){w.onmessage=w.onerror=w.onmessageerror=null;w.terminate();}if(this.pending){clearTimeout(this.pending.timer);this.pending.token.end();this.pending=null;}if(this.botPlan){clearTimeout(this.botPlan.timer);this.botPlan.token.end();this.botPlan=null;}this.botEpoch++;this.commandEpoch++;this.retiredBots.clear();this.bots=emptyBots();this.botBinding=null;this.publishBots();this.session='';this.guard=()=>false;for(const p of [this.sourceRead,this.sourceControl])if(p){clearTimeout(p.timer);p.token.end();}this.sourceRead=this.sourceControl=null;this.cursor=null;this.retired.clear();if(this.sourcesIdle!==null)clearTimeout(this.sourcesIdle);this.sourcesIdle=null;this.sourcesUntil=null;this.projectionEpoch++;this.sources=emptySources();this.publishSources();}
  stop(error:SessionError|null='cancelled'){
-  if(this.clearingLogout)return;
-  const logout=this.pending?.type==='logout',generation=this.#vaultGeneration,uncertain=!!this.searchPlan&&this.search.delivery!=='not-dispatched';
-  this.clearingLogout=logout;
-  const clearing=logout?(async()=>this.clearLogoutVault(generation))():null;
+  const logout=this.pending?.type==='logout',uncertain=!!this.searchPlan&&this.search.delivery!=='not-dispatched';
   this.drop();
   if(uncertain)this.search={...emptySearch(),delivery:'uncertain',error:'uncertain'};
-  if(clearing){
-   const finish=(error:SessionError)=>{this.clearingLogout=false;if(!this.stopped){this.publish({...initialSessionState(),phase:'error',error});if(uncertain)this.publishSearch();}};
-   void clearing.then(()=>finish('logout-unconfirmed'),()=>finish('logout-storage-unconfirmed'));
-  }else if(!this.stopped)this.publish(error?{...initialSessionState(),phase:'error',error}:initialSessionState());
-  if(uncertain&&!logout)this.publishSearch();
+  const reason=logout?'logout-unconfirmed':error;
+  if(!this.stopped)this.publish(reason?{...initialSessionState(),phase:'error',error:reason}:initialSessionState());
+  if(uncertain&&!this.stopped)this.publishSearch();
  }
  dispose(){this.stopped=true;this.stop();}
  revalidate(){if(this.worker&&!this.current())this.stop('cancelled');else{this.expireSearch();this.expireSources();if(this.sourcesExpiryDirty)this.publishSources();this.reconcileConnection();}}
@@ -309,7 +305,7 @@ export class TelegramSessionClient {
   this.#qrChallenge=null;this.send({version:2,session:this.session,request:crypto.randomUUID(),type:'qr-check',value:''},token,'authorizing');
  }
  private startAuthentication(type:'begin'|'qr-begin'|'restore'|'forget',value:string,phase:'sending-code'|'restoring'|'disconnecting'|'authorizing'){
-  if(this.stopped||this.clearingLogout||this.pending||this.worker||type!=='forget'&&!this.remoteAllowed()||this.state.retryAt!==null&&Date.now()<this.state.retryAt)return;
+  if(this.stopped||this.pending||this.worker||type!=='forget'&&!this.remoteAllowed()||this.state.retryAt!==null&&Date.now()<this.state.retryAt)return;
   const current=this.captureCurrent(),admission=this.captureCommandCurrent();let valid=false;try{valid=current()&&admission();}catch{/* Denied. */}if(!valid)return;
   const session=crypto.randomUUID(),request=crypto.randomUUID();const command=parseSessionCommand({version:2,session,request,type,value});
   if(!command){this.publish({...initialSessionState(),phase:'error',error:'phone-invalid'});return;}
@@ -401,18 +397,19 @@ export class TelegramSessionClient {
  }
  private receive(raw:unknown){
   if(!this.worker)return;
+  if(isConnectionClosed(raw,this.session)){this.stop('network');return;}
   if(this.receiveSearch(raw)||this.receiveBots(raw)||this.receiveSources(raw))return;
   const pending=this.pending;if(!pending){this.stop('protocol');return;}
   if(!this.current()){this.stop('cancelled');return;}
   const reply=parseSessionReply(raw,this.session,pending.request);if(!reply){this.stop('protocol');return;}
-  if(pending.type==='logout'&&reply.phase!=='disconnected'&&!(reply.phase==='error'&&reply.error==='logout-unconfirmed')){this.stop('logout-unconfirmed');return;}
+  if(pending.type==='logout'&&reply.phase!=='disconnected'&&!(reply.phase==='error'&&(reply.error==='logout-unconfirmed'||reply.error==='logout-local-cleanup'))){this.stop('logout-unconfirmed');return;}
   if(reply.phase==='qr'&&pending.type!=='qr-begin'&&pending.type!=='qr-check'){this.stop('protocol');return;}
   if((pending.type==='qr-begin'||pending.type==='qr-check')&&!['qr','connected','password','error'].includes(reply.phase)){this.stop('protocol');return;}
   this.#qrChallenge=reply.phase==='qr'?reply.qr??null:null;
   clearTimeout(pending.timer);pending.token.end();this.pending=null;
   if(pending.type==='restore'&&reply.phase==='connected'&&this.#recoveringGeneration&&reply.vaultGeneration!==this.#recoveringGeneration){this.#recoveringGeneration=null;this.stop('session-expired');return;}
   if(reply.phase==='connected'||pending.type!=='restore')this.#recoveringGeneration=null;
-  if(reply.phase==='connected'){this.#knownGeneration=this.#vaultGeneration=reply.vaultGeneration??null;this.search={...emptySearch(),binding:reply.binding,scopeKey:crypto.randomUUID(),available:true};this.botBinding=reply.binding;this.bots={...emptyBots(),binding:reply.binding,providers:reply.bots??[],scopeKey:crypto.randomUUID()};this.botEpoch++;this.publishBots();this.sources={...emptySources(),binding:reply.binding,rows:[reply.saved!],listEpoch:1,operationId:crypto.randomUUID()};this.touchSources();this.publishSources();}
+  if(reply.phase==='connected'){this.#knownGeneration=reply.vaultGeneration??null;this.search={...emptySearch(),binding:reply.binding,scopeKey:crypto.randomUUID(),available:true};this.botBinding=reply.binding;this.bots={...emptyBots(),binding:reply.binding,providers:reply.bots??[],scopeKey:crypto.randomUUID()};this.botEpoch++;this.publishBots();this.sources={...emptySources(),binding:reply.binding,rows:[reply.saved!],listEpoch:1,operationId:crypto.randomUUID()};this.touchSources();this.publishSources();}
   if(reply.phase==='error'||reply.phase==='disconnected'){this.drop();}
   this.publish({phase:reply.phase,error:reply.error,retryAt:reply.retryAt,delivery:reply.delivery,...(reply.codeResend===undefined?{}:{codeResend:reply.codeResend})});
  }
