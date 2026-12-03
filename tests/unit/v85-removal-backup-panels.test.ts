@@ -412,26 +412,43 @@ export async function sharedAliasBeyondLimit(){
   return JSON.stringify(reads.map(key=>JSON.stringify(key)))===JSON.stringify(expected);
  }finally{IDBObjectStore.prototype.openCursor=original;}
 }
-export async function rejectedCheckpointDiscard(){
+export async function rejectedCheckpointDiscard(mode){
  const account=id(19),jobId=id(21),trackId=id(22),key='library:synthetic',title='Paused selection';
  const queue=createCollectionDownloadQueue(localStorage,account);
- const request={id:jobId,trackIds:[trackId],title,play:false};
+ const trackIds=[id(20),trackId];
+ const request={id:jobId,trackIds,title,play:false};
  queue.add({kind:'library',id:jobId,key,title,request});
- const held={kind:'save',operationId:id(23)};
- const pending={kind:'save',index:0,operationId:id(24)};
- writeHeldLibraryDownload(account,trackId,held);
- writeLibraryDownloadCheckpoint(account,{id:id(25),trackIds:[trackId],cursor:0,pending,collectionKey:key,queueId:jobId,title,autoResume:false});
+ const held=mode==='conflict'?{kind:'save',operationId:id(23)}:null;
+ const pending={kind:'save',index:1,operationId:id(24)};
+ if(held)writeHeldLibraryDownload(account,trackId,held);
+ writeLibraryDownloadCheckpoint(account,{id:id(25),trackIds,cursor:1,saved:1,pending,collectionKey:key,queueId:jobId,title,autoResume:false});
+ const queueBefore=localStorage.getItem(collectionQueueStorageKey(account));
+ const checkpointBefore=JSON.stringify(readLibraryDownloadCheckpoint(account));
  const storageTarget=document.body.appendChild(document.createElement('div'));
  const root=mount();
+ const original=Storage.prototype.removeItem;
+ let queueWrites=0;
  try{
   flushSync(()=>root.render(createElement(LibraryDownloadController,{accountId:account,libraryLoaded:true,
-   tracks:[{...placeholder,id:trackId}],client:null,bots:null,connected:false,storageTarget})));
+   tracks:trackIds.map(id=>({...placeholder,id})),client:null,bots:null,connected:false,storageTarget})));
   const discard=await until(()=>button('Descartar selección pendiente'));
+  const notice=document.querySelector('.pulso-visually-hidden[role="status"]');
+  const noticeBefore=notice?.textContent;
+  assert(noticeBefore?.includes('Descarga pendiente · 1 de 2 guardadas'),'Pending notice before discard');
+  Storage.prototype.removeItem=function(key){
+   if(key===collectionQueueStorageKey(account)){
+    queueWrites++;
+    if(mode==='queue-failure')throw new DOMException('Synthetic queue failure','QuotaExceededError');
+   }
+   return original.call(this,key);
+  };
   flushSync(()=>discard.click());
-  await until(()=>document.body.textContent.includes('No se pudo descartar el progreso de la selección.'));
-  return [queue.read()[0]?.id===jobId,readLibraryDownloadCheckpoint(account)?.pending?.operationId===pending.operationId,
-   readHeldLibraryDownload(account,trackId)?.operationId===held.operationId,!!button('Descartar selección pendiente')];
- }finally{root.unmount();storageTarget.remove();}
+  const checkpoint=readLibraryDownloadCheckpoint(account);
+  return [queueWrites,localStorage.getItem(collectionQueueStorageKey(account))===queueBefore,
+   JSON.stringify(checkpoint)===checkpointBefore,checkpoint?.cursor,
+   (readHeldLibraryDownload(account,trackId)?.operationId??null)===(held?.operationId??null),
+   notice?.isConnected&&notice.textContent===noticeBefore,!!button('Descartar selección pendiente')];
+ }finally{Storage.prototype.removeItem=original;root.unmount();storageTarget.remove();}
 }
 export async function rotatePending(){
  await seedCopy({detached:true});
@@ -500,7 +517,7 @@ type Cases={
  archiveReceipt(mode:string):Promise<unknown>;
  queueRemoval():Promise<unknown>;
  sharedAliasBeyondLimit():Promise<boolean>;
- rejectedCheckpointDiscard():Promise<unknown>;
+ rejectedCheckpointDiscard(mode:'conflict'|'queue-failure'):Promise<unknown>;
  rotatePending():Promise<unknown>;
  stalePanel(mode:string):Promise<unknown>;
 };
@@ -607,8 +624,11 @@ test('T50-U4.26 queue write failure preserves the paused download checkpoint',as
 test('T50-R7.1 alias at row 2001 protects shared audio and membership with only two alias reads per snapshot',async()=>{
  assert.equal(await run(page=>page.evaluate(()=>v85Cases.sharedAliasBeyondLimit())),true);
 });
-test('T50-R7.2 rejected checkpoint discard keeps the queue, both receipts and the pending notice',async()=>{
- assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.rejectedCheckpointDiscard())),[true,true,true,true]);
+test('T50-R7.2 / T50-R9.1 discard button preserves the queue, both receipts and the pending notice on conflict',async()=>{
+ assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.rejectedCheckpointDiscard('conflict'))),[0,true,true,1,true,true,true]);
+});
+test('T50-R9.2 discard button preserves the queue, cursor and pending notice when the queue write fails',async()=>{
+ assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.rejectedCheckpointDiscard('queue-failure'))),[1,true,true,1,true,true,true]);
 });
 test('T50-U4.27 inspection advances past a pending reference with no target',async()=>{
  assert.deepEqual(await run(page=>page.evaluate(()=>v85Cases.rotatePending())),[2,'removed',1,[

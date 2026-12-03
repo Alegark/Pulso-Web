@@ -5,7 +5,7 @@ import {announceDownloadMessage,CollectionDownloadButton,DownloadDock,openDownlo
 import {downloadHandoffInProgress,downloadVersionCheckInProgress,downloadWithCurrentApp,pendingDownloadAfterUpdate,subscribeDownloadHandoffs,takeDownloadAfterUpdate} from '../service-worker/download-update';
 import {registerUpdateBlocker} from '../service-worker/update-blockers';
 import {subscribeLibraryDownloads,subscribeLibraryTrackReviews,releaseUncertainSingleDownload,downloadLibrarySelection,type LibraryDownloadRequest} from '../library/library-download';
-import {canAutoResumeLibraryDownload,claimLibraryDownload,stopAutomaticLibraryDownload,clearHeldLibraryDownload,discardLibraryDownloadCheckpoint,readHeldLibraryDownload,readLibraryDownloadCheckpoint,writeLibraryDownloadCheckpoint,pendingLibraryTrack,releaseLibraryTrack,sameHeldDownload,writeHeldLibraryDownload,type HeldDownload,type LibraryDownloadCheckpoint} from '../library/library-download-checkpoint';
+import {canAutoResumeLibraryDownload,canDiscardLibraryDownloadCheckpoint,claimLibraryDownload,stopAutomaticLibraryDownload,clearHeldLibraryDownload,discardLibraryDownloadCheckpoint,readHeldLibraryDownload,readLibraryDownloadCheckpoint,writeLibraryDownloadCheckpoint,pendingLibraryTrack,releaseLibraryTrack,sameHeldDownload,writeHeldLibraryDownload,type HeldDownload,type LibraryDownloadCheckpoint} from '../library/library-download-checkpoint';
 import {inspectLibraryTrackDownload} from '../library/library-download-recovery';
 import {albumCoordinator,abortPrefetchFlight,notifyAlbumDownload,runAlbumDownload} from '../library/album-download';
 import {albumDownloadKey,libraryDownloadKey,createCollectionDownloadQueue,collectionQueueStorageKey,type CollectionDownloadJob,type CollectionDownloadOutcome} from '../library/collection-download-queue';
@@ -69,10 +69,10 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
   notifyAlbumDownload(albumCoordinator);
   return jobs;
  }
- function removeQueued(key:string,account=latest.current.accountId,expectedId?:string){
+ function removeQueued(key:string,account=latest.current.accountId,expectedId?:string,reportFailure=true){
   if(!account||latest.current.accountId!==account||!hasControl())return;
   try{createCollectionDownloadQueue(localStorage,account).remove(key,expectedId);publishQueue(account);return true;}
-  catch{setNotice('No se pudo actualizar la cola de descargas.');}
+  catch{if(reportFailure)setNotice('No se pudo actualizar la cola de descargas.');}
  }
  function removeCollection(key:string){
   const account=latest.current.accountId;
@@ -684,14 +684,14 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
    if(!props.accountId||flight.current||albumCoordinator.running)return;
    try{
     if(props.captureLifetime&&!props.captureLifetime()()){setNotice('Usa Pulso en esta pestaña para descartar la selección.');return;}
-    if(pending.collectionKey&&pending.queueId&&!hasControl())return;
+    if(!canDiscardLibraryDownloadCheckpoint(props.accountId,pending))return;
+    if(pending.collectionKey&&pending.queueId&&!removeQueued(pending.collectionKey,props.accountId,pending.queueId,false))return;
     if(!discardLibraryDownloadCheckpoint(props.accountId,pending)){
      setNotice('No se pudo descartar el progreso de la selección.');
      return;
     }
     waiting.current=null;
     setPending(readLibraryDownloadCheckpoint(props.accountId));
-    if(pending.collectionKey&&pending.queueId&&!removeQueued(pending.collectionKey,props.accountId,pending.queueId))return;
     setNotice('');
    }catch{setNotice('No se pudo descartar el progreso de la selección.');}
   }}>Descartar selección pendiente</button>,props.storageTarget)}

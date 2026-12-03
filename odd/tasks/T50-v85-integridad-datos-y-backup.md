@@ -86,10 +86,22 @@ Las 14 regresiones originales de Ronda 1B están en `tests/unit/v85-removal-back
 
 | ID | Nivel | Evidencia local |
 |---|---|---|
-| `T50-R7.1` | U con IndexedDB de Chromium | Dos álbumes guardados comparten una copia mediante un alias en la fila 2 001. Con 25 000 filas ajenas, la vista previa y la confirmación leen dos claves exactas cada una. La vista previa ofrece cero copias retirables y la confirmación conserva la pertenencia a Biblioteca. Las filas coincidentes se cargan una a una y se contabilizan en el presupuesto de metadatos. |
-| `T50-R7.2` | U con React en Chromium | Al pulsar «Descartar selección pendiente» con dos recibos de guardado distintos, se preservan la entrada en cola y ambos recibos. El aviso comunica el rechazo y el control de descarte sigue disponible. |
+| `T50-R7.1` | B focal (Chromium, IndexedDB) | Dos álbumes guardados comparten una copia mediante un alias en la fila 2 001. Con 25 000 filas ajenas, la vista previa y la confirmación leen dos claves exactas cada una. La vista previa ofrece cero copias retirables y la confirmación conserva la pertenencia a Biblioteca. Las filas coincidentes se cargan una a una y se contabilizan en el presupuesto de metadatos. |
+| `T50-R7.2` | B focal (Chromium, React) | Al pulsar «Descartar selección pendiente» con dos recibos de guardado distintos, se preservan la entrada en cola y ambos recibos. En Ronda 7 el aviso comunicaba el rechazo y el control de descarte seguía disponible. La comprobación vigente del aviso está en `T50-R9.1`. |
 
 - La ejecución focal de `v85-removal-backup-panels.test.ts` pasó 19/19 casos.
 - `npm run check` pasó typecheck, lint y las suites unitaria (1 272/1 272), de Cloudflare (91/91) y de Python (10/10). Los runners Node registraron cero omisiones.
 - Pasaron `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` y `git diff --check`. La compilación aislada de Cloudflare exigió confirmar primero los cambios de código para generar el archivo de fuentes desde Git. El candidato local generó 55 archivos y apuntó a `/releases/6bdba355d0c053bd.html`.
+- `T50-CF1` sigue PENDIENTE y las 16 pruebas `A1–E1` siguen PENDIENTES / NO EJECUTADAS.
+
+## Ronda 9
+
+| ID | Nivel (SPEC §V.2) | Criterio |
+|---|---|---|
+| `T50-R9.1` | B focal (Chromium, React) | «Descartar selección pendiente» detecta los recibos en conflicto antes de intentar escribir la cola. Conserva la entrada en cola, el checkpoint, ambos recibos y el aviso pendiente. |
+| `T50-R9.2` | B focal (Chromium, React) | «Descartar selección pendiente» encuentra un fallo de escritura inyectado en la cola. Conserva la entrada en cola, el checkpoint con cursor 1 y el aviso pendiente. |
+
+- La ejecución focal de `v85-removal-backup-panels.test.ts` pasó 20/20 casos, sin omisiones.
+- `npm run check` pasó typecheck, lint, 1 273/1 273 casos de `test:unit`, 91/91 de Cloudflare y 10/10 de Python. Los runners Node registraron cero omisiones.
+- Pasaron `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` y `git diff --check`. El candidato local generó 55 archivos y apuntó a `/releases/a8a07bde5d442d1e.html`.
 - `T50-CF1` sigue PENDIENTE y las 16 pruebas `A1–E1` siguen PENDIENTES / NO EJECUTADAS.

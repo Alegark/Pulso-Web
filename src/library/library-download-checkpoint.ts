@@ -110,18 +110,27 @@ export function clearHeldLibraryDownload(accountId:string,trackId:string){
   localStorage.removeItem(key);localStorage.removeItem(key+':candidates');
  }
 }
-export function discardLibraryDownloadCheckpoint(accountId:string,checkpoint:LibraryDownloadCheckpoint):boolean{
+function planCheckpointDiscard(accountId:string,checkpoint:LibraryDownloadCheckpoint){
  const stored=readLibraryDownloadCheckpoint(accountId);
- if(stored?.id!==checkpoint.id)return false;
+ if(stored?.id!==checkpoint.id)return null;
  const pending=stored.pending;
- if(pending){
-  const trackId=stored.trackIds[pending.index];
-  const held=readHeldLibraryDownload(accountId,trackId);
-  if(held?.kind==='save'){
-   // Two distinct receipts must remain recoverable from their existing slots.
-   if(pending.kind==='save'&&pending.operationId!==held.operationId)return false;
-  }else writeHeldLibraryDownload(accountId,trackId,pending);
- }
+ if(!pending)return {};
+ const trackId=stored.trackIds[pending.index];
+ const held=readHeldLibraryDownload(accountId,trackId);
+ if(held?.kind!=='save')return {park:{trackId,pending}};
+ // Two distinct receipts must remain recoverable from their existing slots.
+ if(pending.kind==='save'&&pending.operationId!==held.operationId)return null;
+ return {};
+}
+
+export function canDiscardLibraryDownloadCheckpoint(accountId:string,checkpoint:LibraryDownloadCheckpoint):boolean{
+ return planCheckpointDiscard(accountId,checkpoint)!==null;
+}
+
+export function discardLibraryDownloadCheckpoint(accountId:string,checkpoint:LibraryDownloadCheckpoint):boolean{
+ const plan=planCheckpointDiscard(accountId,checkpoint);
+ if(!plan)return false;
+ if(plan.park)writeHeldLibraryDownload(accountId,plan.park.trackId,plan.park.pending);
  writeLibraryDownloadCheckpoint(accountId,null);
  return true;
 }
