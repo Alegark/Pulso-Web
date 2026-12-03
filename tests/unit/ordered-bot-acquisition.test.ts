@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {acquireFromOrderedBots,orderedProviders,type CollectionBotProgress} from '../../src/library/ordered-bot-acquisition';
 import {acquireAlbum,type AlbumProgress} from '../../src/library/album-acquisition';
+import {sessionBotHealth} from '../../src/library/bot-health';
 import {downloadSong} from '../../src/library/download-song';
 import type {BotSearchSnapshot,TelegramSessionClient} from '../../src/telegram/session-client';
 import {matchingSongRows,type SongPlaybackAttempt} from '../../src/library/selected-song';
@@ -299,6 +300,44 @@ test('v83 U1: acknowledged timeout advances without resending',async()=>{
  };
  assert.equal((await acquireSingle(f.client)).state,'audio');
  assert.deepEqual(f.searches,['one','two']);
+});
+
+for(const error of ['identity-changed','unsupported'] as const)test(`v83 A1: undispatched search ${error} records health and saves from the next bot`,async t=>{
+ const f=fixture(['success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ f.client.searchSnapshot=()=>{
+  const state=snapshot();
+  return state.providerRef==='one'?{...state,error,delivery:'not-dispatched'}:state;
+ };
+ const observe=t.mock.method(sessionBotHealth(f.client,f.client.botsSnapshot().scopeKey),'observe');
+ const saved:string[]=[];
+ assert.equal((await acquireSingle(f.client,async()=>{saved.push(f.searches.at(-1)!);return 'saved';})).state,'audio');
+ assert.deepEqual(f.searches,['one','two']);
+ assert.deepEqual(saved,['two']);
+ assert.deepEqual(observe.mock.calls.map(({arguments:[provider,,outcome]})=>[provider,outcome]),[['one',error],['two','success']]);
+});
+
+for(const error of ['unsupported','conflict','expired','timeout'] as const)test(`v83 A1: undispatched selection ${error} advances without retrying the same row`,async t=>{
+ const f=fixture(['success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ const download=f.client.downloadBot.bind(f.client),refs:string[]=[];
+ let failed=false;
+ f.client.searchSnapshot=()=>{
+  const state={...snapshot(),expiresAt:Date.now()+30_000};
+  return failed&&state.providerRef==='one'?{...state,error,delivery:'not-dispatched'}:state;
+ };
+ f.client.downloadBot=async(row,allowed,admit,...rest)=>{
+  refs.push(row);
+  if(row!=='row0')return download(row,allowed,admit,...rest);
+  admit?.({queryId:snapshot().queryId!,cancel:()=>{}});
+  failed=true;
+  return null;
+ };
+ const observe=t.mock.method(sessionBotHealth(f.client,f.client.botsSnapshot().scopeKey),'observe');
+ const saved:string[]=[];
+ assert.equal((await acquireSingle(f.client,async()=>{saved.push(f.searches.at(-1)!);return 'saved';})).state,'audio');
+ assert.deepEqual(f.searches,['one','two']);
+ assert.deepEqual(refs,['row0','row1']);
+ assert.deepEqual(saved,['two']);
+ if(error==='timeout')assert.ok(observe.mock.calls.some(({arguments:[provider,,outcome]})=>provider==='one'&&outcome==='timeout'));
 });
 
 test('v83 M2: two undispatched searches stop before the next provider',async()=>{

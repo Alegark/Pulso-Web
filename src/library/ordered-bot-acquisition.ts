@@ -133,7 +133,8 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
   return false;
  };
  const transient=(s:ReturnType<TelegramSessionClient['searchSnapshot']>)=>
-  s.error==='rate-limit'||s.delivery!=='uncertain'&&['busy','network','timeout','expired'].includes(s.error??'');
+  s.error==='rate-limit'||s.delivery!=='uncertain'&&(s.error==='busy'||s.error==='network'||
+   !single&&(s.error==='timeout'||s.error==='expired'));
  const settled=()=>{if(p.remoteClock)p.remoteClock.settledAt=Date.now();};
  const owned=(s:ReturnType<TelegramSessionClient['searchSnapshot']>,provider:string,q:string|null)=>
   !!q&&s.queryId===q&&s.providerRef===provider&&s.providerRevision===revision&&JSON.stringify(s.expectedTarget)===JSON.stringify(target);
@@ -185,7 +186,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
    };
    const observeError=(error:BotSearchError,started:number)=>{
     measurement?.rejection(diagnosticError(error),elapsedMs(started));
-    if(error==='timeout'||error==='unsupported'||error==='limit'||isBotSearchLimitError(error))healthOutcome=error;
+    if(error==='timeout'||error==='unsupported'||error==='identity-changed'||error==='limit'||isBotSearchLimitError(error))healthOutcome=error;
    };
    while(selections<CANDIDATES_PER_BOT){
     const timing=beginSongTiming();
@@ -258,10 +259,11 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
      const rejection=ownReply?providerRejection(found.error,found.delivery):null;
      const fileError=ownReply&&found.delivery==='acknowledged'&&isBotSearchFileError(found.error)?found.error:null;
      if(!p.accept&&(!live()||rejection!=='needs-start'&&!fileError))return {state:'uncertain'};
-     const retrySearch=single?found.delivery!=='uncertain'&&(!queryId||ownReply&&found.delivery==='not-dispatched'):(!queryId||ownReply&&transient(found));
+     const undispatchedSearch=found.delivery==='not-dispatched'&&(!queryId||ownReply&&transient(found));
+     const retrySearch=single?undispatchedSearch||!queryId&&found.delivery!=='uncertain':!queryId||ownReply&&transient(found);
      if(retrySearch&&await retryTransient())continue;
-     if(single&&found.delivery==='not-dispatched'&&(!queryId||ownReply))return {state:'unavailable'};
-     if(single&&ownReply&&found.delivery==='acknowledged'&&found.error==='timeout')markBotTimeout();
+     if(single&&undispatchedSearch)return {state:'unavailable'};
+     if(single&&ownReply&&found.delivery!=='uncertain'&&found.error==='timeout')markBotTimeout();
      if(rejection)reasons.push(rejection);
      else if(fileError)reasons.push(fileError);
      else unavailable=true;
@@ -377,7 +379,8 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
     const afterOwn=owned(after,provider.providerRef,queryId);
     if(admittedDownload&&!audio&&(expired||botExpired()))observeError('timeout',downloadStarted);
     else if(admittedDownload&&afterOwn&&after.error)observeError(after.error,downloadStarted);
-    if(single&&(!admittedDownload||!audio&&afterOwn&&after.delivery==='not-dispatched')){
+    const undispatchedSelection=!audio&&afterOwn&&after.delivery==='not-dispatched';
+    if(single&&(!admittedDownload||undispatchedSelection&&transient(after))){
      if(retrySelection(after))continue;
      return {state:'unavailable'};
     }
@@ -405,9 +408,14 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
     const rejection=!batch&&admittedDownload&&afterOwn&&
      (p.accept||after.error==='needs-start'&&live())?providerRejection(after.error,after.delivery):null;
     if(rejection){reasons.push(rejection);break;}
-    if(!batch&&!audio&&(expired||botExpired()||menu&&admittedDownload&&afterOwn&&after.error==='timeout')){
+    if(!batch&&!audio&&(expired||botExpired()||(single||menu)&&admittedDownload&&afterOwn&&after.error==='timeout')){
      if(!p.accept&&expired)return {state:'uncertain'};
      markBotTimeout();
+     break;
+    }
+    if(single&&undispatchedSelection){
+     if(after.error==='expired'||after.error==='conflict')reasons.push('selection-changed');
+     else reasons.push(isBotSearchFileError(after.error)?after.error:'file-invalid');
      break;
     }
     if(!failure&&!received&&(!admittedDownload||!live()||!same(after,provider.providerRef,queryId))){

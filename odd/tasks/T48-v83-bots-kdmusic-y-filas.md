@@ -87,3 +87,26 @@ Verificación focal del candidato:
 - `npm run check`: typecheck, lint, 1212/1212 unitarias, 89/89 Cloudflare y 10/10 Python. `npm run typecheck:tests`, `npm run build` y `git diff --check`: PASS.
 
 Aceptación física en iPhone · 16 pruebas NO EJECUTADAS.
+
+## Tercera ronda
+
+Base `00e414d`. En canción suelta, solo los rechazos transitorios antes del despacho (`busy`, `rate-limit`, `network` o búsqueda sin admisión) conservan el reintento local. Un rechazo concluyente pasa al siguiente proveedor. Los fallos de identidad cuentan para la salud del bot. El vencimiento del worker previo al callback registra el agotamiento del tiempo y permite intentar el segundo proveedor.
+
+| Punto | Prueba | Base `00e414d` | Head |
+|---|---|---|---|
+| A1 | Búsqueda `identity-changed` y `unsupported` sin despacho | 2 FAIL · reintenta KDMusic y sale sin guardar | 2 PASS · registra cada fallo de salud y guarda desde el segundo bot |
+| A1 | Selección `unsupported`, `conflict` y `expired` sin despacho | 3 FAIL · reintenta la fila y sale sin guardar | 3 PASS · guarda desde el segundo bot sin repetir la fila |
+| B-b | Selección `timeout` sin despacho, con menú aún visible al cliente | FAIL · reintenta la fila y sale sin guardar | PASS · registra el timeout y guarda desde el segundo bot |
+| B-a | Fallo de `readKnown` o `readHistory` en cliente y driver reales con dependencia sintética | 2 PASS | 2 PASS · fila y vigencia conservadas, un solo callback tras repetir la orden |
+| B-b | Plazo real del driver con reloj simulado, segundo bot con audio | PASS | PASS · cero callbacks y guardado desde el segundo bot |
+| B-b | Plazo real del driver con reloj simulado, segundo bot sin resultados | FAIL · `known-failure` | PASS · `unavailable` por agotamiento del plazo, tras consultar el segundo bot |
+| Regresión | M1, M2, B1 y U02 de v79 | 4 PASS | 4 PASS |
+
+Las pruebas focales pasan de 11/18 a 18/18. B-a documenta una garantía que ya se cumplía en la base. El caso B-b con el segundo bot vacío distingue el registro del agotamiento aunque ambos candidatos consulten al segundo bot.
+
+- `npm run check` PASS · tipos, lint, 1222/1222 unitarias, 89/89 Cloudflare y 10/10 Python. `npm run typecheck:tests`, `npm run build` y `git diff --check` PASS.
+- `check-v83-kdmusic.mjs` PASS · 5/5 en Chromium y 5/5 en WebKit, incluidos `v83-kd-menu-retry` y `v79-fallback`.
+- `check-playlist-resume-main.mjs` PASS · 46/46 en Chromium y 46/46 en WebKit. El primer bundle de esta ejecución se compiló antes de ampliar la salida al segundo bot a los demás errores concluyentes de selección sin despacho.
+- Con el código final, 10/10 en Chromium y 10/10 en WebKit al repetir los cinco casos focales y `bot-timeout`, `bot-unsupported`, `manual-lane`, `manual-lane-settled` y `single`.
+
+Las 16 pruebas físicas de iPhone siguen NO EJECUTADAS.
