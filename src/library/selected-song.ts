@@ -124,7 +124,7 @@ export async function readSongArtworkIdentity(track:Track,current:()=>boolean):P
  }finally{closeDatabase(db);}
 }
 /** Metadata compatibility only. Keep detached tracks so membership is not lost
- * from the view after removing audio. Ambiguous recordings are never selected. */
+ * from the view after removing audio. */
 export function compatibleSongMetadata(track:Track,choice:SongChoice):boolean {
  const artist=choice.artist;
  return !!artist&&choice.duration!==null&&!!track&&isUuid(track.id)&&typeof track.title==='string'&&typeof track.artist==='string'&&!!track.artist.trim()&&(validAudioFingerprint(track.audioFingerprint)||!!track.accountId&&track.assetId===null)&&
@@ -200,6 +200,11 @@ export function createSongResolver(tracks:readonly Track[],aliases:SongAliases|n
     for(const track of durations.get(bucket)??[]){
      if(!contradictsCorrection(track,choice)&&compatibleSongMetadata(track,choice))preferred.push(track);
     }
+   }
+   if(preferred.length>1){
+    const title=musicIdentityText(choice.title);
+    const literal=preferred.filter(track=>musicIdentityText(track.title)===title);
+    if(literal.length===1)return literal[0].id;
    }
   }
   if(preferred.length>1)throw Error('Hay varias copias locales compatibles. Revisa tu biblioteca antes de continuar.');

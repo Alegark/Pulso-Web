@@ -20,11 +20,11 @@ export function isPureRemasterAlias(actual:string,expected:string):boolean {
  return !!base&&base===musicIdentityText(stripPureRemasterSuffix(expected));
 }
 
-/** Equality retains existing title normalization. Alias requires only the exact terminal edition marker. */
+/** Equality retains existing title normalization. A remaster alias needs a known catalogue duration. */
 export function recordingTitleCandidate(actual:string,expected:string,expectedAlbum:string|null|undefined,expectedDuration:number|null|undefined):boolean {
  if(!actual.trim()||!expected.trim())return false;
  if(musicIdentityText(actual)===musicIdentityText(expected))return true;
- if(isPureRemasterAlias(actual,expected))return true;
+ if(isPureRemasterAlias(actual,expected))return validDuration(expectedDuration);
  if(!validAlbum(expectedAlbum)||!validDuration(expectedDuration))return false;
  const left=albumVersion.test(actual),right=albumVersion.test(expected);if(left===right)return false;
  const baseLeft=left?actual.replace(albumVersion,''):actual,baseRight=right?expected.replace(albumVersion,''):expected;
@@ -44,6 +44,11 @@ function extractCollaboratorCredit(title:string):[string,string] {
  const edition=title.match(albumVersion)?.[0]??'';
  const match=title.replace(albumVersion,'').match(/^(.*?)\s*(?:\((?:feat\.?|ft\.?|featuring)\s+([^()]*)\)|\[(?:feat\.?|ft\.?|featuring)\s+([^\[\]]*)\]|\s+(?:feat\.?|ft\.?|featuring)\s+(.+))\s*$/iu);
  return match?[match[1].trim()+edition,match[2]??match[3]??match[4]]:[title,''];
+}
+
+export function isRemasterAliasWithCollaborators(actual:string,expected:string):boolean {
+ const [left]=extractCollaboratorCredit(actual),[right]=extractCollaboratorCredit(expected);
+ return isPureRemasterAlias(left,right);
 }
 
 /** Compare version markers independently of the placement of verified credits. */

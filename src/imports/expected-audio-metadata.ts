@@ -23,7 +23,8 @@ export function verifiedCompoundAudioTitle(title:string|undefined,expected:Pick<
   return left===artist&&right===song||left===song&&right===artist;
  });
 }
-export function expectedAudioTagMismatch(tags:{title?:string;artist?:string;artists?:readonly string[];album?:string},expected:{title:string;artist:string|null;recordingTitle?:string;album?:string|null;durationSeconds?:number},durationSeconds?:number):'title'|'artist'|null {
+export function expectedAudioTagMismatch(tags:{title?:string;artist?:string;artists?:readonly string[];album?:string},target:{title:string;artist:string|null;recordingTitle?:string;album?:string|null;durationSeconds?:number|null},durationSeconds?:number):'title'|'artist'|null {
+ const expected={...target,durationSeconds:target.durationSeconds??undefined};
  if((expected.recordingTitle===undefined||recordingTitleEvidenceMatches(expected.recordingTitle,expected.title,expected.album,expected.durationSeconds))&&tags.title&&tags.artist&&expected.artist&&expected.durationSeconds!==undefined&&!expectedAudioDurationMismatch(expected,durationSeconds)&&collaboratorRecordingMatch(tags.title,tags.artist,expected.title,expected.artist,expected.album,expected.durationSeconds)){
   const sameRecordingWithCredits=collaboratorRecordingMatch(tags.title,tags.artist,expected.title,expected.artist,null,expected.durationSeconds);
   if(sameRecordingWithCredits||Math.abs(durationSeconds!-expected.durationSeconds)<=botDurationToleranceSeconds(expected.durationSeconds,true))return null;
