@@ -12,12 +12,19 @@ const fail=(code:ArtworkFailure):never=>{throw new ArtworkError(code);};
 const ascii=(b:Uint8Array,a:number,n:number)=>String.fromCharCode(...b.subarray(a,a+n));
 const u32=(b:Uint8Array,o:number,le=false)=>new DataView(b.buffer,b.byteOffset,b.byteLength).getUint32(o,le);
 const u16=(b:Uint8Array,o:number)=>b[o]*256+b[o+1];
+// PNG CRC covers the chunk type and data, with the standard reflected polynomial.
+function pngCrc32(b:Uint8Array,start:number,end:number):number{
+ let crc=0xffffffff;
+ for(let p=start;p<end;p++){crc^=b[p];for(let bit=0;bit<8;bit++)crc=(crc>>>1)^(-(crc&1)&0xedb88320);}
+ return (crc^0xffffffff)>>>0;
+}
 function dimensions(b:Uint8Array):{mime:'image/png'|'image/jpeg'|'image/webp';width:number;height:number}{
  if(b.length>=33&&ascii(b,0,8)==='\x89PNG\r\n\x1a\n'){
   if(u32(b,8)!==13||ascii(b,12,4)!=='IHDR')return fail('image-structure');
   let end=false;let count=0;
   for(let p=8;p<b.length;){if(++count>4096||p+12>b.length)return fail('image-structure');const size=u32(b,p);const type=ascii(b,p+4,4);if(size>b.length-p-12||type==='acTL'||type==='IHDR'&&p!==8)return fail('image-structure');p+=size+12;if(type==='IEND'){if(size!==0||p!==b.length)return fail('image-structure');end=true;break;}}
-  if(!end)return fail('image-structure');return {mime:'image/png',width:u32(b,16),height:u32(b,20)};
+  if(!end)return fail('image-structure');
+  return {mime:'image/png',width:u32(b,16),height:u32(b,20)};
  }
  if(b.length>=4&&b[0]===255&&b[1]===216){
   let count=0,entropy=false;let result:ReturnType<typeof dimensions>|undefined;
@@ -60,6 +67,7 @@ export async function validateArtwork(image:Blob):Promise<Extract<ArtworkInspect
  const mime=/^image\/(?:p?jpeg|jpg)$/.test(image.type)?'image/jpeg':image.type;
  if(mime&&mime!==info.mime)fail('image-format');
  if(!info.width||!info.height||info.width>MAX_ARTWORK_DIMENSION||info.height>MAX_ARTWORK_DIMENSION||info.width*info.height>MAX_ARTWORK_PIXELS)fail('image-dimensions');
+ if(info.mime==='image/png')for(let p=8;p<b.length;){const size=u32(b,p);if(pngCrc32(b,p+4,p+8+size)!==u32(b,p+8+size))fail('decode-failed');p+=size+12;}
  if(typeof createImageBitmap!=='function')fail('decode-unavailable');
  const blob=new Blob([b],{type:info.mime});
  let bitmap:ImageBitmap;try{bitmap=await createImageBitmap(blob,{imageOrientation:'none'});}catch{return fail('decode-failed');}
@@ -346,9 +354,21 @@ async function mp4MetadataView(file:File,omitTags:boolean,onOmit:(code:ArtworkFa
     if(b.type==='stsd'){
      // Variable-length sample descriptions: each needs its own size/FourCC.
      if(entries>Math.floor((length-header)/8))fail('tag-invalid');
-     let q=b.body+header;
-     for(let i=0;i<entries;i++){const entry=await mp4Box(file,q,b.end);q=entry.end;}
-     if(q!==b.end)fail('tag-invalid');
+     const descriptions=await bytesAt(file,b.body+header,length-header);
+     let offset=0;
+     for(let i=0;i<entries;i++){
+      const remaining=descriptions.length-offset;
+      if(remaining<8)fail('tag-invalid');
+      let size=u32(descriptions,offset),entryHeader=8;
+      if(size===1){
+       if(remaining<16)fail('tag-invalid');
+       size=u32(descriptions,offset+8)*4294967296+u32(descriptions,offset+12);
+       entryHeader=16;
+      }else if(size===0)size=remaining;
+      if(size<entryHeader||size>remaining)fail('tag-invalid');
+      offset+=size;
+     }
+     if(offset!==descriptions.length)fail('tag-invalid');
     }else{
      const stride=b.type==='stsc'?12:['co64','stts'].includes(b.type)?8:4;
      if(length-header!==(constant?0:entries*stride))fail('tag-invalid');

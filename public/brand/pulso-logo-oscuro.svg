@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="650" height="650" viewBox="0 0 650 650" fill="none" role="img" aria-labelledby="pulso-oscuro-title">
+  <title id="pulso-oscuro-title">Pulso Music — fondo negro</title>
+  <defs>
+    <linearGradient id="pulso-oscuro-satin" x1="0.2" y1="0" x2="0.8" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#D84A67"/>
+      <stop offset="0.46" stop-color="#8C1630"/>
+      <stop offset="1" stop-color="#7A1228"/>
+    </linearGradient>
+  </defs>
+  <rect width="650" height="650" rx="130" fill="#000000"/>
+  <g transform="translate(56 76) scale(2.08984375)">
+    <path d="M25 136 C43 151 57 139 69 110 L88 65 C96 46 112 46 121 66 L143 116 C150 132 160 132 168 114 L183 81 C192 61 207 61 216 82 L239 139 C222 128 209 136 199 158 L181 197 C172 216 157 215 148 195 L125 143 C118 126 108 126 101 143 L83 184 C74 204 58 202 50 183 Z" fill="url(#pulso-oscuro-satin)" fill-rule="evenodd"/>
+  </g>
+</svg>

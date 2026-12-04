@@ -15,7 +15,7 @@ export function createBotHealth(now=Date.now){
   },
   observe(ref:string,latencyMs:number,outcome:BotSearchError|'success'|'reply'|'metadata-rejected'){
    const row=providers.get(ref)??{latencyMs:0,failures:0,successes:0,retryAt:0};
-   const failure=outcome==='metadata-rejected'||outcome==='timeout'||outcome==='unsupported'||outcome==='limit'||isBotSearchLimitError(outcome);
+   const failure=outcome==='metadata-rejected'||outcome==='timeout'||outcome==='unsupported'||outcome==='identity-changed'||outcome==='limit'||isBotSearchLimitError(outcome);
    if(!failure&&outcome!=='reply'&&outcome!=='success')return;
    row.latencyMs=latencyMs;
    if(failure){if(++row.failures>=2)row.retryAt=now()+RETRY_AFTER_MS;}

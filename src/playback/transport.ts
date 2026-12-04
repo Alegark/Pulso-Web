@@ -1,3 +1,4 @@
+import {bindPlaybackOwner} from './owner-binding';
 import {assertDatabaseTransport,reportDatabaseTransportNotice} from './database-transport';
 import {AppFailure,makeFailure,nativeDOMName,fromKnownError,issuedFailure} from '../errors/app-failure';
 import {boundedBlobSources,prepareBoundedBlobSources,blobSourceProvenance,blobCleanupUncertain} from './blob-source';
@@ -7,7 +8,7 @@ import {copySourceAsset,copySourceAssets,copySourceReply,sameSourceAsset,copySou
 export type {PreparedLocalSources,PreparedLocalSource,SourcePreparationControl,LocalSourcePreparation,SourcePreparationResult,NewSourceBundle} from './local-source-protocol';
 export let transportNotice='';
 let workerUnavailable=false;
-type LocalCapabilities={physical:boolean;verifyOnRead:boolean};
+type LocalCapabilities={physical:boolean;verifyOnRead:boolean;ownerBinding:boolean};
 const capabilityChecks=new WeakMap<ServiceWorker,Promise<LocalCapabilities|null>>();
 function localCapabilities(controller:ServiceWorker):Promise<LocalCapabilities|null>{
  let check=capabilityChecks.get(controller);if(check)return check;
@@ -18,7 +19,7 @@ function localCapabilities(controller:ServiceWorker):Promise<LocalCapabilities|n
  channel.port1.onmessage=event=>{
   const m=event.data;
   const valid=m?.version===1&&m.type==='transport-capabilities'&&m.readerProtocol==='local-assets-v1'&&Array.isArray(m.backends)&&['idb','opfs'].every(backend=>m.backends.includes(backend));
-  finish(valid?{physical:m.physicalSources===1,verifyOnRead:m.verifyOnRead===1}:null);
+  finish(valid?{physical:m.physicalSources===1,verifyOnRead:m.verifyOnRead===1,ownerBinding:m.ownerBinding===1}:null);
  };
  try{controller.postMessage({version:1,type:'transport-capabilities'},[channel.port2]);}catch{finish(null);}
  });capabilityChecks.set(controller,check);return check;
@@ -83,6 +84,7 @@ export async function localTickets(assetIds:string[],ownerProof:string,current:(
  const check=()=>{assertDatabaseTransport();if(!current())throw new Error('El control de reproducción cambió.');};check();
  const blob=()=>boundedBlobSources(assetIds,ownerProof,()=>{assertDatabaseTransport();return current();});
  const controller=await localController(check);if(!controller)return blob();
+ if((await localCapabilities(controller))?.ownerBinding)await bindPlaybackOwner(controller,ownerProof,current);
  check();const channel=new MessageChannel();
  return new Promise((resolve,reject)=>{
  const timer=window.setTimeout(()=>{channel.port1.close();reject(new Error('El transporte local no responde.'));},10000);
@@ -136,6 +138,8 @@ export async function prepareLocalSources(assetIds:string[],ownerProof:string,cu
  const requestId=crypto.randomUUID(),tokens=assetIds.map(()=>crypto.randomUUID());
  const release=async()=>{const reply=await physicalSourceRPC(controller,{version:1,type:'release-local-sources',requestId,ownerProof,tokens});if(!('released'in reply))throw AppFailure.create(makeFailure('transport','internal','worker-protocol','none'));};
  try{
+ if(capabilities.ownerBinding)await bindPlaybackOwner(controller,ownerProof,current);
+ check();
  const reply=await physicalSourceRPC(controller,{version:1,type:'pinned-local-sources',requestId,ownerProof,expected,tokens});
  if('notice'in reply)reportDatabaseTransportNotice(reply.notice);
  check();if(controller!==container.controller)throw new Error('El transporte local cambió.');
@@ -221,6 +225,8 @@ export function startLocalSourcePreparation(values:readonly Readonly<import('../
     }
     // Manifest equality is fixed before IO and rechecked by the native worker.
     const requestId=crypto.randomUUID(),tokens=expected.map(()=>crypto.randomUUID());
+    if(capabilities.ownerBinding)await bindPlaybackOwner(controller,ownerProof,current);
+    check();
     pinning=true;
     rpcTimer=setTimeout(()=>{finishResult({kind:'failed',failure:makeFailure('transport','internal','worker-protocol','none'),resourceState:'uncertain'});abort.abort();},10000);
     const reply=await physicalSourceRPC(controller,{version:1,type:'pinned-local-sources',requestId,ownerProof,expected,tokens});

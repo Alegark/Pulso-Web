@@ -1,14 +1,14 @@
 import {musicIdentityText} from '../telegram/bot-search-protocol';
-import {recordingTitleCandidate,recordingTitlesEquivalent,collaboratorRecordingMatch} from '../library/recording-title';
+import {botDurationToleranceSeconds,isAlbumVersionAlias,recordingTitleEvidenceMatches,recordingTitlesEquivalent,collaboratorRecordingMatch} from '../library/recording-title';
 /** Compatibility of declared file tags, never acoustic identity. */
 export interface ExpectedAudioMetadata {sha256:string;title:string;artist:string|null;recordingTitle?:string;album?:string;durationSeconds?:number}
 const normalized=musicIdentityText;
 const fullText=(s:string)=>s.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('es');
 /** Compare parsed audio duration before creating staging or publishing an asset.
- * Normal recordings keep five seconds; the album-version alias keeps one. */
+ * The album-version alias uses the tighter shared tolerance. */
 export function expectedAudioDurationMismatch(expected:Pick<ExpectedAudioMetadata,'title'|'recordingTitle'|'durationSeconds'>,actual:number|undefined):boolean {
  if(expected.durationSeconds===undefined)return false;
- const tolerance=expected.recordingTitle&&normalized(expected.recordingTitle)!==normalized(expected.title)?1:5;
+ const tolerance=botDurationToleranceSeconds(expected.durationSeconds,expected.recordingTitle!==undefined&&isAlbumVersionAlias(expected.recordingTitle,expected.title));
  return !Number.isFinite(expected.durationSeconds)||expected.durationSeconds<=0||!Number.isFinite(actual)||actual!<=0||Math.abs(actual!-expected.durationSeconds)>tolerance;
 }
 /** Accept only a complete title and full performer credit, with a verified
@@ -24,14 +24,17 @@ export function verifiedCompoundAudioTitle(title:string|undefined,expected:Omit<
  });
 }
 export function expectedAudioTagMismatch(tags:{title?:string;artist?:string;artists?:readonly string[];album?:string},expected:{title:string;artist:string|null;recordingTitle?:string;album?:string;durationSeconds?:number},durationSeconds?:number):'title'|'artist'|null {
- if((expected.recordingTitle===undefined||recordingTitleCandidate(expected.recordingTitle,expected.title,expected.album,expected.durationSeconds))&&tags.title&&tags.artist&&expected.artist&&expected.durationSeconds!==undefined&&!expectedAudioDurationMismatch(expected,durationSeconds)&&collaboratorRecordingMatch(tags.title,tags.artist,expected.title,expected.artist,expected.album,expected.durationSeconds))return null;
+ if((expected.recordingTitle===undefined||recordingTitleEvidenceMatches(expected.recordingTitle,expected.title,expected.album,expected.durationSeconds))&&tags.title&&tags.artist&&expected.artist&&expected.durationSeconds!==undefined&&!expectedAudioDurationMismatch(expected,durationSeconds)&&collaboratorRecordingMatch(tags.title,tags.artist,expected.title,expected.artist,expected.album,expected.durationSeconds)){
+  const sameRecordingWithCredits=collaboratorRecordingMatch(tags.title,tags.artist,expected.title,expected.artist,null,expected.durationSeconds);
+  if(sameRecordingWithCredits||Math.abs(durationSeconds!-expected.durationSeconds)<=botDurationToleranceSeconds(expected.durationSeconds,true))return null;
+ }
  const contextual=expected.recordingTitle!==undefined&&expected.album!==undefined&&expected.durationSeconds!==undefined;
  if(!contextual&&(expected.recordingTitle!==undefined||expected.album!==undefined))return 'title';
  if(verifiedCompoundAudioTitle(tags.title,expected,durationSeconds))return null;
  const recordingAlias=contextual&&normalized(expected.recordingTitle!)!==normalized(expected.title);
  const tagAlias=!!tags.title&&normalized(tags.title)!==normalized(expected.title);
  if(recordingAlias||tagAlias){
-  if(!contextual||!expected.recordingTitle||!expected.album?.trim()||!tags.title||!tags.album?.trim()||fullText(tags.album)!==fullText(expected.album)||typeof durationSeconds!=='number'||!Number.isFinite(durationSeconds)||durationSeconds<=0||durationSeconds>86400||typeof expected.durationSeconds!=='number'||!Number.isFinite(expected.durationSeconds)||expected.durationSeconds<=0||expected.durationSeconds>86400||Math.abs(durationSeconds-expected.durationSeconds)>1||!recordingTitleCandidate(expected.recordingTitle,expected.title,expected.album,expected.durationSeconds)||!recordingTitlesEquivalent(tags.title,expected.title,{actualAlbum:tags.album,expectedAlbum:expected.album,actualDurationSeconds:durationSeconds,expectedDurationSeconds:expected.durationSeconds}))return 'title';
+  if(!contextual||!expected.recordingTitle||!expected.album?.trim()||!tags.title||!tags.album?.trim()||fullText(tags.album)!==fullText(expected.album)||typeof durationSeconds!=='number'||!Number.isFinite(durationSeconds)||durationSeconds<=0||durationSeconds>86400||typeof expected.durationSeconds!=='number'||!Number.isFinite(expected.durationSeconds)||expected.durationSeconds<=0||expected.durationSeconds>86400||Math.abs(durationSeconds-expected.durationSeconds)>botDurationToleranceSeconds(expected.durationSeconds,true)||!recordingTitleEvidenceMatches(expected.recordingTitle,expected.title,expected.album,expected.durationSeconds)||!recordingTitlesEquivalent(tags.title,expected.title,{actualAlbum:tags.album,expectedAlbum:expected.album,actualDurationSeconds:durationSeconds,expectedDurationSeconds:expected.durationSeconds}))return 'title';
   const declared=[...(tags.artists??[]),...(tags.artist?[tags.artist]:[])].filter(value=>value.trim());
   if(!expected.artist||!declared.length||declared.some(value=>fullText(value)!==fullText(expected.artist!)))return 'artist';
   return null;

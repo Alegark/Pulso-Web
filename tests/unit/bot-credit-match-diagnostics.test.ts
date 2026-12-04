@@ -13,12 +13,12 @@ test('closed audio diagnostics name incompatible fields without changing matchin
   [audio('Artist & Other'),['artist']], [audio(null),['artist']],
   [audio(target.artist,'Other Song'),['title-version']],
   ...['Live','Remix','Cover'].map(version=>[audio(target.artist,`${target.title} (${version})`),['title-version']] as [ReturnType<typeof audio>,string[]]),
-  [audio(target.artist,target.title,126),['duration']],
+  [audio(target.artist,target.title,136),['duration']],
   [audio('Other','Other Song',140),['title-version','artist','duration']],
  ];
  for(const [row,fields] of cases){assert.deepEqual(botAudioMismatchFields(row,target),fields);assert.equal(matchingSongRows([row],target).length,fields.length?0:1);}
- for(const delta of [-5,5])assert.deepEqual(botAudioMismatchFields(audio(target.artist,target.title,120+delta),target),[]);
- assert.deepEqual(botAudioMismatchFields(audio(target.artist,'Synthetic Song (Album Version)',122),target),['duration']);
+ for(const delta of [-15,15])assert.deepEqual(botAudioMismatchFields(audio(target.artist,target.title,120+delta),target),[]);
+ assert.deepEqual(botAudioMismatchFields(audio(target.artist,'Synthetic Song (Album Version)',126),target),['duration']);
  assert.deepEqual(botAudioMismatchFields(audio(target.artist,target.title,999),{...target,durationSeconds:null}),[]);
 });
 test('menu credit variants retain current conservative contract; band names are never split',()=>{

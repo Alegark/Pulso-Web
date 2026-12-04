@@ -1,3 +1,4 @@
+import {checkCorruptReplacement} from './corrupt-replacement-fixture';
 import {authorizeRealmFixture,initializeRealmFixture} from './realm-fixture';
 import {beginWorkerAttempt} from '../../src/storage/database-realms';
 authorizeRealmFixture();await initializeRealmFixture();
@@ -7,7 +8,8 @@ import {AudioMetadataLimitError,ArtworkError,inspectEmbeddedArtwork,audioMetadat
 import {importFile} from '../../src/imports/import-file';
 import {readArtwork,setManualArtwork,type Artwork} from '../../src/library/artwork';
 import {editTrack,verifiedAsset,type Track,type LocalAsset} from '../../src/library/library';
-import {readRecord,writeRecord} from '../../src/storage/database';
+import {readRecord,writeRecord,openDatabase} from '../../src/storage/database';
+import {transactionDone} from '../../src/storage/transaction-done';
 const results:string[]=[];let detail='';
 function assert(v:unknown,m:string):asserts v{if(!v)throw new Error(m);}
 async function check(name:string,fn:()=>Promise<void>){try{detail='';await fn();results.push(`PASS ${name}${detail}`);}catch(e){results.push(`FAIL ${name}: ${e instanceof Error?e.message:String(e)}`);}document.querySelector('#results')!.textContent=results.join('\n');}
@@ -117,14 +119,12 @@ await check('manual/correcciones sobreviven dedup y repair de bytes en ambos con
   const t=await readRecord<Track>('tracks',track.id);assert(t,'track');await editTrack(t.id,t.revision,{title:'Corrección contenedor ñ',favorite:true});
   assert((await local(originals[i])).duplicate,'dedup');
   const asset=await readRecord<LocalAsset>('assets',track.assetId);assert(asset,'asset');
-  // Worker prefers OPFS; direct imports below repair through the IDB backend.
-  if(asset.backend==='opfs'){
-   const {assetDirectory}=await import('../../src/storage/asset-reader');const handle=await(await assetDirectory()).getFileHandle(asset.storageKey);const f=await handle.getFile();const b=new Uint8Array(await f.arrayBuffer());b[0]^=255;const w=await handle.createWritable();await w.write(b);await w.close();
-  }else{const key=[asset.storageKey,0],b=await readRecord<Uint8Array>('chunks',key);assert(b,'chunk');const c=b.slice();c[0]^=255;await writeRecord('chunks',key,c);}
-  await local(originals[i]);const a=await readArtwork(track.id);assert(a.state==='ready'&&a.manual&&a.sha256===saved.sha256&&a.revision===saved.revision,'manual');assert(await verifiedAsset(track.assetId,true),'repair');assert((await readRecord<Track>('tracks',track.id))?.title==='Corrección contenedor ñ','corrección');
+  if(asset.backend==='opfs'){const {assetDirectory}=await import('../../src/storage/asset-reader');await(await assetDirectory()).removeEntry(asset.storageKey);}else{const db=await openDatabase();try{const tx=db.transaction('chunks','readwrite'),done=transactionDone(tx);tx.objectStore('chunks').delete([asset.storageKey,0]);await done;}finally{db.close();}}
+  await local(originals[i]);const a=await readArtwork(track.id);assert(a.state==='ready'&&a.manual&&a.sha256===saved.sha256&&a.revision===saved.revision,'manual');assert((await verifiedAsset(track.assetId,true))?.revision===asset.revision+1,'repair');assert((await readRecord<Track>('tracks',track.id))?.title==='Corrección contenedor ñ','corrección');
   const hidden=await setManualArtwork(track.id,null,a.revision);await local(originals[i]);const h=await readArtwork(track.id);assert(h.state==='absent'&&h.manual&&h.revision===hidden.revision,'hide');
  }
 });
+await check('corrupción conserva generación anterior y publica reemplazo distinto',async()=>{await checkCorruptReplacement(wav(apic(pngBytes),chunk('JUNK',text('isolated corruption'))),local);});
 await check('tags opcionales rotos/grandes no impiden validar audio: covr truncado e ID3 antes de PCM',async()=>{
  const brokenTag=apic(pngBytes);brokenTag[9]++;
  const files=[withIlst(box('covr',box('data',new Uint8Array(4)))),riff(chunk('fmt ',fmt),chunk('ID3 ',brokenTag),chunk('data',pcm)),riff(chunk('fmt ',fmt),chunk('ID3 ',tag(new Uint8Array(MAX_ID3_BYTES))),chunk('data',pcm))];
@@ -150,8 +150,9 @@ await check('versiones meta no soportadas, ubicaciones externas y tags ID3 dupli
 });
 await check('procedencias históricas ID3/manual y reparación explícita continúan válidas',async()=>{
  const track=tracks[1],key=`artwork:v1:${track.id}`,a=await readRecord<Artwork>('settings',key);assert(a,'artwork');
- await writeRecord('settings',key,{...a,provenance:'embedded-id3'});assert((await readArtwork(track.id)).state==='ready','legacy');
- await writeRecord('settings',key,{...a,version:99});const bad=await readArtwork(track.id);assert(bad.state==='unavailable'&&bad.repairToken,'repair token');
+ const blob=a.state==='ready'?new Blob([await a.blob.arrayBuffer()],{type:a.blob.type}):undefined;
+ await writeRecord('settings',key,{...a,...(blob?{blob}:{}),provenance:'embedded-id3'});assert((await readArtwork(track.id)).state==='ready','legacy');
+ await writeRecord('settings',key,{...a,...(blob?{blob}:{}),version:99});const bad=await readArtwork(track.id);assert(bad.state==='unavailable'&&bad.repairToken,'repair token');
  const fixed=await setManualArtwork(track.id,png,bad.revision,bad.repairToken);assert(fixed.manual&&fixed.provenance==='manual'&&(await readArtwork(track.id)).state==='ready','repair');
 });
 // Repackage the existing original AAC packets, one packet per chunk. Actual
@@ -160,6 +161,8 @@ await check('procedencias históricas ID3/manual y reparación explícita contin
 function manyChunks(repetitions=2):File{
  const find=(name:string)=>{for(let p=moov;p<base.length-4;p++)if(ascii(base,p,4)===name)return p-4;throw new Error(name);};
  const sz=find('stsz'),samples=read32(base,sz+16),sizes=Array.from({length:samples},(_,i)=>read32(base,sz+20+4*i));
+ const mdhd=find('mdhd'),mvhd=find('mvhd');
+ const movieDuration=Math.round(read32(base,mdhd+24)*repetitions*read32(base,mvhd+20)/read32(base,mdhd+20));
  assert(samples===88,'88 source packets');
  const mdatEnd=mdat+read32(base,mdat),payload=base.slice(mdat+8,mdatEnd),offsets:number[]=[];let offset=mdat+8;
  const repeated=Array.from({length:repetitions},()=>sizes).flat();
@@ -178,7 +181,7 @@ function manyChunks(repetitions=2):File{
    else if(type==='stts'){
     const count=read32(base,p+12),entries=base.slice(p+16,end);b=box(type,join(n32(0),n32(count*repetitions),...Array.from({length:repetitions},()=>entries)));
    }else if(['mvhd','mdhd','tkhd'].includes(type)){
-    const at=type==='tkhd'?28:24;new DataView(b.buffer).setUint32(at,read32(b,at)*repetitions);
+    const at=type==='tkhd'?28:24;new DataView(b.buffer).setUint32(at,type==='mdhd'?read32(b,at)*repetitions:movieDuration);
    }else if(type==='edts'||type==='udta')continue;
    out.push(b);
   }
@@ -191,19 +194,23 @@ for(const repetitions of [2,500])await check(`${88*repetitions} chunks AAC propi
  assert(Math.abs(r.track.duration-4.046439909297052*repetitions)<0.00001,`duration ${r.track.duration}`);
  const metadata=await parseBlob(await audioMetadataView(file,'audio/mp4'),{duration:true,skipCovers:true,maxMemoryAllocation:MAX_ID3_BYTES,maxMetadataEntries:MAX_AUDIO_TABLE_ENTRIES});
  assert(metadata.format.codec?.includes('AAC')&&Math.abs(metadata.format.duration!-r.track.duration)<.00001,'codec/duración AAC detectados');
- const audio=new Audio(),url=URL.createObjectURL(file);audio.src=url;audio.muted=true;
- try{await audio.play();await new Promise<void>((resolve,reject)=>{
+ const audio=new Audio();let url:string|undefined,registered=false;
+ // Large files use loopback HTTP Range to avoid WebKitGTK BlobResourceHandle/queue2 failures.
+ if(file.size>2*1024*1024){try{const response=await fetch('/__test-media',{method:'POST',headers:{'Content-Type':'audio/mp4'},body:file});if(response.ok){url=await response.text();registered=true;}}catch{/* Outside the runner, retain blob playback. */}}
+ url??=URL.createObjectURL(file);audio.src=url;audio.muted=true;
+ try{await audio.play();
+ await new Promise<void>((resolve,reject)=>{
   const timeout=setTimeout(()=>reject(new Error('decode timeout')),5000);
   const done=()=>{if(audio.currentTime>0.1){clearTimeout(timeout);audio.removeEventListener('timeupdate',done);resolve();}};
   audio.addEventListener('timeupdate',done);audio.onerror=()=>{clearTimeout(timeout);reject(new Error('decode error'));};
- });assert(audio.readyState>=2&&Math.abs(audio.duration-r.track.duration)<.1,'samples/duración nativa decodificados');
+ });assert(audio.readyState>=2&&Math.abs(audio.duration-r.track.duration)<.1,`samples/duración nativa decodificados: readyState=${audio.readyState}, duración=${audio.duration}, esperada=${r.track.duration}`);
  const target=audio.duration-2;
  await new Promise<void>((resolve,reject)=>{
   const timeout=setTimeout(()=>{audio.removeEventListener('timeupdate',done);reject(new Error('seek decode timeout'));},5000);
   const done=()=>{if(!audio.seeking&&audio.readyState>=2&&audio.currentTime>target+.1){clearTimeout(timeout);audio.removeEventListener('timeupdate',done);resolve();}};
   audio.addEventListener('timeupdate',done);audio.currentTime=target;
  });assert(Math.abs(audio.currentTime-target)<1,'seek cerca del final');
- }finally{audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url);}
+ }finally{audio.pause();audio.removeAttribute('src');audio.load();if(registered)await fetch(url,{method:'DELETE'});else URL.revokeObjectURL(url);}
  assert((await verifiedAsset(r.track.assetId,true))?.sha256===await hash(file),'hash original');
  detail=` [${file.size} bytes; codec ${metadata.format.codec}; duración ${r.track.duration}; seek final; ${(performance.now()-started).toFixed(0)} ms]`;
 });

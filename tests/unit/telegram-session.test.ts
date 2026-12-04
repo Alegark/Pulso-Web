@@ -16,7 +16,7 @@ class WorkerFixture implements SessionWorker {
  postMessage(c:SessionCommand){this.messages.push(c);}terminate(){++this.terminations;}
  reply(phase:SessionReply['phase'],error:SessionReply['error']=null,retryAt:number|null=null,vaultGeneration?:string){const c=this.messages.at(-1)!;this.onmessage?.({data:{version:2,session:c.session,request:c.request,phase,error,retryAt,...(vaultGeneration?{vaultGeneration}:{}),delivery:phase==='code'?'app':null,binding:phase==='connected'?{accountRef:crypto.randomUUID(),accountEpoch:1}:null,saved:phase==='connected'?{peerRef:crypto.randomUUID(),kind:'saved',name:'Mensajes guardados'}:null}} as MessageEvent);}
 }
-function setup(timeout=1000,clearVault: (generation:string|null)=>Promise<void>=async()=>{}){const activity=new Activity();activity.open();let admitted=true;const workers:WorkerFixture[]=[],states:SessionState[]=[];const client=new TelegramSessionClient(activity,()=>{const scope=activity.scope();return()=>scope()&&admitted&&activity.admitted;},s=>states.push(s),()=>{const w=new WorkerFixture();workers.push(w);return w;},timeout,undefined,undefined,undefined,undefined,undefined,undefined,clearVault);return {activity,client,workers,states,deny:()=>{admitted=false;}};}
+function setup(timeout=1000){const activity=new Activity();activity.open();let admitted=true;const workers:WorkerFixture[]=[],states:SessionState[]=[];const client=new TelegramSessionClient(activity,()=>{const scope=activity.scope();return()=>scope()&&admitted&&activity.admitted;},s=>states.push(s),()=>{const w=new WorkerFixture();workers.push(w);return w;},timeout);return {activity,client,workers,states,deny:()=>{admitted=false;}};}
 test('closed DTOs reject extras, accessors, malformed phones and nonterminal replies',()=>{
  const c={version:2,session:crypto.randomUUID(),request:crypto.randomUUID(),type:'begin',value:phone};assert.ok(parseSessionCommand(c));assert.equal(parseSessionCommand({...c,sessionString:'never-accepted'}),null);assert.equal(parseSessionCommand({...c,value:'123'}),null);
  assert.equal(parseSessionCommand(Object.defineProperty({...c},'value',{get(){throw Error('hostile');},enumerable:true})),null);
@@ -76,19 +76,14 @@ test('missing offer, flood wait and lost admission never dispatch resend',()=>{
  for(const mode of ['missing','flood','denied'] as const){const s=setup();s.client.begin(phone);const w=s.workers[0],c=w.messages[0];w.onmessage?.({data:{version:2,session:c.session,request:c.request,phase:'code',error:mode==='flood'?'rate-limit':null,retryAt:mode==='flood'?Date.now()+60000:null,delivery:'app',binding:null,saved:null,...(mode==='missing'?{}:{codeResend:{delivery:'sms',availableAt:0}})}} as MessageEvent);if(mode==='denied')s.deny();s.client.resend();assert.equal(w.messages.length,1);s.client.dispose();}
 });
 
-test('failed logout post and failed page vault deletion report a distinct error',async()=>{
- let attempts=0;const s=setup(1000,async()=>{attempts++;throw Error('fixture storage failed');});
- try{s.client.begin(phone);const w=s.workers[0];w.reply('connected');w.postMessage=()=>{throw Error('fixture worker closed');};
- s.client.logout();s.client.restore();assert.equal(s.workers.length,1);
- await new Promise(r=>setImmediate(r));assert.equal(attempts,1);assert.equal(s.client.snapshot().error,'logout-storage-unconfirmed');
- }finally{s.client.dispose();}
-});
-
-test('interrupted logout clears only the authorization generation of the connected worker',async()=>{
- const generation=crypto.randomUUID(),cleared:(string|null)[]=[];const s=setup(1000,async value=>{cleared.push(value);});
- try{s.client.begin(phone);s.workers[0].reply('connected',null,null,generation);
- assert.equal(Object.hasOwn(s.client.snapshot(),'vaultGeneration'),false);
- s.client.logout();s.client.stop();
- await new Promise(r=>setImmediate(r));assert.deepEqual(cleared,[generation]);assert.equal(s.client.snapshot().error,'logout-unconfirmed');
+test('failed logout post reports unconfirmed and allows a later restore',()=>{
+ const s=setup();
+ try{
+  s.client.begin(phone);
+  const w=s.workers[0];w.reply('connected');w.postMessage=()=>{throw Error('fixture worker closed');};
+  s.client.logout();
+  assert.equal(s.client.snapshot().error,'logout-unconfirmed');
+  s.client.restore();
+  assert.equal(s.workers.length,2);
  }finally{s.client.dispose();}
 });

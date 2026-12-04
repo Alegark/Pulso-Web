@@ -1,3 +1,4 @@
+import {dateOrder,isCompilationAlbumName,shortRelease,special} from "./player-artwork-provider";
 import type {CatalogId} from './catalog-id';
 import type {Track} from './library';
 import type {MusicSuggestion} from './music-suggestions';
@@ -122,7 +123,16 @@ export function musicSearchCatalog(query:string,local:readonly Track[],remote:re
  const rankedLocal=local.map((t,index)=>({t,index,score:score(q,t.title,t.artist,t.album)}))
   .filter(item=>item.score>0).sort((a,b)=>b.score-a.score||a.index-b.index).slice(0,MUSIC_CATALOG_LIMITS.localMatches);
  for(const {t} of rankedLocal)add('local:'+t.id,t.title,t.artist,t.album,Number.isFinite(t.duration)?t.duration:null,'local');
- for(const t of songHints.slice().sort((a,b)=>score(q,b.title,b.artist,b.album)-score(q,a.title,a.artist,a.album)))add(`itunes:${t.releaseId}:${t.disc}:${t.position}:${t.trackId}`,t.title,t.artist,t.album,t.durationMs/1000,'itunes',t.artworkUrl,t.primaryArtist,t.releaseId);
+ const rankedSongs=songHints.map((song,index)=>{
+  const released=Date.parse(song.releaseDate??"");
+  return {song,index,released:Number.isFinite(released)?released:Infinity,relevance:score(q,song.title,song.artist,song.album)};
+ }).sort((a,b)=>b.relevance-a.relevance||
+  Number(isCompilationAlbumName(a.song.album))-Number(isCompilationAlbumName(b.song.album))||
+  Number(shortRelease(a.song.album))-Number(shortRelease(b.song.album))||
+  Number(special(a.song.album))-Number(special(b.song.album))||
+  dateOrder(a.released,b.released)||
+  Number(!!a.song.compilationCopyright)-Number(!!b.song.compilationCopyright)||a.index-b.index);
+ for(const {song:t} of rankedSongs)add(`itunes:${t.releaseId}:${t.disc}:${t.position}:${t.trackId}`,t.title,t.artist,t.album,t.durationMs/1000,"itunes",t.artworkUrl,t.primaryArtist,t.releaseId);
  // Some scraped LRCLIB entries include a media label in the performer field.
  // Suppress only a corroborated duplicate with placeholder album metadata; do
  // not rewrite full credits, merge distinct versions or guess a missing artist.

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import Long from 'long';
 import {Activity} from '../../src/playback/ownership';
 import {acquireFromOrderedBots,acquisitionFailureText,type CollectionBotProgress} from '../../src/library/ordered-bot-acquisition';
+import {sessionBotHealth} from '../../src/library/bot-health';
 import {downloadSong} from '../../src/library/download-song';
 import {createBotSearchDriver,type BotSearchDependency} from '../../src/telegram/bot-search-driver';
 import {BOT_DOWNLOAD_MAX_BYTES,botDownloadTransferMs} from '../../src/telegram/bot-download-bytes';
@@ -47,7 +48,7 @@ function setup(t:TestContext,replies:readonly Reply[]){
   assert.equal(peer._,'inputPeerUser');
   return peer.userId;
  };
- const dependency:BotSearchDependency={
+ const dependency:BotSearchDependency&Required<Pick<BotSearchDependency,'readKnown'>>={
   captureProvider(ref){
    const index=activeProviders.findIndex(p=>p.providerRef===ref);
    if(index<0)return null;
@@ -553,4 +554,54 @@ for(const [scenario,message] of [
  assert.equal(song.state,'failed');
  assert.equal('message' in song&&song.message,message);
  assert.deepEqual(f.errors.map(error=>error.error),scenario==='empty'?[]:[scenario==='limit'?'limit-history':scenario==='unsupported-format'?'file-unsupported':scenario]);
+});
+
+for(const method of ['readKnown','readHistory'] as const)test(`v83 B-a · failure in ${method} retains the row before the callback`,async t=>{
+ const f=setupRealClient(t,['menu-valid']);
+ await f.connected();
+ f.client.searchBot({providerRef:providers[0].providerRef,query:target.title,target,consent:true});
+ await f.drive((async()=>{while(f.client.searchSnapshot().pending)await new Promise<void>(resolve=>setImmediate(resolve));})());
+ const {rows,queryId,expiresAt}=f.client.searchSnapshot();
+ const row=rows.find(value=>value.kind==='option');
+ assert.ok(row);
+ const failRead=async()=>{throw Error('Fixture network failure');};
+ const read=method==='readKnown'?t.mock.method(f.dependency,'readKnown',failRead):t.mock.method(f.dependency,'readHistory',failRead);
+ const select=()=>f.client.downloadBot(row.rowRef,f.client.captureSearchActionCurrent(),undefined,undefined,BOT_SEARCH_BOUNDS.callbackBudgetMs);
+ assert.equal(await f.drive(select()),null);
+ assert.equal(f.client.searchSnapshot().delivery,'not-dispatched');
+ assert.equal(f.client.searchSnapshot().queryId,queryId);
+ assert.equal(f.client.searchSnapshot().expiresAt,expiresAt);
+ assert.ok(f.client.searchSnapshot().rows.some(value=>value.rowRef===row.rowRef));
+ assert.deepEqual(f.callbacks,[]);
+ read.mock.restore();
+ assert.ok(await f.drive(select()));
+ assert.deepEqual(f.callbacks,[1]);
+});
+
+for(const fallback of ['direct','empty'] as const)test(`v83 B-b · worker deadline before the callback with ${fallback} fallback`,async t=>{
+ const f=setupRealClient(t,['menu-valid',fallback]);
+ await f.connected();
+ const read=f.dependency.readKnown;
+ t.mock.method(f.dependency,'readKnown',async(...args:Parameters<typeof read>)=>{
+  const [peer,,signal]=args;
+  if(peer._!=='inputPeerUser'||peer.userId!==101)return read(...args);
+  return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('Fixture deadline')),{once:true}));
+ });
+ const observe=t.mock.method(sessionBotHealth(f.client,f.client.botsSnapshot().scopeKey),'observe');
+ const saved:string[]=[];
+ const result=await f.drive(acquireFromOrderedBots({...f.params,accept:async()=>{
+  saved.push(f.client.searchSnapshot().providerRef!);
+  return 'saved';
+ }}));
+ assert.deepEqual(f.transcript.flatMap(reply=>reply.type==='bot-search.error'?[[reply.error,reply.delivery]]:[]),[['timeout','not-dispatched']]);
+ const hasAudio=fallback==='direct';
+ assert.equal(result.state,hasAudio?'audio':'unavailable');
+ const providerRefs=providers.map(provider=>provider.providerRef);
+ assert.deepEqual(f.searchProviders(),providerRefs);
+ assert.deepEqual(f.commands.filter(command=>command.type==='bot-search.download').map(command=>command.providerRef),
+  hasAudio?providerRefs:providerRefs.slice(0,1));
+ assert.deepEqual(observe.mock.calls.map(({arguments:[provider,,outcome]})=>[provider,outcome]),
+  [[providerRefs[0],'timeout'],[providerRefs[1],hasAudio?'success':'reply']]);
+ assert.deepEqual(f.callbacks,[]);
+ assert.deepEqual(saved,hasAudio?[providerRefs[1]]:[]);
 });
