@@ -15,7 +15,7 @@ import {admittedTransaction,openExistingDatabase,request,closeDatabase,readRecor
 import {transactionDone} from '../storage/transaction-done';
 import {validAsset,validAudioFingerprint,type Track,type LocalAsset} from './library';
 import {expectedAudioTagMismatch} from '../imports/expected-audio-metadata';
-import {recordingTitlesEquivalent} from './recording-title';
+import {botDurationToleranceSeconds,recordingTitlesEquivalent} from './recording-title';
 import {musicIdentityText} from '../telegram/bot-search-protocol';
 
 export interface SongCopyInspection {current():boolean;inspect(choice:SongChoice,signal:AbortSignal):Promise<{state:'available'|'missing'|'unknown';trackId:string|null;inLibrary:boolean|null}>}
@@ -128,7 +128,7 @@ export async function readSongArtworkIdentity(track:Track,current:()=>boolean):P
 export function compatibleSongMetadata(track:Track,choice:SongChoice):boolean {
  const artist=choice.artist;
  return !!artist&&choice.duration!==null&&!!track&&isUuid(track.id)&&typeof track.title==='string'&&typeof track.artist==='string'&&!!track.artist.trim()&&(validAudioFingerprint(track.audioFingerprint)||!!track.accountId&&track.assetId===null)&&
-  typeof track.duration==='number'&&Number.isFinite(track.duration)&&track.duration>0&&Math.abs(track.duration-choice.duration)<=5&&
+  typeof track.duration==='number'&&Number.isFinite(track.duration)&&track.duration>0&&Math.abs(track.duration-choice.duration)<=botDurationToleranceSeconds(choice.duration)&&
   recordingTitlesEquivalent(track.title,choice.title,{actualAlbum:track.album,expectedAlbum:choice.album,actualDurationSeconds:track.duration,expectedDurationSeconds:choice.duration})&&!expectedAudioTagMismatch({title:track.title,artist:track.artist,album:track.album??undefined},{title:choice.title,artist,...(musicIdentityText(track.title)!==musicIdentityText(choice.title)&&choice.album&&choice.duration!==null?{recordingTitle:track.title,album:choice.album,durationSeconds:choice.duration}:{})},track.duration);
 }
 function contradictsCorrection(track:Track,choice:SongChoice):boolean {
@@ -192,11 +192,18 @@ export function createSongResolver(tracks:readonly Track[],aliases:SongAliases|n
    }
   }
   const preferred=exact.get(choice.id)?.filter(track=>!contradictsCorrection(track,choice))??[];
-  const matches=preferred.length?preferred:choice.duration===null?[]:
-   [Math.floor((choice.duration-5)/5),Math.floor(choice.duration/5),Math.floor((choice.duration+5)/5)]
-    .flatMap(bucket=>durations.get(bucket)??[]).filter(track=>!contradictsCorrection(track,choice)&&compatibleSongMetadata(track,choice));
-  if(matches.length>1)throw Error('Hay varias copias locales compatibles. Revisa tu biblioteca antes de continuar.');
-  return matches[0]?.id??null;
+  if(!preferred.length&&choice.duration!==null){
+   const tolerance=botDurationToleranceSeconds(choice.duration);
+   const firstBucket=Math.floor((choice.duration-tolerance)/5);
+   const lastBucket=Math.floor((choice.duration+tolerance)/5);
+   for(let bucket=firstBucket;bucket<=lastBucket;bucket++){
+    for(const track of durations.get(bucket)??[]){
+     if(!contradictsCorrection(track,choice)&&compatibleSongMetadata(track,choice))preferred.push(track);
+    }
+   }
+  }
+  if(preferred.length>1)throw Error('Hay varias copias locales compatibles. Revisa tu biblioteca antes de continuar.');
+  return preferred[0]?.id??null;
  };
 }
 

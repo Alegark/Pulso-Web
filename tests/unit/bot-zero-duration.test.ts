@@ -3,8 +3,62 @@ import {botOptionDurationMismatch,matchingSongRows,canCheckBotDurationFromFile,b
 import {expectedAudioDurationMismatch,expectedAudioTagMismatch} from '../../src/imports/expected-audio-metadata';
 import {copyWorkerRequest} from '../../src/imports/import-protocol';
 import {makeFailure,copyFailureV1} from '../../src/errors/app-failure';
+import {parseBuffer} from 'music-metadata';
 const target={title:'Own song',artist:'Own Artist & Guest',album:'Own album',durationSeconds:100};
 const audio=(seconds:number,change:Partial<Extract<BotSearchRow,{kind:'audio'}>>={}):Extract<BotSearchRow,{kind:'audio'}>=>({kind:'audio',rowRef:'zero',title:target.title,performer:target.artist,durationSeconds:seconds,bytes:100,mimeType:'audio/mp4',correlation:'reply',...change});
+async function parsedWavDuration(seconds:number):Promise<number|undefined> {
+ const sampleRate=8000, dataBytes=sampleRate*seconds;
+ const wav=Buffer.alloc(44+dataBytes);
+ wav.write('RIFF',0);
+ wav.writeUInt32LE(wav.length-8,4);
+ wav.write('WAVEfmt ',8);
+ wav.writeUInt32LE(16,16);
+ wav.writeUInt16LE(1,20);
+ wav.writeUInt16LE(1,22);
+ wav.writeUInt32LE(sampleRate,24);
+ wav.writeUInt32LE(sampleRate,28);
+ wav.writeUInt16LE(1,32);
+ wav.writeUInt16LE(8,34);
+ wav.write('data',36);
+ wav.writeUInt32LE(dataBytes,40);
+ wav.fill(128,44);
+ return (await parseBuffer(wav,{mimeType:'audio/wav'},{duration:true})).format.duration;
+}
+
+test('T51 rejects a 30-second menu option, bot audio and parsed preview for a 45-second track',async()=>{
+ const short={...target,durationSeconds:45};
+ const menu={kind:'option',rowRef:'menu',correlation:'reply',label:'Own Artist & Guest - Own song (0:30)'} as const;
+ assert.equal(botOptionDurationMismatch(menu,short),true);
+ assert.deepEqual(matchingSongRows([audio(30)],short),[]);
+ assert.deepEqual(botAudioMismatchFields(audio(30),short),['duration']);
+ const actual=await parsedWavDuration(30);
+ assert.equal(actual,30);
+ assert.equal(expectedAudioDurationMismatch(short,actual),true);
+ assert.deepEqual(matchingSongRows([audio(36)],short),[audio(36)]);
+ assert.deepEqual(matchingSongRows([audio(60)],{...target,durationSeconds:75}),[audio(60)]);
+});
+
+test('T51 known bot duration beats file inspection and breaks literal versus collaborator matches by proximity',()=>{
+ const unknown=audio(0);
+ const literal=audio(111,{rowRef:'literal'});
+ const credited=audio(100,{rowRef:'credited',title:'Own song (feat. Guest)',performer:'Own Artist'});
+ assert.deepEqual(matchingSongRows([unknown,literal],target),[literal,unknown]);
+ assert.deepEqual(matchingSongRows([literal,unknown,credited],target),[credited,literal,unknown]);
+ const tied={...literal,durationSeconds:100};
+ assert.deepEqual(matchingSongRows([credited,tied],target),[tied,credited]);
+});
+
+test('T51 import worker retains credited alias evidence and rejects an actual 111-second file',async()=>{
+ const recordingTitle='Own song (Album Version) (feat. Guest)';
+ const expected={...target,recordingTitle,sha256:'a'.repeat(64)};
+ const admitted=copyWorkerRequest({version:2,type:'import',operationId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',file:new File(['own'],'own.wav'),expected});
+ assert.ok(admitted?.type==='import');
+ assert.equal(admitted.expected?.recordingTitle,recordingTitle);
+ assert.equal(expectedAudioDurationMismatch(expected,105),false);
+ const actual=await parsedWavDuration(111);
+ assert.equal(actual,111);
+ assert.equal(expectedAudioDurationMismatch(admitted.expected!,actual),true);
+});
 test('zero Telegram duration permits inspection only with exact title, full credit and catalogue context',()=>{
  assert(canCheckBotDurationFromFile(audio(0),target));assert.equal(matchingSongRows([audio(0)],target).length,1);assert.deepEqual(botAudioMismatchFields(audio(0),target),[]);
  for(const row of [audio(0,{performer:'Own Artist'}),audio(0,{title:'Own song (Live)'}),audio(0,{title:'Own song (Album Version)'}),audio(0,{performer:null})])assert.equal(matchingSongRows([row],target).length,0);

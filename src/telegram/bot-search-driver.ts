@@ -1,7 +1,7 @@
 import {elapsedMs,emptyNetworkTiming,measure,type NetworkTiming} from '../diagnostics/download-timing';
 import {classifyTelegramFailure,cooldownDeadline,invalidatesBotIdentity} from './rpc-failure';
 import {assembleBotDownloadBytes,botDownloadTransferMs,BotDownloadBytesFailure} from './bot-download-bytes';
-import {recordingTitleCandidate,collaboratorRecordingMatch} from '../library/recording-title';
+import {recordingTitleCandidate,collaboratorRecordingMatch,isAlbumVersionAlias} from '../library/recording-title';
 import Long from 'long';
 import type {tl} from '@mtcute/core';
 import type {BaseTelegramClient} from '@mtcute/core/client.js';
@@ -273,7 +273,7 @@ export function createBotSearchDriver(bindingInput:AccountBinding,sessionId:stri
       await known(selected,selection.row.kind==='option');check();
       if(reuseMenu)downloadedDocuments.add(documentId);
       else{retained=new Map();retainedSearch=null;}
-      return {...e,type:'bot-search.downloaded',audio:{...result,target:c.target,...(!collaborators&&fold(row.title)!==fold(c.target.title)?{recordingTitle:row.title}:{})}};
+      return {...e,type:'bot-search.downloaded',audio:{...result,target:c.target,...(isAlbumVersionAlias(row.title,c.target.title)?{recordingTitle:row.title}:{})}};
      }
      const baseline=botSearchBaseline(await rpc(ms=>dependency.readHistory(approved.peer,0,1,abort.signal,ms)),approved.botId);check();
      const randomId=randomLong();check();
