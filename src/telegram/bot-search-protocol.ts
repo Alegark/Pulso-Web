@@ -135,10 +135,13 @@ export function parseBotDownloadedAudio(raw:unknown):BotDownloadedAudio|null {
 export const musicIdentityText=(s:string)=>s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 
 /** A zero Telegram duration is not evidence of a zero-length recording.
- * Permit byte inspection only for an exact title/full credit with a positive
- * catalogue duration and album; the importer must verify the actual duration. */
+ * Permit byte inspection for an exact title and equivalent full credit with a
+ * positive catalogue duration; the importer must verify the actual duration. */
 export function canCheckBotDurationFromFile(row:Extract<BotSearchRow,{kind:'audio'}>,target:BotSearchTarget):boolean {
- return row.durationSeconds===0&&target.durationSeconds!==null&&target.durationSeconds>0&&!!target.album?.trim()&&!!row.title&&musicIdentityText(row.title)===musicIdentityText(target.title)&&!!target.artist&&!!row.performer&&musicIdentityText(row.performer)===musicIdentityText(target.artist);
+ return row.durationSeconds===0&&target.durationSeconds!==null&&target.durationSeconds>0&&!!row.title&&!!target.artist&&!!row.performer&&(
+  musicIdentityText(row.title)===musicIdentityText(target.title)&&musicIdentityText(row.performer)===musicIdentityText(target.artist)||
+  collaboratorRecordingMatch(row.title,row.performer,target.title,target.artist,null,target.durationSeconds)
+ );
 }
 
 function audioDurationTolerance(title:string|null,target:BotSearchTarget):number {

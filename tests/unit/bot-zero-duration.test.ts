@@ -5,8 +5,9 @@ import {copyWorkerRequest} from '../../src/imports/import-protocol';
 import {makeFailure,copyFailureV1} from '../../src/errors/app-failure';
 import {parseBuffer} from 'music-metadata';
 const target={title:'Own song',artist:'Own Artist & Guest',album:'Own album',durationSeconds:100};
+const playlistTarget={title:'Nude',artist:'Radiohead',album:null,durationSeconds:255};
 const audio=(seconds:number,change:Partial<Extract<BotSearchRow,{kind:'audio'}>>={}):Extract<BotSearchRow,{kind:'audio'}>=>({kind:'audio',rowRef:'zero',title:target.title,performer:target.artist,durationSeconds:seconds,bytes:100,mimeType:'audio/mp4',correlation:'reply',...change});
-async function parsedWavDuration(seconds:number):Promise<number|undefined> {
+function wavBytes(seconds:number):Buffer {
  const sampleRate=8000, dataBytes=sampleRate*seconds;
  const wav=Buffer.alloc(44+dataBytes);
  wav.write('RIFF',0);
@@ -22,7 +23,10 @@ async function parsedWavDuration(seconds:number):Promise<number|undefined> {
  wav.write('data',36);
  wav.writeUInt32LE(dataBytes,40);
  wav.fill(128,44);
- return (await parseBuffer(wav,{mimeType:'audio/wav'},{duration:true})).format.duration;
+ return wav;
+}
+async function parsedWavDuration(seconds:number):Promise<number|undefined> {
+ return (await parseBuffer(wavBytes(seconds),{mimeType:'audio/wav'},{duration:true})).format.duration;
 }
 
 test('T51 rejects a 30-second menu option, bot audio and parsed preview for a 45-second track',async()=>{
@@ -62,10 +66,56 @@ test('T51 import worker retains credited alias evidence and rejects an actual 11
 test('zero Telegram duration permits inspection only with exact title, full credit and catalogue context',()=>{
  assert(canCheckBotDurationFromFile(audio(0),target));assert.equal(matchingSongRows([audio(0)],target).length,1);assert.deepEqual(botAudioMismatchFields(audio(0),target),[]);
  for(const row of [audio(0,{performer:'Own Artist'}),audio(0,{title:'Own song (Live)'}),audio(0,{title:'Own song (Album Version)'}),audio(0,{performer:null})])assert.equal(matchingSongRows([row],target).length,0);
- assert.equal(matchingSongRows([audio(0)],{...target,album:null}).length,0);
+ assert.deepEqual(matchingSongRows([audio(0)],{...target,album:null}),[audio(0)]);
  assert.equal(canCheckBotDurationFromFile(audio(100),target),false);
  const known=audio(102,{rowRef:'known'});assert.equal(matchingSongRows([audio(0),known],target)[0].rowRef,'known');
  assert.equal(matchingSongRows([audio(116)],target).length,0);
+});
+
+test('T52-U1 admits zero duration for a Spotify playlist and ranks known durations first',()=>{
+ const unknown=audio(0,{title:playlistTarget.title,performer:playlistTarget.artist});
+ const known={...unknown,rowRef:'known',durationSeconds:255};
+ assert.equal(canCheckBotDurationFromFile(unknown,playlistTarget),true);
+ assert.deepEqual(matchingSongRows([unknown],playlistTarget),[unknown]);
+ assert.deepEqual(botAudioMismatchFields(unknown,playlistTarget),[]);
+ assert.deepEqual(matchingSongRows([unknown,known],playlistTarget),[known,unknown]);
+ for(const durationSeconds of [null,0,-1]){
+  assert.equal(canCheckBotDurationFromFile(unknown,{...playlistTarget,durationSeconds}),false);
+ }
+});
+
+test('T52-U1 admits equivalent feat. credits and rejects different versions or identities',()=>{
+ const creditedTarget={...target,album:null};
+ const credited=audio(0,{title:'Own song (feat. Guest)',performer:'Own Artist'});
+ assert.equal(canCheckBotDurationFromFile(credited,creditedTarget),true);
+ assert.deepEqual(matchingSongRows([credited],creditedTarget),[credited]);
+ assert.deepEqual(botAudioMismatchFields(credited,creditedTarget),[]);
+ for(const row of [
+  audio(0,{title:'Own song (Live)'}),
+  audio(0,{title:'Own song (Album Version)'}),
+  {...credited,title:'Own song (Album Version) (feat. Guest)'},
+  audio(0,{title:'Other song'}),
+  audio(0,{performer:'Other Artist'}),
+  audio(0,{performer:null}),
+ ]){
+  assert.equal(canCheckBotDurationFromFile(row,creditedTarget),false);
+  assert.deepEqual(matchingSongRows([row],creditedTarget),[]);
+  assert.ok(botAudioMismatchFields(row,creditedTarget).includes('duration'));
+ }
+});
+
+test('T52-U1 the import request retains playlist duration and rejects a parsed 30-second preview',async()=>{
+ const request=copyWorkerRequest({
+  version:2,type:'import',operationId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  file:new File([new Uint8Array(wavBytes(30))],'own.wav',{type:'audio/wav'}),
+  expected:{sha256:'a'.repeat(64),title:playlistTarget.title,artist:playlistTarget.artist,durationSeconds:playlistTarget.durationSeconds},
+ });
+ assert.ok(request?.type==='import'&&request.expected);
+ assert.equal(request.expected.album,undefined);
+ assert.equal(request.expected.durationSeconds,255);
+ const metadata=await parseBuffer(new Uint8Array(await request.file.arrayBuffer()),{mimeType:request.file.type},{duration:true});
+ assert.equal(metadata.format.duration,30);
+ assert.equal(expectedAudioDurationMismatch(request.expected,metadata.format.duration),true);
 });
 test('T51-U1 menu and bot audio share duration boundaries and audio ranks by closest duration',()=>{
  const menu=(seconds:number,title=target.title,leading=false):BotSearchRow=>{
