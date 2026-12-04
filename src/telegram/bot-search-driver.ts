@@ -1,7 +1,7 @@
 import {elapsedMs,emptyNetworkTiming,measure,type NetworkTiming} from '../diagnostics/download-timing';
 import {classifyTelegramFailure,cooldownDeadline,invalidatesBotIdentity} from './rpc-failure';
 import {assembleBotDownloadBytes,botDownloadTransferMs,BotDownloadBytesFailure} from './bot-download-bytes';
-import {recordingTitleCandidate,collaboratorRecordingMatch} from '../library/recording-title';
+import {recordingTitleCandidate,collaboratorRecordingMatch,isAlbumVersionAlias} from '../library/recording-title';
 import Long from 'long';
 import type {tl} from '@mtcute/core';
 import type {BaseTelegramClient} from '@mtcute/core/client.js';
@@ -70,8 +70,7 @@ export function createBotSearchDriver(bindingInput:AccountBinding,sessionId:stri
 
    // Expiry is absolute and cannot be revived by reuse/reorder; no retained raw chat transcript.
    const reuseMenu=c.type==='bot-search.download'&&c.callbackBudgetMs!==undefined&&selection?.row?.kind==='option';
-   if(reuseMenu)retained=new Map([...retained].filter(([key,ref])=>key!==c.rowRef&&ref.row?.kind==='option'));
-   else{retained=new Map();retainedUntil=0;downloadedDocuments.clear();}
+   if(!reuseMenu){retained=new Map();retainedUntil=0;downloadedDocuments.clear();}
    if(identityRevision!==c.providerRevision){identities.clear();identityRevision=c.providerRevision;}
    const capture=dependency.captureProvider(c.providerRef,c.providerRevision);
    if(!capture){identities.delete(c.providerRef);return response(e,fail('expired'),'not-dispatched');}
@@ -188,6 +187,7 @@ export function createBotSearchDriver(bindingInput:AccountBinding,sessionId:stri
        if(!dependency.callback||!selected.callbackData||botOptionDurationMismatch(selected.row,c.target)||!(matchingSongRows([selected.row],c.target).length===1||!['kdmusic_bot','deezermusicbot'].includes(capture.username)&&fold(c.target.title).length>=3&&fold(selected.row.label).includes(fold(c.target.title))))throw fail('unsupported');
        const baseline=botSearchBaseline(await rpc(ms=>dependency.readHistory(approved.peer,0,1,abort.signal,ms)),approved.botId);
        startWakeup(approved.botId);
+       if(reuseMenu)retained=new Map([...retained].filter(([key,ref])=>key!==c.rowRef&&ref.row?.kind==='option'));
        f.delivery='uncertain';if(ctx.publish&&live(ctx,capture))try{ctx.publish({...e,type:'bot-search.sending',delivery:'uncertain'});}catch{/* Observers cannot own or repeat the callback. */}
        const answer=await measure(ms=>{metrics.callbackMs=ms;},()=>rpc(()=>dependency.callback!(approved.peer,selected.messageId,selected.callbackData!.slice(),abort.signal)));
        if(!answer||typeof answer!=='object'||Object.getOwnPropertyDescriptor(answer,'_')?.value!=='messages.botCallbackAnswer')throw fail('unsupported');
@@ -273,7 +273,7 @@ export function createBotSearchDriver(bindingInput:AccountBinding,sessionId:stri
       await known(selected,selection.row.kind==='option');check();
       if(reuseMenu)downloadedDocuments.add(documentId);
       else{retained=new Map();retainedSearch=null;}
-      return {...e,type:'bot-search.downloaded',audio:{...result,target:c.target,...(!collaborators&&fold(row.title)!==fold(c.target.title)?{recordingTitle:row.title}:{})}};
+      return {...e,type:'bot-search.downloaded',audio:{...result,target:c.target,...(isAlbumVersionAlias(row.title,c.target.title)?{recordingTitle:row.title}:{})}};
      }
      const baseline=botSearchBaseline(await rpc(ms=>dependency.readHistory(approved.peer,0,1,abort.signal,ms)),approved.botId);check();
      const randomId=randomLong();check();

@@ -2,10 +2,16 @@ import {formatStorageMB} from '../library/storage-format';
 import React from 'react';
 import {fieldSets,projectReview,serializeReviewed,type Capabilities,type Dataset,type Review,type Selection} from '../diagnostics/export';
 import type {DiagnosticSession} from '../diagnostics/session';
+import type {AdvanceTraceStore} from '../playback/advance-trace';
 import './diagnostics.css';
 const empty=():Selection=>({errors:[],capabilities:[],limits:[],downloads:[],songs:[]});
 const labels:Record<string,string>={errors:'Errores de esta sesión',capabilities:'Capacidades observadas',limits:'Límites de esta fase',downloads:'Tiempos de descarga de esta sesión',songs:'Tiempos acumulados por canción',sequence:'Orden',correlationId:'Correlación',operation:'Operación',phase:'Fase',outcome:'Resultado',family:'Familia',code:'Código',backend:'Backend',transport:'Transporte',count:'Cantidad'};
-export function DiagnosticsPanel({session,capabilities}:{session:DiagnosticSession;capabilities:Capabilities}) {
+function PlaybackTrace({trace}:{trace:AdvanceTraceStore}){
+ const entries=React.useSyncExternalStore(trace.subscribe,trace.getSnapshot);
+ return <><p>La traza de avance conserva hasta 64 eventos y tiempos en este navegador. Activa el diagnóstico para registrar eventos nuevos. Puedes capturarla desde este panel.</p>
+ <pre aria-label="Traza de avance de reproducción">{entries.map(([code,ms])=>ms===undefined?code:`${code} ${ms} ms`).join('\n')}</pre></>;
+}
+export function DiagnosticsPanel({session,capabilities,advanceTrace}:{session:DiagnosticSession;capabilities:Capabilities;advanceTrace?:AdvanceTraceStore}) {
  const snapshot=React.useSyncExternalStore(session.subscribe,session.getSnapshot);
  const [selection,setSelection]=React.useState<Selection>(empty),[review,setReview]=React.useState<Review|null>(null),[feedback,setFeedback]=React.useState('');
  const reviewScope=React.useRef<(()=>boolean)|null>(null),scope=React.useRef(session.scope());
@@ -38,13 +44,14 @@ export function DiagnosticsPanel({session,capabilities}:{session:DiagnosticSessi
   finally{anchor?.remove();}
  }
  return <section className="diagnostics" aria-label="Privacidad y diagnóstico local"><h2>Privacidad y diagnóstico local</h2>
- <p>El diagnóstico es opcional, solo en memoria de esta pestaña. Al recargar o cambiar el control se borra y se desactiva. No es un historial de escucha.</p>
+ <p>Los registros de esta sesión son opcionales y están en memoria. Al recargar o cambiar el control se borran y se desactivan.</p>
  <p>No envía datos. El archivo local solo se prepara tras elegir los campos, revisarlos y pulsar Descargar. No incluye audios, títulos, consultas, nombres de archivo, sesiones ni URLs.</p>
  <p>Este origen y la memoria no tienen cifrado propio de Pulso. Conserva tus originales y una copia externa de tu organización: la limpieza del navegador puede eliminar la biblioteca. La exportación de organización es una acción distinta.</p>
- <label><input type="checkbox" checked={snapshot.enabled} onChange={e=>session.setEnabled(e.target.checked)}/>Activar diagnóstico de esta sesión</label>
- <button onClick={()=>session.setEnabled(false)} disabled={!snapshot.enabled}>Desactivar y borrar diagnóstico</button>
- <button onClick={()=>session.clear()}>Borrar registros (mantiene activación)</button>
+ <label><input type="checkbox" checked={snapshot.enabled} onChange={e=>{advanceTrace?.setEnabled(e.target.checked);session.setEnabled(e.target.checked);}}/>Activar diagnóstico de esta sesión</label>
+ <button onClick={()=>{advanceTrace?.setEnabled(false);advanceTrace?.clear();session.setEnabled(false);}} disabled={!snapshot.enabled&&!advanceTrace?.enabled}>Desactivar y borrar diagnóstico</button>
+ <button onClick={()=>{advanceTrace?.clear();session.clear();}}>Borrar registros (mantiene activación)</button>
  <p>{snapshot.events.length} registros de hasta 100 / {formatStorageMB(64*1024)}. Descartados: {snapshot.droppedRecords}. Rechazados: {snapshot.rejectedRecords}.</p>
+ {advanceTrace&&<PlaybackTrace trace={advanceTrace}/>}
  <p>Modo local; SDK Telegram no integrado. Evidencia web parcial; iPhone físico pendiente. La presencia de una API no confirma permisos, persistencia ni funcionamiento offline.</p>
  <dl>{Object.entries(capabilities).map(([key,value])=><React.Fragment key={key}><dt>{key}</dt><dd>{value}</dd></React.Fragment>)}</dl>
  <p>Selecciona los campos que deseas revisar. Todos comienzan desmarcados.</p>

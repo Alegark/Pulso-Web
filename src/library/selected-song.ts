@@ -2,7 +2,7 @@ import type {CollectionSlot} from '../playback/continuous-collection';
 import type {SongRejection} from '../diagnostics/contract';
 import {musicCatalogKey} from './music-search-catalog';
 import {projectSpotifyReleases} from '../playlists/spotify-catalog';
-import {catalogRecordingId} from './catalog-release';
+import {catalogChoiceArtworkQuery,catalogRecordingId} from './catalog-release';
 import {MB_UUID} from './catalog-id';
 import {LIBRARY_LIMITS} from '../accounts/library-document.mjs';
 import {activeLibraryAccount} from '../accounts/library-local';
@@ -15,7 +15,7 @@ import {admittedTransaction,openExistingDatabase,request,closeDatabase,readRecor
 import {transactionDone} from '../storage/transaction-done';
 import {validAsset,validAudioFingerprint,type Track,type LocalAsset} from './library';
 import {expectedAudioTagMismatch} from '../imports/expected-audio-metadata';
-import {recordingTitlesEquivalent} from './recording-title';
+import {botDurationToleranceSeconds,recordingTitlesEquivalent} from './recording-title';
 import {musicIdentityText} from '../telegram/bot-search-protocol';
 
 export interface SongCopyInspection {current():boolean;inspect(choice:SongChoice,signal:AbortSignal):Promise<{state:'available'|'missing'|'unknown';trackId:string|null;inLibrary:boolean|null}>}
@@ -57,6 +57,8 @@ export function samePendingSong(a:SongChoice,b:SongChoice):boolean {
  return !!title(a.title)&&title(a.title)===title(b.title)&&words(a.artist)===words(b.artist)&&(!edition(a.album)&&!edition(b.album)||edition(a.album)===edition(b.album));
 }
 const aliasKey=(key:string)=>['music-catalog-alias',1,key];
+const ALIAS_LIMIT=2000;
+const aliasRange=()=>IDBKeyRange.bound(['music-catalog-alias',1],['music-catalog-alias',1,[]]);
 interface Alias {version:1;key:string;trackId:string;sha256:string;bytes:number;displayArtist?:string}
 function alias(value:unknown,key:string):Alias|null {
  const r=dataRecord(value);if(!r||!['version','key','trackId','sha256','bytes'].every(k=>Object.hasOwn(r,k))||Object.keys(r).some(k=>!['version','key','trackId','sha256','bytes','displayArtist'].includes(k)))return null;
@@ -66,9 +68,9 @@ function alias(value:unknown,key:string):Alias|null {
  * is a bounded, read-only indicator aid; it does not verify or hash audio. */
 export async function readSongAliasKeys(track:Track,current:()=>boolean):Promise<ReadonlySet<string>> {
  if(!current()||!validAudioFingerprint(track.audioFingerprint))return new Set();const db=await openExistingDatabase();
- try{if(!current())return new Set();const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings'),range=IDBKeyRange.bound(['music-catalog-alias',1],['music-catalog-alias',1,[]]);
-  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,2001)),request<unknown[]>(store.getAll(range,2001))]);await done;if(!current()||keys.length>2000||keys.length!==values.length)return new Set();const out=new Set<string>();
-  for(let i=0;i<keys.length;i++){const k=keys[i];if(!Array.isArray(k)||k.length!==3||typeof k[2]!=='string')continue;const a=alias(values[i],k[2]);if(a&&a.trackId===track.id&&a.sha256===track.audioFingerprint.sha256&&a.bytes===track.audioFingerprint.bytes)out.add(a.key);}return out;
+ try{if(!current())return new Set();const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings');
+  const aliases=await readSongAliasesFrom(store,current);await done;if(!current())return new Set();const out=new Set<string>();
+  for(const [key,value] of aliases){const a=alias(value,key);if(a&&a.trackId===track.id&&a.sha256===track.audioFingerprint.sha256&&a.bytes===track.audioFingerprint.bytes)out.add(a.key);}return out;
  }finally{closeDatabase(db);}
 }
 /** Presentation only: accept an unambiguous catalogue artist for these exact bytes. */
@@ -78,13 +80,11 @@ export async function readSongDisplayArtist(track:Track,current:()=>boolean):Pro
  try{
   if(!current())return null;
   const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings');
-  const range=IDBKeyRange.bound(['music-catalog-alias',1],['music-catalog-alias',1,[]]);
-  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,2001)),request<unknown[]>(store.getAll(range,2001))]);await done;
-  if(!current()||keys.length>2000||keys.length!==values.length)return null;
+  const aliases=await readSongAliasesFrom(store,current);await done;
+  if(!current())return null;
   const names=new Set<string>();
-  for(let i=0;i<keys.length;i++){
-   const k=keys[i];if(!Array.isArray(k)||k.length!==3||typeof k[2]!=='string')continue;
-   const a=alias(values[i],k[2]);if(!a||a.trackId!==track.id||a.sha256!==track.audioFingerprint.sha256||a.bytes!==track.audioFingerprint.bytes)continue;
+  for(const [key,value] of aliases){
+   const a=alias(value,key);if(!a||a.trackId!==track.id||a.sha256!==track.audioFingerprint.sha256||a.bytes!==track.audioFingerprint.bytes)continue;
    try{
     const parts:unknown=JSON.parse(a.key);if(!Array.isArray(parts)||parts.length!==5||typeof parts[0]!=='string'||typeof parts[1]!=='string'||typeof parts[2]!=='string'||!(parts[3]===null||typeof parts[3]==='string')||!(parts[4]===null||typeof parts[4]==='number'))continue;
     const source=parts[0].startsWith('lrclib:')?'lrclib':parts[0].startsWith('itunes:')?'itunes':parts[0].startsWith('musicbrainz:')?'musicbrainz':null;if(!source)continue;
@@ -99,18 +99,17 @@ export async function readSongDisplayArtist(track:Track,current:()=>boolean):Pro
 /** Catalogue identity is presentation-only, bound to the exact local audio bytes.
  * Manual metadata and ambiguous editions must not be silently overridden. */
 export async function readSongArtworkIdentity(track:Track,current:()=>boolean):Promise<PlayerArtworkQuery|null> {
- if(!current()||!validAudioFingerprint(track.audioFingerprint)||Object.keys(track.manualOverrides??{}).length)return null;
+ if(!current()||Object.keys(track.manualOverrides??{}).length)return null;
+ if(!validAudioFingerprint(track.audioFingerprint))return catalogChoiceArtworkQuery(track);
  const db=await openExistingDatabase();
  try{
   if(!current())return null;
   const tx=admittedTransaction(db,['settings'],'readonly'),done=transactionDone(tx),store=tx.objectStore('settings');
-  const range=IDBKeyRange.bound(['music-catalog-alias',1],['music-catalog-alias',1,[]]);
-  const [keys,values]=await Promise.all([request<IDBValidKey[]>(store.getAllKeys(range,2001)),request<unknown[]>(store.getAll(range,2001))]);await done;
-  if(!current()||keys.length>2000||keys.length!==values.length)return null;
+  const aliases=await readSongAliasesFrom(store,current);await done;
+  if(!current())return null;
   const matches=new Map<string,PlayerArtworkQuery>();
-  for(let i=0;i<keys.length;i++){
-   const key=keys[i];if(!Array.isArray(key)||key.length!==3||typeof key[2]!=='string')continue;
-   const a=alias(values[i],key[2]);if(!a||a.trackId!==track.id||a.sha256!==track.audioFingerprint.sha256||a.bytes!==track.audioFingerprint.bytes)continue;
+  for(const [key,value] of aliases){
+   const a=alias(value,key);if(!a||a.trackId!==track.id||a.sha256!==track.audioFingerprint.sha256||a.bytes!==track.audioFingerprint.bytes)continue;
    try{
     const parts:unknown=JSON.parse(a.key);if(!Array.isArray(parts)||parts.length!==5||typeof parts[0]!=='string'||typeof parts[1]!=='string'||typeof parts[2]!=='string'||!(parts[3]===null||typeof parts[3]==='string')||typeof parts[4]!=='number'||!Number.isFinite(parts[4])||parts[4]<=0||Math.abs(parts[4]-track.duration)>5)continue;
     const source=parts[0].startsWith('musicbrainz:')?'musicbrainz':'itunes';
@@ -121,7 +120,7 @@ export async function readSongArtworkIdentity(track:Track,current:()=>boolean):P
     matches.set(JSON.stringify([source,source==='musicbrainz'?q.musicbrainzReleaseId:editionId,trackId,q.title,q.artist,q.album]),q);
    }catch{/* Malformed aliases do not supply catalogue identity. */}
   }
-  return matches.size===1?[...matches.values()][0]:null;
+  return matches.size===1?[...matches.values()][0]:matches.size===0?catalogChoiceArtworkQuery(track):null;
  }finally{closeDatabase(db);}
 }
 /** Metadata compatibility only. Keep detached tracks so membership is not lost
@@ -129,7 +128,7 @@ export async function readSongArtworkIdentity(track:Track,current:()=>boolean):P
 export function compatibleSongMetadata(track:Track,choice:SongChoice):boolean {
  const artist=choice.artist;
  return !!artist&&choice.duration!==null&&!!track&&isUuid(track.id)&&typeof track.title==='string'&&typeof track.artist==='string'&&!!track.artist.trim()&&(validAudioFingerprint(track.audioFingerprint)||!!track.accountId&&track.assetId===null)&&
-  typeof track.duration==='number'&&Number.isFinite(track.duration)&&track.duration>0&&Math.abs(track.duration-choice.duration)<=5&&
+  typeof track.duration==='number'&&Number.isFinite(track.duration)&&track.duration>0&&Math.abs(track.duration-choice.duration)<=botDurationToleranceSeconds(choice.duration)&&
   recordingTitlesEquivalent(track.title,choice.title,{actualAlbum:track.album,expectedAlbum:choice.album,actualDurationSeconds:track.duration,expectedDurationSeconds:choice.duration})&&!expectedAudioTagMismatch({title:track.title,artist:track.artist,album:track.album??undefined},{title:choice.title,artist,...(musicIdentityText(track.title)!==musicIdentityText(choice.title)&&choice.album&&choice.duration!==null?{recordingTitle:track.title,album:choice.album,durationSeconds:choice.duration}:{})},track.duration);
 }
 function contradictsCorrection(track:Track,choice:SongChoice):boolean {
@@ -144,13 +143,25 @@ function resolveAlias(track:Track,raw:Alias,choice:SongChoice):string|null{
 }
 
 export type SongAliases=ReadonlyMap<string,unknown>;
-export async function readSongAliasesFrom(store:IDBObjectStore):Promise<SongAliases>{
- const range=IDBKeyRange.bound(['music-catalog-alias',1],['music-catalog-alias',1,[]]);
- const [keys,values]=await Promise.all([request(store.getAllKeys(range,2001)),request(store.getAll(range,2001))]);
- if(keys.length>2000||keys.length!==values.length)throw Error('song-alias-limit');
+/** Read one exact alias, preserving a present but invalid value for the resolver. */
+export async function readSongAliasEntry(store:IDBObjectStore,key:string):Promise<{value:unknown}|null>{
+ const row=await request(store.openCursor(aliasKey(key)));
+ return row?{value:row.value}:null;
+}
+export async function readSongAliasesFrom(store:IDBObjectStore,current=()=>true):Promise<SongAliases>{
  const entries=new Map<string,unknown>();
- keys.forEach((key,index)=>{
-  if(Array.isArray(key)&&key.length===3&&typeof key[2]==='string')entries.set(key[2],values[index]);
+ await new Promise<void>((resolve,reject)=>{
+  const scan=store.openCursor(aliasRange());
+  let scanned=0;
+  scan.onerror=()=>reject(scan.error);
+  scan.onsuccess=()=>{
+   const cursor=scan.result;
+   if(!cursor||!current()){resolve();return;}
+   const key=cursor.key;
+   if(Array.isArray(key)&&key.length===3&&typeof key[2]==='string')entries.set(key[2],cursor.value);
+   if(++scanned===ALIAS_LIMIT){resolve();return;}
+   cursor.continue();
+  };
  });
  return entries;
 }
@@ -181,11 +192,18 @@ export function createSongResolver(tracks:readonly Track[],aliases:SongAliases|n
    }
   }
   const preferred=exact.get(choice.id)?.filter(track=>!contradictsCorrection(track,choice))??[];
-  const matches=preferred.length?preferred:choice.duration===null?[]:
-   [Math.floor((choice.duration-5)/5),Math.floor(choice.duration/5),Math.floor((choice.duration+5)/5)]
-    .flatMap(bucket=>durations.get(bucket)??[]).filter(track=>!contradictsCorrection(track,choice)&&compatibleSongMetadata(track,choice));
-  if(matches.length>1)throw Error('Hay varias copias locales compatibles. Revisa tu biblioteca antes de continuar.');
-  return matches[0]?.id??null;
+  if(!preferred.length&&choice.duration!==null){
+   const tolerance=botDurationToleranceSeconds(choice.duration);
+   const firstBucket=Math.floor((choice.duration-tolerance)/5);
+   const lastBucket=Math.floor((choice.duration+tolerance)/5);
+   for(let bucket=firstBucket;bucket<=lastBucket;bucket++){
+    for(const track of durations.get(bucket)??[]){
+     if(!contradictsCorrection(track,choice)&&compatibleSongMetadata(track,choice))preferred.push(track);
+    }
+   }
+  }
+  if(preferred.length>1)throw Error('Hay varias copias locales compatibles. Revisa tu biblioteca antes de continuar.');
+  return preferred[0]?.id??null;
  };
 }
 
@@ -245,14 +263,15 @@ export async function rememberSongAlias(choice:SongChoice,trackId:string,sha256:
    const asset=track?.assetId?await request<LocalAsset|undefined>(tx.objectStore('assets').get(track.assetId)):undefined;
    if(!current()||!track||track.id!==trackId||!validAsset(asset)||asset.sha256!==sha256||asset.bytes!==bytes||track.audioFingerprint?.sha256!==sha256)throw Error('conflict');
    const displayArtist=(choice.source==='itunes'||choice.source==='musicbrainz')?choice.searchArtist:choice.source==='lrclib'?choice.artist:undefined;
-   const store=tx.objectStore('settings'),saved=alias(await request(store.get(aliasKey(key))),key);
+   const store=tx.objectStore('settings'),stored=await request(store.get(aliasKey(key))),saved=alias(stored,key);
+   const hasSpace=stored!==undefined||await request(store.count(aliasRange()))<ALIAS_LIMIT;
    const next:Alias={version:1,key,trackId,sha256,bytes,...(displayArtist?.trim()&&displayArtist.length<=300?{displayArtist:displayArtist.trim()}: {})};
    if(!current())throw Error('cancelled');
    if(!track.catalogChoice){
     const {id,source,title,artist,album,duration,searchArtist}=choice;
     tx.objectStore('tracks').put({...track,catalogChoice:{id,source,title,artist,album,duration,...(searchArtist?{searchArtist}:{})},revision:track.revision+1},track.id);
    }
-   const aliasChanged=saved?.trackId!==trackId||saved.sha256!==sha256||saved.bytes!==bytes||saved.displayArtist!==next.displayArtist;
+   const aliasChanged=hasSpace&&(saved?.trackId!==trackId||saved.sha256!==sha256||saved.bytes!==bytes||saved.displayArtist!==next.displayArtist);
    if(aliasChanged)store.put(next,aliasKey(key));
    await done;
    return aliasChanged||!track.catalogChoice;

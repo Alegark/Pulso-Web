@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {acquireFromOrderedBots,orderedProviders,type CollectionBotProgress} from '../../src/library/ordered-bot-acquisition';
 import {acquireAlbum,type AlbumProgress} from '../../src/library/album-acquisition';
+import {sessionBotHealth} from '../../src/library/bot-health';
 import {downloadSong} from '../../src/library/download-song';
 import type {BotSearchSnapshot,TelegramSessionClient} from '../../src/telegram/session-client';
 import {matchingSongRows,type SongPlaybackAttempt} from '../../src/library/selected-song';
@@ -278,4 +279,153 @@ test('a reused menu that conflicts on wake stays eligible on the same bot',async
  assert.deepEqual(f.downloads,['first','second']);
  assert.equal(progress.resumeBot,0);
  assert.equal(progress.completed.size,0);
+});
+
+function acquireSingle(client:TelegramSessionClient,accept:Parameters<typeof acquireFromOrderedBots>[0]['accept']=async()=>'saved',song=target){
+ const authority=client.captureBotsCurrent();
+ return acquireFromOrderedBots({client,providers,revision:4,target:song,signal:new AbortController().signal,
+  current:()=>true,networkCurrent:authority,audioCurrent:authority,progress:()=>{},accept});
+}
+
+test('v83 U1: acknowledged timeout advances without resending',async()=>{
+ const f=fixture(['timeout','success']);
+ const snapshot=f.client.searchSnapshot.bind(f.client);
+ f.client.searchSnapshot=()=>{
+  const state=snapshot();
+  return state.providerRef==='two'?{...state,error:null}:state;
+ };
+ f.client.downloadBot=async(_row,_allowed,admit)=>{
+  admit?.({queryId:snapshot().queryId!,cancel:()=>{}});
+  return audio;
+ };
+ assert.equal((await acquireSingle(f.client)).state,'audio');
+ assert.deepEqual(f.searches,['one','two']);
+});
+
+for(const error of ['identity-changed','unsupported'] as const)test(`v83 A1: undispatched search ${error} records health and saves from the next bot`,async t=>{
+ const f=fixture(['success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ f.client.searchSnapshot=()=>{
+  const state=snapshot();
+  return state.providerRef==='one'?{...state,error,delivery:'not-dispatched'}:state;
+ };
+ const observe=t.mock.method(sessionBotHealth(f.client,f.client.botsSnapshot().scopeKey),'observe');
+ const saved:string[]=[];
+ assert.equal((await acquireSingle(f.client,async()=>{saved.push(f.searches.at(-1)!);return 'saved';})).state,'audio');
+ assert.deepEqual(f.searches,['one','two']);
+ assert.deepEqual(saved,['two']);
+ assert.deepEqual(observe.mock.calls.map(({arguments:[provider,,outcome]})=>[provider,outcome]),[['one',error],['two','success']]);
+});
+
+for(const error of ['unsupported','conflict','expired','timeout'] as const)test(`v83 A1: undispatched selection ${error} advances without retrying the same row`,async t=>{
+ const f=fixture(['success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ const download=f.client.downloadBot.bind(f.client),refs:string[]=[];
+ let failed=false;
+ f.client.searchSnapshot=()=>{
+  const state={...snapshot(),expiresAt:Date.now()+30_000};
+  return failed&&state.providerRef==='one'?{...state,error,delivery:'not-dispatched'}:state;
+ };
+ f.client.downloadBot=async(row,allowed,admit,...rest)=>{
+  refs.push(row);
+  if(row!=='row0')return download(row,allowed,admit,...rest);
+  admit?.({queryId:snapshot().queryId!,cancel:()=>{}});
+  failed=true;
+  return null;
+ };
+ const observe=t.mock.method(sessionBotHealth(f.client,f.client.botsSnapshot().scopeKey),'observe');
+ const saved:string[]=[];
+ assert.equal((await acquireSingle(f.client,async()=>{saved.push(f.searches.at(-1)!);return 'saved';})).state,'audio');
+ assert.deepEqual(f.searches,['one','two']);
+ assert.deepEqual(refs,['row0','row1']);
+ assert.deepEqual(saved,['two']);
+ if(error==='timeout')assert.ok(observe.mock.calls.some(({arguments:[provider,,outcome]})=>provider==='one'&&outcome==='timeout'));
+});
+
+test('v83 M2: two undispatched searches stop before the next provider',async()=>{
+ const f=fixture(['busy','busy','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ f.client.searchSnapshot=()=>{
+  const state=snapshot();
+  return state.error==='busy'?{...state,delivery:'not-dispatched'}:state;
+ };
+ assert.equal((await acquireSingle(f.client)).state,'unavailable');
+ assert.deepEqual(f.searches,['one','one']);
+ assert.deepEqual(f.downloads,[]);
+});
+
+test('v83 M1: worker rejection after admission retries the same retained row',async()=>{
+ const f=fixture(['success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ const download=f.client.downloadBot.bind(f.client),refs:string[]=[];
+ f.client.searchSnapshot=()=>{
+  const state={...snapshot(),expiresAt:Date.now()+30_000};
+  return refs.length===1&&state.providerRef==='one'?{...state,error:'busy',delivery:'not-dispatched'}:state;
+ };
+ f.client.downloadBot=async(row,allowed,admit,...rest)=>{
+  refs.push(row);
+  if(refs.length!==1)return download(row,allowed,admit,...rest);
+  admit?.({queryId:snapshot().queryId!,cancel:()=>{}});
+  return null;
+ };
+ assert.equal((await acquireSingle(f.client)).state,'audio');
+ assert.deepEqual(f.searches,['one']);
+ assert.deepEqual(refs,['row0','row0']);
+});
+
+test('v83 B1: a provider deadline before the click advances to the next bot',async t=>{
+ const f=fixture(['success','success']),capture=f.client.captureSearchActionCurrent.bind(f.client);
+ const now=performance.now.bind(performance);
+ let offset=0;
+ t.mock.method(performance,'now',()=>now()+offset);
+ f.client.captureSearchActionCurrent=()=>{
+  if(f.searches.at(-1)==='one')offset=155_000;
+  return capture();
+ };
+ assert.equal((await acquireSingle(f.client)).state,'audio');
+ assert.deepEqual(f.searches,['one','two']);
+ assert.deepEqual(f.downloads,['row1']);
+});
+
+test('v83 U2: admitted bytes are saved despite a pending snapshot',async()=>{
+ const f=fixture(['success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ const download=f.client.downloadBot.bind(f.client);
+ let pendingReads=0;
+ f.client.downloadBot=async(...args)=>{
+  const result=await download(...args);
+  if(f.searches.at(-1)==='one')pendingReads=1;
+  return result;
+ };
+ f.client.searchSnapshot=()=>({...snapshot(),pending:pendingReads-->0});
+ const saved:string[]=[];
+ assert.equal((await acquireSingle(f.client,async()=>{saved.push(f.searches.at(-1)!);return 'saved';})).state,'audio');
+ assert.deepEqual(saved,['one']);
+ assert.deepEqual(f.searches,['one']);
+});
+
+test('v83 U3: refusal before admission retries the same row on the retained menu',async()=>{
+ const f=fixture(['success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ f.client.searchSnapshot=()=>({...snapshot(),expiresAt:Date.now()+30_000});
+ const download=f.client.downloadBot.bind(f.client),refs:string[]=[];
+ f.client.downloadBot=async(row,...args)=>{refs.push(row);return refs.length===1?null:download(row,...args);};
+ assert.equal((await acquireSingle(f.client)).state,'audio');
+ assert.deepEqual(f.searches,['one']);
+ assert.deepEqual(refs,['row0','row0']);
+});
+
+test('v83 U4: two metadata rejections in one song count as one health failure',async()=>{
+ const f=fixture(['success','success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+ f.client.searchSnapshot=()=>{
+  const state=snapshot(),first=state.rows[0];
+  return {...state,expiresAt:Date.now()+30_000,rows:first&&state.providerRef==='one'?[first,{...first,rowRef:'alternate'}]:state.rows};
+ };
+ f.client.downloadBot=async(ref,_allowed,admit)=>{
+  f.downloads.push(ref);admit?.({queryId:snapshot().queryId!,cancel:()=>{}});
+  return {...audio,target:snapshot().expectedTarget!};
+ };
+ let rejected=0;
+ assert.equal((await acquireSingle(f.client,async()=>{
+  if(f.searches.at(-1)!=='one')return 'saved';
+  rejected++;return 'import-tag-mismatch';
+ })).state,'audio');
+ assert.equal(rejected,2);
+ assert.deepEqual(f.searches,['one','two']);
+ assert.equal((await acquireSingle(f.client,undefined,{...target,album:'Another album'})).state,'audio');
+ assert.deepEqual(f.searches,['one','two','one']);
 });

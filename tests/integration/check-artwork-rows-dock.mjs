@@ -44,7 +44,7 @@ function mockProvider(req,res,next){
  }
  if(url.pathname==='/__artwork/manual.png')return send('image/png',images.manual);
  if(url.pathname==='/catalog/itunes/search'){
-  const term=url.searchParams.get('term'),title=titles.find(title=>term===title+' '+artist);
+  const term=url.searchParams.get('term'),title=term===titles[0]+' '+artist?titles[0]:null;
   report.requests.push({engine,kind:'search',term});
   const results=title?[{wrapperType:'track',kind:'song',trackName:title,artistName:artist,collectionName:'Edición de prueba',
    collectionId:42,trackTimeMillis:45000,artworkUrl100:provider}]:[];
@@ -178,8 +178,9 @@ try{
   const disconnect=page=>page.evaluate(()=>{window.fixtureOffline=true;window.dispatchEvent(new Event('offline'));});
   try{
    await check('A01 · Favoritos, reproductor, MediaSession, mini y acciones comparten carátula temporal',()=>inPage(async page=>{
+    const from=requests().length,term=titles[0]+' '+artist;
     const ids=await seed(page),trackIds=titles.map(title=>ids[title]),before=await artworkState(page,trackIds);
-    assert.equal(requests().filter(req=>req.kind==='search').length,0);
+    await pixel(page,rowArt(titles[0]),colors.remote,8000);
     await start(page,titles[0]);await open(page);
     const playerUrl=await pixel(page,playerArt,colors.remote);
     await page.waitForFunction(url=>navigator.mediaSession.metadata?.artwork?.[0]?.src===url,playerUrl);
@@ -196,11 +197,10 @@ try{
     await page.waitForFunction(url=>revokedArtworkUrls.has(url),rowUrl);
     await favorites(page);
     await pixel(page,rowArt(titles[0]),colors.remote);
-    assert.deepEqual(requests().filter(req=>req.kind==='search').map(req=>req.term),[titles[0]+' '+artist]);
+    assert.equal(requests().slice(from).filter(req=>req.kind==='search'&&req.term===term).length,1);
     assert.deepEqual(await artworkState(page,trackIds),before);
    }));
    await check('A02 · Manual visible u oculta, catálogo y ausencia de red offline',()=>inPage(async page=>{
-    const from=requests().length;
     await seed(page);
     for(const [title,color] of [['Portada de catálogo',colors.catalog],['Portada manual',colors.manual]]){
      await pixel(page,rowArt(title),color);
@@ -213,6 +213,7 @@ try{
     assert.equal(await page.locator(rowArt('Portada oculta')).count(),0);
     assert.equal(await page.locator(miniArt).count(),0);
     await disconnect(page);
+    const from=requests().length;
     await start(page,titles[1]);await open(page);
     await page.waitForTimeout(1200);
     assert.deepEqual(requests().slice(from).filter(req=>req.kind==='search'||req.source?.includes('/remote/')),[]);
@@ -235,10 +236,11 @@ try{
     await seed(page);
     const rowUrl=await pixel(page,rowArt(title),colors.catalog);
     assert.ok(requests().some(req=>req.kind==='image'&&req.source.includes('/catalog/')));
-    const from=requests().length;
     await page.locator('.shell-nav').getByRole('button',{name:'Inicio',exact:true}).click();
     await page.waitForFunction(url=>revokedArtworkUrls.has(url),rowUrl);
-    await disconnect(page);await favorites(page);
+    await disconnect(page);
+    const from=requests().length;
+    await favorites(page);
     await start(page,title);await open(page);
     await pixel(page,playerArt,colors.catalog);await close(page);
     const views=await Promise.allSettled([pixel(page,rowArt(title),colors.catalog),pixel(page,miniArt,colors.catalog)]);
@@ -274,6 +276,7 @@ try{
      const title=titles[0],from=requests().length;
      await seed(page,users[1].id);
      const documentId=await page.evaluate(()=>window.fixtureDocumentId=crypto.randomUUID());
+     await pixel(page,rowArt(title),colors.remote,8000);
      await start(page,title);await open(page);
      const oldUrl=await pixel(page,playerArt,colors.remote,8000);await close(page);
      user=users[1];
@@ -287,11 +290,10 @@ try{
      await page.waitForFunction(url=>revokedArtworkUrls.has(url),oldUrl);
      await favorites(page);
      assert.equal(await page.evaluate(()=>window.fixtureDocumentId),documentId);
-     assert.equal(await page.locator(rowArt(title)).count(),0);
+     await pixel(page,rowArt(title),colors.secondAccount,8000);
      await start(page,title);await open(page);
      await pixel(page,playerArt,colors.secondAccount,8000);
-     assert.deepEqual(requests().slice(from).filter(req=>req.kind==='search').map(req=>req.term),
-      [title+' '+artist,title+' '+artist]);
+     assert.equal(requests().slice(from).filter(req=>req.kind==='search'&&req.term===title+' '+artist).length,2);
     }finally{remoteCover='remote';}
    }));
    await check('A03 · 53/72 en una sola línea y dentro del dock a 100 % y 200 %',()=>inPage(async page=>{

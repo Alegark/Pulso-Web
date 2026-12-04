@@ -18,6 +18,7 @@ const PREFIX = 'organization-backup:v1:';
 const LIBRARY = PREFIX + 'library';
 const MAX_PLANS = 8, MAX_RECORDS = 2048, MAX_ASSETS = 10000;
 type SnapshotBudget = {left: number; nodes: number};
+const snapshotBudget=():SnapshotBudget=>({left:24*1024*1024,nodes:500000});
 export type OrganizationChoice = 'keep-local' | 'use-backup';
 export type OrganizationBackupErrorCode = 'format'|'version'|'limits'|'relations'|'local-corrupt'|'busy'|'imports-unresolved'|'stale-preview'|'plan-expired'|'invalid-choice'|'fingerprint-conflict'|'export-reused'|'cancelled'|'quota'|'storage'|'uncertain';
 export class OrganizationBackupError extends Error {
@@ -128,7 +129,7 @@ function rows(store: IDBObjectStore, max: number, budget: SnapshotBudget, range?
  });
 }
 async function snapshot(tx: IDBTransaction): Promise<Snapshot> {
- const budget: SnapshotBudget = {left:24*1024*1024,nodes:500000};
+ const budget=snapshotBudget();
  const settings=tx.objectStore('settings'),active=await request<unknown>(settings.get(ACTIVE_LIBRARY_ACCOUNT));
  const accountId=libraryUuid(active)?active:undefined;
  const owned=accountId?(c:IDBCursorWithValue)=>c.value?.accountId===accountId:undefined;
@@ -203,6 +204,23 @@ async function withWriter<T>(fn:()=>Promise<T>): Promise<T> {
  if (!navigator.locks) throw domainError('busy',undefined,'admit');
  return navigator.locks.request(WRITER_LOCK,{ifAvailable:true},lock=> {if (!lock) throw domainError('busy',undefined,'admit'); return fn();});
 }
+async function createIdentity(store:IDBObjectStore):Promise<void> {
+ const prefix=PREFIX+'receipt:';
+ // Archived receipts retain their original identity outside the active snapshot.
+ await new Promise<void>((resolve,reject)=>{
+  const req=store.openCursor(IDBKeyRange.bound(prefix,PREFIX+'receipt;',false,true));
+  req.onerror=()=>reject(req.error);
+  req.onsuccess=()=>{try{
+   const cursor=req.result;if(!cursor){resolve();return;}
+   const operationId=String(cursor.key).slice(prefix.length);
+   if(operationLibrary(operationId)&&validReceipt(cursor.value,operationId)){
+    store.put(cursor.value,'organization-backup-archived:v1:receipt:'+operationId);cursor.delete();
+   }
+   cursor.continue();
+  }catch(error){reject(error);}};
+ });
+ store.add(crypto.randomUUID(),LIBRARY);
+}
 async function ensureIdentity(): Promise<void> {
  await withWriter(async()=> {
   const db = await io('open',()=>openDatabase());
@@ -210,7 +228,7 @@ async function ensureIdentity(): Promise<void> {
    const tx = transaction(db,'settings','readwrite'), done = doneTransaction(tx);
    try {
     const id = await io('read',()=>request(tx.objectStore('settings').get(LIBRARY)));
-    if (id === undefined) await io('write',()=>{tx.objectStore('settings').add(crypto.randomUUID(),LIBRARY);});
+    if (id === undefined) await io('write',()=>createIdentity(tx.objectStore('settings')));
     else if (!uuid(id)) throw domainError('local-corrupt',undefined,'read','idb');
     await done;
    } catch(e) {try {tx.abort();} catch {/* settled */} await done.catch(()=>{}); throw e;}
@@ -294,10 +312,11 @@ export function previewOrganization(file: Blob, choices: Readonly<Record<string,
    if(selected)memberships.set(found.raw.id,makeLibraryMembership(found.raw.id,'inLibrary'in t?t.inLibrary===true:true));
    // A portable fingerprint is recovery information, never proof of local bytes.
    // Enrich missing knowledge independently of the metadata conflict decision.
-   const recoveredAudio = !found.dto.audio && t.audio;
+   const duration=selected&&(t.duration!==0||t.audio)?t.duration:found.raw.duration;
+   const recoveredAudio = duration>0&&!found.dto.audio&&t.audio;
    if (selected || recoveredAudio) {
    const next:Track = {
-    ...found.raw,...(selected ? {...content,localAlbum:content.localAlbum??undefined} : {}),...(recoveredAudio ? {audioFingerprint:recoveredAudio} : {}),revision:found.raw.revision+1,
+    ...found.raw,...(selected ? {...content,duration,localAlbum:content.localAlbum??undefined} : {}),...(recoveredAudio ? {audioFingerprint:recoveredAudio} : {}),revision:found.raw.revision+1,
    };
    if(next.localAlbum===undefined)delete next.localAlbum;
    tracks[tracks.findIndex(x=>x.id===found.raw.id)] = next;
@@ -327,9 +346,17 @@ export function previewOrganization(file: Blob, choices: Readonly<Record<string,
  if (Object.keys(choices).length > ORGANIZATION_LIMITS.tracks+ORGANIZATION_LIMITS.playlists || Object.keys(choices).some(k=>!conflictKeys.has(k))) fail('invalid-choice');
  // Validate the FULL merged result too; no truncation or dangling kept relationships.
  const membershipRows=[...memberships.values()].map(value=>({key:libraryMembershipKey(value.trackId),value}));
- const merged = dto({...base,memberships:membershipRows,tracks:tracks.map(t=>({key:t.id,value:t})),playlists:playlists.map(p=>({key:p.id,value:p}))},[]);
- if (base.own.length+2 > MAX_RECORDS) fail('limits');
- const preview: OrganizationPreview = {planId:crypto.randomUUID(),exportId:backup.exportId,operationId:`${libraryId}:${crypto.randomUUID()}`,
+ const operationId=`${libraryId}:${crypto.randomUUID()}`;
+ const ownRows=[...base.own.filter(row=>row.key!==exportKey),{key:exportKey,value:digest},
+  {key:PREFIX+'receipt:'+operationId,value:{version:1,operationId,exportId:backup.exportId,digest} satisfies Receipt}];
+ const mergedSnapshot={...base,own:ownRows,memberships:membershipRows,tracks:tracks.map(t=>({key:t.id,value:t})),playlists:playlists.map(p=>({key:p.id,value:p}))};
+ if (ownRows.length > MAX_RECORDS) fail('limits');
+ const budget=snapshotBudget();
+ for(const rows of [mergedSnapshot.tracks,mergedSnapshot.playlists,mergedSnapshot.assets,mergedSnapshot.own,mergedSnapshot.memberships]){
+  for(const row of rows)bounded(row,budget);
+ }
+ const merged = dto(mergedSnapshot,[]);
+ const preview: OrganizationPreview = {planId:crypto.randomUUID(),exportId:backup.exportId,operationId,
   counts:{tracks:tracks.length,playlists:playlists.length,favorites:merged.favorites.length,entries:merged.playlists.reduce((n,p)=>n+p.entries.length,0),newTracks,newPlaylists},conflicts,warnings,canApply:!blocked};
  while (plans.size >= MAX_PLANS) plans.delete(plans.keys().next().value!);
  const originalTracks = new Map(base.tracks.map(r=>[r.key,r.value])), originalPlaylists = new Map(base.playlists.map(r=>[r.key,r.value]));
@@ -389,7 +416,7 @@ export function startOrganizationRecovery(operationId: string,observe?:ObserveFe
   try {
    const store=tx.objectStore('settings'), id=await io('read',()=>request(store.get(LIBRARY)));
    if (id===operationLibrary(operationId)) throw domainError('uncertain',operationId,'reconcile','idb');
-   if (id===undefined) await io('write',()=>{store.add(crypto.randomUUID(),LIBRARY);});
+   if (id===undefined) await io('write',()=>createIdentity(store));
    else if (!uuid(id)) throw domainError('local-corrupt',undefined,'read','idb');
    await done;
   } catch(e) {try {tx.abort();} catch {/* settled */} await done.catch(()=>{}); throw e;}

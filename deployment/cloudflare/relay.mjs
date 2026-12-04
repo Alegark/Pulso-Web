@@ -15,13 +15,19 @@ export function upstream(path,query){
  if(!['/catalog/itunes/search','/catalog/itunes/lookup'].includes(path))throw new RelayError(404);
  const search=path.endsWith('/search'),allowed=search?['term','country','media','entity','limit']:['id','country','media','entity','limit'];
  if(pairs.some(([k])=>!allowed.includes(k)))throw new RelayError(400);
- if(search?(!p.term||p.term.length>300||/[\x00-\x1f]/.test(p.term)):(!/^[0-9]{1,16}$/.test(p.id??'')||!Number.isSafeInteger(Number(p.id))||Number(p.id)<=0))throw new RelayError(400);
+ const validId=id=>/^[0-9]{1,16}$/.test(id)&&Number.isSafeInteger(Number(id))&&Number(id)>0;
+ if(search){
+  if(!p.term||p.term.length>300||/[\x00-\x1f]/.test(p.term))throw new RelayError(400);
+ }else{
+  const ids=(p.id??"").split(",");
+  if(ids.length>20||!ids.every(validId)||ids.length>1&&(p.entity!==undefined||p.media!==undefined||p.limit!==undefined))throw new RelayError(400);
+ }
  if(p.country!==undefined&&p.country!=='US'||p.media!==undefined&&p.media!=='music'||p.entity!==undefined&&!(search?['album','song','musicArtist']:['album','song']).includes(p.entity)||p.limit!==undefined&&(!/^[0-9]{1,3}$/.test(p.limit)||Number(p.limit)<1||Number(p.limit)>200))throw new RelayError(400);
  p.country='US';return {url:'https://itunes.apple.com/'+(search?'search':'lookup')+'?'+new URLSearchParams(Object.entries(p).sort()).toString(),image:false};
 }
 export class CatalogRelay{
  constructor({fetcher=(...args)=>fetch(...args),clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),spacing=3100,timeout=10000,checkpoint=async()=>{},initial={},clientSlots=new Map(),resolver=upstream,userAgent='Pulso-Web prototype'}={}){
-  Object.assign(this,{fetcher,clock,sleep,spacing,timeout,checkpoint,clientSlots,resolver,userAgent});this.last=initial.last??0;this.cooldown=initial.cooldown??0;this.cache=new Map();this.inflight=new Map();this.tail=Promise.resolve();this.cacheBytes=0;
+  Object.assign(this,{fetcher,clock,sleep,spacing,timeout,checkpoint,clientSlots,resolver,userAgent});this.last=initial.last??0;this.reservedUntil=this.last;this.recoveredUntil=initial.last?this.last+spacing:0;this.cooldown=initial.cooldown??0;this.cache=new Map();this.inflight=new Map();this.tail=Promise.resolve();this.cacheBytes=0;
  }
  async get(path,query,client=null){
   const target=this.resolver(path,query),key=target.url,hit=this.cache.get(key);
@@ -44,20 +50,29 @@ export class CatalogRelay{
   });return work;
  }
  load({url,image}){
-  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),this.timeout);
+  // Honor the inherited reservation before charging the normal request budget.
+  const recoveryDelay=image?0:Math.max(0,this.recoveredUntil-this.clock());
+  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),this.timeout+recoveryDelay);
   let stop;const expired=new Promise((_,reject)=>{stop=()=>reject(new RelayError(504));abort.signal.addEventListener('abort',stop,{once:true});});
   const task=(async()=>{
    if(!image){const previous=this.tail;let release;const gate=new Promise(r=>{release=r;});this.tail=Promise.allSettled([previous,gate]).then(()=>{});try{
     await Promise.race([previous,expired]);if(this.cooldown>this.clock())throw new RelayError(429,String(Math.ceil((this.cooldown-this.clock())/1000)));
     const delay=Math.max(0,this.last+this.spacing-this.clock());if(delay)await Promise.race([this.sleep(delay),expired]);if(abort.signal.aborted)throw new RelayError(504);
     if(this.cooldown>this.clock())throw new RelayError(429,String(Math.ceil((this.cooldown-this.clock())/1000)));
-    this.last=this.clock();await Promise.race([this.checkpoint({last:this.last,cooldown:this.cooldown}),expired]);
+    // A restart cannot know when a durably reserved fetch started. It may
+    // have started as late as this deadline, even if the checkpoint was slow.
+    const deadline=this.clock()+this.timeout;
+    this.reservedUntil=Math.max(this.reservedUntil,deadline);
+    await Promise.race([this.checkpoint({last:this.reservedUntil,cooldown:this.cooldown}),expired]);
+    if(abort.signal.aborted||this.clock()>deadline)throw new RelayError(504);
+    // Live callers space their fetch starts even when the durable reservation was slow.
+    this.last=this.clock();
    }finally{release();}}
    if(abort.signal.aborted)throw new RelayError(504);
    const r=await this.fetcher(url,{method:'GET',redirect:'manual',credentials:'omit',signal:abort.signal,headers:{Accept:image?'image/png,image/jpeg,image/webp':'application/json','User-Agent':this.userAgent}});
    if(abort.signal.aborted){void r.body?.cancel().catch(()=>{});throw new RelayError(504);}
    if(r.status!==200){void r.body?.cancel().catch(()=>{});const retry=r.headers.get('retry-after');
-    if(!image&&[429,503].includes(r.status)){const seconds=/^[0-9]{1,4}$/.test(retry??'')&&Number(retry)<=3600?Math.max(4,Number(retry)):60;this.cooldown=Math.max(this.cooldown,this.clock()+seconds*1000);await this.checkpoint({last:this.last,cooldown:this.cooldown});throw new RelayError(r.status,String(seconds));}
+    if(!image&&[429,503].includes(r.status)){const seconds=/^[0-9]{1,4}$/.test(retry??'')&&Number(retry)<=3600?Math.max(4,Number(retry)):60;this.cooldown=Math.max(this.cooldown,this.clock()+seconds*1000);await this.checkpoint({last:this.reservedUntil,cooldown:this.cooldown});throw new RelayError(r.status,String(seconds));}
     throw new RelayError(r.status>=400&&r.status<=599?r.status:502);
    }
    const mime=(r.headers.get('content-type')??'').split(';')[0].trim().toLowerCase();

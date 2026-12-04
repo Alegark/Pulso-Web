@@ -15,7 +15,6 @@ export async function openTemporaryTelegram(_identity:unknown,signal:AbortSignal
  async code(_phone:string,code:string){await event('code');throw {text:code==='12345'?'SESSION_PASSWORD_NEEDED':'PHONE_CODE_INVALID'};},
  async password(password:string){await event('password');if(password!=='TESTONLY')throw {text:'PASSWORD_HASH_INVALID'};await saveTelegramSession(lease,'TESTONLY_AUTH');binding={accountRef:crypto.randomUUID(),accountEpoch:1};},
  async restore(){await event('restore');const saved=await loadTelegramSession();if(!saved)return false;lease=saved.lease;binding={accountRef:crypto.randomUUID(),accountEpoch:1};return true;},
- async forgetSavedAuthorization(){await clearSavedTelegramSession();},
  async logout(){await clearSavedTelegramSession();await close();},
  getAccountBinding(){return binding;},getAccountCooldown(){return null;},close,
  async prepareBotProviders(session:string,abort:AbortSignal){const old=await loadTelegramBotSelection(lease);await prepareDefaultBotSelection(binding!,session,old,{resolveIdentity,invalidateSession(){},saveSelection:rows=>saveTelegramBots(lease,rows,old.bots,old.revision)},abort,()=>!signal.aborted);const value=await loadTelegramBotSelection(lease);selected=value.bots;revision=value.revision;},
