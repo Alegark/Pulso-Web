@@ -43,9 +43,9 @@ test('honest empty reply breaks the failure streak and account or session change
 
 const target={title:'Título privado',artist:'Artista privado',album:null,durationSeconds:272};
 const option=(rowRef:string,suffix=''):BotSearchRow=>({kind:'option',rowRef,correlation:'reply',label:`${target.artist} - ${target.title}${suffix}`});
-test('duration displayed on a button uses a ±7-second filter before callback without changing audio matching',()=>{
- for(const suffix of ['', ' (4:25)',' [4:39]',' (9:99)'])assert.equal(botOptionDurationMismatch(option('a',suffix),target),false);
- for(const suffix of [' (4:24)',' [4:40]'])assert.equal(botOptionDurationMismatch(option('a',suffix),target),true);
+test('duration displayed on a button uses a ±15-second filter before callback',()=>{
+ for(const suffix of ['', ' (4:17)',' [4:47]',' (9:99)'])assert.equal(botOptionDurationMismatch(option('a',suffix),target),false);
+ for(const suffix of [' (4:16)',' [4:48]'])assert.equal(botOptionDurationMismatch(option('a',suffix),target),true);
  assert.equal(botOptionDurationMismatch(option('a',' (5:00)'),{...target,durationSeconds:null}),false);
  assert.equal(matchingSongRows([option('a',' (5:00)')],target).length,1);
 });

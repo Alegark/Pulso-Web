@@ -1,13 +1,15 @@
 const uuid=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 const digest=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 export type SavedCandidate={digest:string;rowKey:string};
+export const MAX_SAVED_CANDIDATES=8;
 function copyCandidates(value:unknown):SavedCandidate[]|null{
- if(!Array.isArray(value)||value.length<1||value.length>2)return null;
+ if(!Array.isArray(value)||value.length<1||value.length>MAX_SAVED_CANDIDATES)return null;
  return value.every(item=>item&&digest(item.digest)&&digest(item.rowKey))?value.map(({digest,rowKey})=>({digest,rowKey})):null;
 }
-export type PendingDownload={kind:'network';index:number}|{kind:'save';index:number;operationId:string;attempts?:SavedCandidate[]};
+export type PendingDownload={kind:'network';index:number;attempts?:SavedCandidate[]}|{kind:'save';index:number;operationId:string;attempts?:SavedCandidate[]};
 export interface LibraryDownloadCheckpoint {
  id:string;trackIds:string[];cursor:number;pending:PendingDownload|null;telegramRetryAt?:number;
+ candidateHistory?:[string,SavedCandidate[]][];
  collectionKey?:string;queueId?:string;title?:string;autoResume?:boolean;autoAttempts?:number;saved?:number;pauseMessage?:string;
 }
 export function copyLibraryDownloadCheckpoint(value:unknown):LibraryDownloadCheckpoint|null{
@@ -25,19 +27,29 @@ export function copyLibraryDownloadCheckpoint(value:unknown):LibraryDownloadChec
  const pending=row.pending;
  if(pending!==null&&(!pending||pending.index!==row.cursor||row.cursor>=row.trackIds.length||
   !(pending.kind==='network'||pending.kind==='save'&&uuid(pending.operationId))))return null;
- const attempts=pending?.kind==='save'&&pending.attempts!==undefined?copyCandidates(pending.attempts):undefined;
+ const attempts=pending?.attempts!==undefined?copyCandidates(pending.attempts):undefined;
  if(attempts===null)return null;
- return {id:row.id,trackIds:[...row.trackIds],cursor:row.cursor,
+ const candidateHistory:NonNullable<LibraryDownloadCheckpoint['candidateHistory']>=[];
+ if(row.candidateHistory!==undefined){
+  const allowed=new Set(row.trackIds),seen=new Set<string>();
+  if(!Array.isArray(row.candidateHistory)||row.candidateHistory.length>allowed.size)return null;
+  for(const entry of row.candidateHistory){
+   if(!Array.isArray(entry)||entry.length!==2||!allowed.has(entry[0])||seen.has(entry[0]))return null;
+   const candidates=copyCandidates(entry[1]);if(!candidates)return null;
+   seen.add(entry[0]);candidateHistory.push([entry[0],candidates]);
+  }
+ }
+ return {id:row.id,trackIds:[...row.trackIds],cursor:row.cursor,...(candidateHistory.length?{candidateHistory}:{}),
   ...(collectionKey?{collectionKey}:{}),...(queueId?{queueId}:{}),...(pauseMessage?{pauseMessage}:{}),...(title!==undefined?{title}:{}),...(autoResume!==undefined?{autoResume}:{}),
   ...(autoAttempts!==undefined?{autoAttempts}:{}),...(saved!==undefined?{saved}:{}),...(telegramRetryAt?{telegramRetryAt}:{}),pending:pending===null?null:pending.kind==='network'?
-  {kind:'network',index:pending.index}:{kind:'save',index:pending.index,operationId:pending.operationId,...(attempts?{attempts}:{})}};
+  {kind:'network',index:pending.index,...(attempts?{attempts}:{})}:{kind:'save',index:pending.index,operationId:pending.operationId,...(attempts?{attempts}:{})}};
 }
 const key=(accountId:string)=>'pulso:library-download:v1:'+accountId;
 export function readLibraryDownloadCheckpoint(accountId:string):LibraryDownloadCheckpoint|null{
  if(!uuid(accountId))return null;
  const raw=localStorage.getItem(key(accountId));
  if(raw===null)return null;
- if(raw.length>200000)throw Error('Invalid library download checkpoint');
+ if(raw.length>7_000_000)throw Error('Invalid library download checkpoint');
  const checkpoint=copyLibraryDownloadCheckpoint(JSON.parse(raw));
  if(!checkpoint)throw Error('Invalid library download checkpoint');
  return checkpoint;
@@ -76,20 +88,20 @@ export function stopAutomaticLibraryDownload(accountId:string,id:string){
  return stopped;
 }
 
-export type HeldDownload={kind:'network'}|{kind:'save';operationId:string;attempts?:SavedCandidate[]};
+export type HeldDownload={kind:'network';attempts?:SavedCandidate[]}|{kind:'save';operationId:string;attempts?:SavedCandidate[]};
 const heldKey=(accountId:string,trackId:string)=>'pulso:library-download-held:v1:'+accountId+':'+trackId;
 export function readHeldLibraryDownload(accountId:string,trackId:string):HeldDownload|null{
  if(!uuid(accountId)||!uuid(trackId))return null;
  const raw=localStorage.getItem(heldKey(accountId,trackId));
  if(raw===null)return null;
- if(raw==='network')return {kind:'network'};
- if(!uuid(raw))throw Error('Invalid held library download');
+ if(raw!=='network'&&!uuid(raw))throw Error('Invalid held library download');
  const extra=localStorage.getItem(heldKey(accountId,trackId)+':candidates');
  let attempts:SavedCandidate[]|null=null;
- if(extra&&extra.length<600)try{
+ if(extra&&extra.length<1400)try{
   const detail=JSON.parse(extra);
   if(detail?.operationId===raw)attempts=copyCandidates(detail.attempts);
  }catch{/* Older receipts and unverifiable candidate details stay readable. */}
+ if(raw==='network')return {kind:'network',...(attempts?{attempts}:{})};
  return {kind:'save',operationId:raw,...(attempts?{attempts}:{})};
 }
 export function clearHeldLibraryDownload(accountId:string,trackId:string){
@@ -98,13 +110,27 @@ export function clearHeldLibraryDownload(accountId:string,trackId:string){
   localStorage.removeItem(key);localStorage.removeItem(key+':candidates');
  }
 }
+function planCheckpointDiscard(accountId:string,checkpoint:LibraryDownloadCheckpoint){
+ const stored=readLibraryDownloadCheckpoint(accountId);
+ if(stored?.id!==checkpoint.id)return null;
+ const pending=stored.pending;
+ if(!pending)return {};
+ const trackId=stored.trackIds[pending.index];
+ const held=readHeldLibraryDownload(accountId,trackId);
+ if(held?.kind!=='save')return {park:{trackId,pending}};
+ // Two distinct receipts must remain recoverable from their existing slots.
+ if(pending.kind==='save'&&pending.operationId!==held.operationId)return null;
+ return {};
+}
+
+export function canDiscardLibraryDownloadCheckpoint(accountId:string,checkpoint:LibraryDownloadCheckpoint):boolean{
+ return planCheckpointDiscard(accountId,checkpoint)!==null;
+}
+
 export function discardLibraryDownloadCheckpoint(accountId:string,checkpoint:LibraryDownloadCheckpoint):boolean{
- if(readLibraryDownloadCheckpoint(accountId)?.id!==checkpoint.id)return false;
- const pending=checkpoint.pending;
- if(pending){
-  const trackId=checkpoint.trackIds[pending.index];
-  writeHeldLibraryDownload(accountId,trackId,pending);
- }
+ const plan=planCheckpointDiscard(accountId,checkpoint);
+ if(!plan)return false;
+ if(plan.park)writeHeldLibraryDownload(accountId,plan.park.trackId,plan.park.pending);
  writeLibraryDownloadCheckpoint(accountId,null);
  return true;
 }
@@ -112,7 +138,7 @@ export function discardLibraryDownloadCheckpoint(accountId:string,checkpoint:Lib
 export function writeHeldLibraryDownload(accountId:string,trackId:string,pending:HeldDownload){
  if(!uuid(accountId)||!uuid(trackId)||pending.kind==='save'&&!uuid(pending.operationId))throw Error('Invalid held library download');
  const key=heldKey(accountId,trackId);
- if(pending.kind==='save'&&pending.attempts)localStorage.setItem(key+':candidates',JSON.stringify({operationId:pending.operationId,attempts:pending.attempts}));
+ if(pending.attempts)localStorage.setItem(key+':candidates',JSON.stringify({operationId:pending.kind==='save'?pending.operationId:'network',attempts:pending.attempts}));
  else localStorage.removeItem(key+':candidates');
  localStorage.setItem(key,pending.kind==='network'?'network':pending.operationId);
 }

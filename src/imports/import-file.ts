@@ -70,7 +70,13 @@ async function performImport(file:File,signal:AbortSignal,progress:(bytes:number
  const operationId=options.operationId??crypto.randomUUID();
  if(!/^[a-f0-9-]{36}$/.test(operationId))fail('validate','internal','input-invalid','none');
  const prior=await importOperation(operationId);
- if(prior){if((prior.state==='sealed'||prior.state==='discarded')&&prior.result)return prior.result;fail('reconcile','write-uncertain','imports-unresolved','idb');}
+ if(prior){
+  if((prior.state==='sealed'||prior.state==='discarded')&&prior.result)return prior.result;
+  if(prior.state==='publishing'){
+   attempt.started=true;attempt.backend=prior.backend;attempt.closeState=prior.backend==='idb'?'not-applicable':'unknown';
+  }
+  fail('reconcile','write-uncertain','imports-unresolved','idb');
+ }
  await assertImportsResolved(accountId&&options.libraryMode==='cache'&&options.parkedOperationIds?{accountId,operationIds:options.parkedOperationIds}:undefined);
  checkCancelled(signal); if(!file.size||file.size>100*1024*1024)fail('validate','internal','limit-exceeded','none');
  const header=new Uint8Array(await atBoundary('read','none',()=>file.slice(0,16).arrayBuffer()));const ascii=(a:number,b:number)=>new TextDecoder().decode(header.slice(a,b));

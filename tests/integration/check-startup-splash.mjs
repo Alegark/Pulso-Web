@@ -158,9 +158,9 @@ try{
      await status.waitFor({state:'attached'});
      assert.match(await dialog.ariaSnapshot(),/status: Comprobando tu sesión/);
      assert.equal(await status.evaluate(isPainted),false,'El estado de sesión ocupa espacio visible');
-     const logo=dialog.locator('img[src="/icons/pulso-192.png"]');
+     const logo=dialog.locator('.account-dialog__loading-logo');
      await logo.waitFor();
-     await page.waitForFunction(()=>document.querySelector('dialog[open] img')?.naturalWidth===192);
+     await page.waitForFunction(()=>document.querySelector('dialog[open] img')?.naturalWidth===650);
      // Mutate the existing same-origin stylesheet without relaxing the app's CSP.
      await page.evaluate(()=>{
       const sheet=[...document.styleSheets].find(sheet=>sheet.href?.startsWith(location.origin));

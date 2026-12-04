@@ -5,6 +5,13 @@ test('closed metadata parameters and artwork hosts reject SSRF, JSONP, audio, du
  for(const [path,q] of [['/catalog/itunes/search','term=x&callback=alert'],['/catalog/itunes/search','term=x&country=GB'],['/catalog/itunes/search','term=x&term=y'],['/catalog/itunes/search','term=%00'],['/catalog/itunes/lookup','id=9007199254740992'],['/catalog/itunes/lookup','id=1&entity=musicArtist'],['/catalog/nope','term=x'],...['https://is1-ssl.mzstatic.com@127.0.0.1/x.png','https://is1-ssl.mzstatic.com:443/x.png','https://is1-ssl.mzstatic.com/a.mp3','https://evil.example/a.png','http://is1-ssl.mzstatic.com/a.png','https://is1-ssl.mzstatic.com/a.png?x=y'].map(u=>['/catalog/artwork',new URLSearchParams({u}).toString()])])assert.throws(()=>upstream(path,q),RelayError);
  assert.match(upstream('/catalog/itunes/search','term=MOSCA&entity=album').url,/^https:\/\/itunes.apple.com\/search\?/);
 });
+test('collection batches accept at most twenty safe IDs and preserve single-edition song lookup',()=>{
+ const path='/catalog/itunes/lookup',query=Array.from({length:20},(_,i)=>i+1).join(',');
+ assert.equal(new URL(upstream(path,'id='+query+'&country=US').url).searchParams.get('id'),query);
+ assert.equal(new URL(upstream(path,'id=1&entity=song&limit=200').url).searchParams.get('entity'),'song');
+ for(const invalid of [query+',21','1,,2','1,0','1,9007199254740992','1,2&entity=song','1,2&limit=200','1,2&media=music'])
+  assert.throws(()=>upstream(path,'id='+invalid),RelayError);
+});
 test('same query shares one load, normalizes order and uses bounded RAM cache',async()=>{
  let calls=0,finish;const hold=new Promise(r=>finish=r);const relay=new CatalogRelay({spacing:0,fetcher:async()=>{calls++;await hold;return empty();}});
  const a=relay.get('/catalog/itunes/search','term=x&entity=album'),b=relay.get('/catalog/itunes/search','entity=album&term=x');finish();assert.deepEqual(await a,await b);assert.equal(calls,1);await relay.get('/catalog/itunes/search','term=x&entity=album');assert.equal(calls,1);

@@ -1,5 +1,6 @@
 import {MB_UUID,musicBrainzId,spotifyArtworkUrl,type CatalogId} from './catalog-id';
 import {artworkUrl} from './player-artwork-provider';
+import type {PlayerArtworkQuery} from './player-artwork-provider';
 import type {Track} from './library';
 import {musicCatalogKey} from './music-search-catalog';
 
@@ -40,6 +41,23 @@ export function displayTrackAlbum(track:Track):string|null {
  if(Object.hasOwn(track.manualOverrides??{},'album'))return track.album;
  const choice=albumEditionId(track)!==null?searchedAlbumChoice(track):null;
  return choice?.album??(track.album?.trim()?track.album:trackCatalogRelease(track)?.title??null);
+}
+
+/** A restored account-library row can have catalog identity without local audio. */
+export function catalogChoiceArtworkQuery(track:Track):PlayerArtworkQuery|null {
+ if(Object.keys(track.manualOverrides??{}).length)return null;
+ const c=track.catalogChoice;
+ if(!c||(c.source!=='itunes'&&c.source!=='musicbrainz'))return null;
+ if(!c.title?.trim()||!c.artist?.trim()||c.duration===null||!(c.duration>0)||c.duration>86400)return null;
+ if(c.source==='itunes'){
+  const m=/^itunes:([1-9][0-9]*):[1-9][0-9]*:[1-9][0-9]*:([1-9][0-9]*)$/.exec(c.id);
+  const editionId=Number(m?.[1]),trackId=Number(m?.[2]);
+  if(!m||!Number.isSafeInteger(editionId)||!Number.isSafeInteger(trackId))return null;
+  return {title:c.title,artist:c.artist,album:null,durationSeconds:c.duration,editionId,trackId};
+ }
+ const m=/^musicbrainz:([0-9a-f-]+):[1-9][0-9]{0,2}:[1-9][0-9]{0,2}:[0-9a-f-]+$/.exec(c.id);
+ if(!m||!MB_UUID.test(m[1])||!c.album?.trim())return null;
+ return {title:c.title,artist:c.artist,album:c.album,durationSeconds:c.duration,musicbrainzReleaseId:m[1]};
 }
 
 function searchedAlbumChoice(track:Track){
