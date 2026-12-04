@@ -1,4 +1,5 @@
 const musicIdentityText=(s:string)=>s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+export const BOT_SEARCH_ALIAS_DURATION_TOLERANCE_SECONDS=5;
 const albumVersion=/\s+\(album version\)$/iu;
 const validDuration=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>0&&v<=86400;
 const fullText=(s:string)=>s.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('es');
@@ -15,7 +16,7 @@ export function recordingTitleCandidate(actual:string,expected:string,expectedAl
 export function recordingTitlesEquivalent(actual:string,expected:string,context:{actualAlbum:string|null|undefined;expectedAlbum:string|null|undefined;actualDurationSeconds:number|null|undefined;expectedDurationSeconds:number|null|undefined}):boolean {
  if(!actual.trim()||!expected.trim())return false;
  if(musicIdentityText(actual)===musicIdentityText(expected))return true;
- return recordingTitleCandidate(actual,expected,context.expectedAlbum,context.expectedDurationSeconds)&&validAlbum(context.actualAlbum)&&validAlbum(context.expectedAlbum)&&fullText(context.actualAlbum)===fullText(context.expectedAlbum)&&validDuration(context.actualDurationSeconds)&&validDuration(context.expectedDurationSeconds)&&Math.abs(context.actualDurationSeconds-context.expectedDurationSeconds)<=1;
+ return recordingTitleCandidate(actual,expected,context.expectedAlbum,context.expectedDurationSeconds)&&validAlbum(context.actualAlbum)&&validAlbum(context.expectedAlbum)&&fullText(context.actualAlbum)===fullText(context.expectedAlbum)&&validDuration(context.actualDurationSeconds)&&validDuration(context.expectedDurationSeconds)&&Math.abs(context.actualDurationSeconds-context.expectedDurationSeconds)<=BOT_SEARCH_ALIAS_DURATION_TOLERANCE_SECONDS;
 }
 
 /** Match only pure collaborator credits; preserve every recording-version word. */

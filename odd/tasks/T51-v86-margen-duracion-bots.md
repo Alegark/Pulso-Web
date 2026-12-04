@@ -1,0 +1,30 @@
+# T51 — v86: Margen unificado de duración en bots e importación (±15 s)
+
+- **Estado:** Ronda 1 validada localmente. Revisión independiente y publicación pendientes
+- **Rama:** `fix/v86-margen-duracion-bots` (base: `fix/v85-integridad-datos-y-backup` / `1844730`)
+- **Problema reportado por el propietario:** El Bot 1 (`KDMusic_Bot`) entrega canciones válidas pero Pulso las rechaza indicando incompatibilidad por duración.
+- **Causa raíz:**
+  1. `BOT_SEARCH_DURATION_TOLERANCE_SECONDS` en `src/telegram/bot-search-protocol.ts` y `expectedAudioDurationMismatch` en `src/imports/expected-audio-metadata.ts` exigían **±5 s** (y **±1 s** para alias `(Album Version)`).
+  2. `botOptionDurationMismatch` en `src/telegram/bot-search-protocol.ts` admitía botones de menú con **±7 s**, creando además una contradicción interna: botones con 6–7 s de diferencia se pulsaban y luego el audio recibido era rechazado por el límite de ±5 s.
+  3. Entre catálogos (iTunes/MusicBrainz/Spotify) y archivos entregados por bots de Telegram es habitual una diferencia de 6–15 s por silencios, fade-out, redondeo VBR o máster de álbum vs sencillo.
+- **Solución:** Unificar la tolerancia de duración normal a **±15 s** en los tres puntos (`botOptionDurationMismatch`, `BOT_SEARCH_DURATION_TOLERANCE_SECONDS` y `expectedAudioDurationMismatch`) y a **±5 s** para alias `(Album Version)` (`bot-search-protocol.ts`, `expected-audio-metadata.ts` y `recording-title.ts`), manteniendo intacta la coincidencia estricta de título, artista, palabras de versión (`live`, `remix`, `acoustic`, `cover`, etc.) y el ordenamiento que prioriza siempre la duración más cercana.
+- **Restricciones:** USD 0; no modificar servicios ajenos; las 16 pruebas físicas de iPhone (`A1–E1` en `docs/guides/IPHONE-ACEPTACION.md`) siguen **PENDIENTES / NO EJECUTADAS**.
+
+## Matriz ODD de verificación
+
+| Caso | Nivel | Qué verifica | Estado |
+| :--- | :--- | :--- | :--- |
+| `T51-U1` | Unitaria | `bot-search-protocol.ts`: opciones de menú (`botOptionDurationMismatch`), filas de audio (`matchingSongRows`) y diagnóstico (`botAudioMismatchFields`) admiten ±15 s (±5 s en `(Album Version)`), rechazan >15 s (p. ej. previews de 30 s) y siguen priorizando la duración más cercana | PASS |
+| `T51-U2` | Unitaria | `expected-audio-metadata.ts` y `recording-title.ts`: `expectedAudioDurationMismatch` y `recordingTitlesEquivalent` admiten ±15 s normal y ±5 s en `(Album Version)`, rechazando >15 s / >5 s y manteniendo estrictos título, artista y versión | PASS |
+| `T51-B1` | Navegador (Chromium + WebKit) | Batería completa (`npm run test:browser` + `npm run test:browser:run`) sin regresiones | PASS |
+| `T51-CF1` | Cloudflare vivo (HTTPS) | Despliegue v86 (USD 0), bindings/reglas conservados, 52/52 rutas HTTPS y Chromium escritorio/móvil sin errores | PENDIENTE |
+| `A1–E1` | iPhone físico (propietario) | 16 pruebas de `docs/guides/IPHONE-ACEPTACION.md` | PENDIENTES / NO EJECUTADAS |
+
+## Evidencia de la Ronda 1 · 2026-12-04
+
+- `T51-U1` y `T51-U2`: 41/41 pruebas focales. Verificados ambos signos de los límites de 15 s y 5 s, el rechazo a partir de 16 s o 6 s respectivamente, el ejemplo de 30 s frente a 100 s y la prioridad de +1 s sobre +12 s en filas de audio. El puntaje de una coincidencia por colaboradores a 15 s es 1300 antes del ajuste de correlación.
+- `npm run check`: tipos y lint PASS, 1274/1274 unitarias, 91/91 de Cloudflare y 10/10 Python. La primera ejecución del relay obtuvo 7 de 8 transportes en vuelo en una prueba con timeout de 15 ms. El reintento completo pasó tras finalizar ambos navegadores.
+- `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` y `git diff --check`: PASS. La preparación local de Cloudflare produjo 55 archivos tras guardar los cambios de Telegram en Git.
+- `T51-B1`: `npm run test:browser` compiló la matriz. `npm run test:browser:run` pasó 16/16 grupos en Chromium 154.0.8037.57 y 16/16 en WebKit 27.2, con 0 errores de página en ambos. Cada motor informó 240 resultados y 13 comprobaciones internas. El WebKit de escritorio corrió en loopback y eliminó sus perfiles temporales.
+- La prueba de integración de álbum con SDK sintético usa 61 s frente a 45 s para conservar el caso de rechazo. Se verificó su sintaxis. Su runner independiente quedó sin ejecutar porque invoca el helper de memoria.
+- Limpieza local: retirados `dist/`, `.local/cloudflare-setup/` y los dos destinos `.local/tmp/t51-*`. Espacio libre en `/data` en bytes: 7512141824 al inicio, 7477215232 antes de limpiar y 7530201088 después; 52985856 recuperados. Se conserva este resumen en ODD.
