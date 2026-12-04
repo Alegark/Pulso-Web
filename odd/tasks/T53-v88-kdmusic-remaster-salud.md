@@ -1,6 +1,6 @@
 # T53 — v88: Aceptar sufijos puros de remaster en título y no penalizar salud del Bot 1 por rechazos de metadatos por canción
 
-- **Estado:** Ronda 3 con regresiones unitarias verificadas. Revisión independiente de la ronda, publicación y aceptación real pendientes.
+- **Estado:** v88 publicada y verificada en Cloudflare; prueba real con Telegram y aceptación física pendientes.
 - **Rama:** `fix/v88-kdmusic-remaster-y-salud` (base: `fix/v87-kdmusic-duracion-cero-playlists` / `692d06bd`)
 - **Evidencia real en vivo sobre Cloudflare (`v87`) con la playlist de prueba de Spotify (72 canciones):**
   1. `KDMusic_Bot` entregó el MP4 real de *Let Down — Radiohead* (`4,84 MB`, `299,29 s` frente a `299,56 s`, artista exacto `"Radiohead"`, álbum `"OK Computer OKNOTOK 1997 2017"`), pero su tag interno de título era **`"Let Down (Remastered)"`**, disparando `metadata-title-mismatch` y forzando el paso a `DeezerMusicBot`.
@@ -20,8 +20,8 @@
 | `T53-U3` | Unitaria | Candidatos del bot y tags de importación rechazan la equivalencia de remaster con duración de catálogo nula, la admiten con 299,56 s y preservan la coincidencia literal con duración nula | PASS local, Ronda 3 |
 | `T53-U4` | Unitaria | La coincidencia literal tiene prioridad sobre el remaster con crédito `feat.` tanto en filas de audio de igual duración como en opciones | PASS local, Ronda 3 |
 | `T53-U5` | Unitaria | Entre copias locales compatibles por metadatos se elige el único título literal. Dos copias literales mantienen la ambigüedad | PASS local, Ronda 3 |
-| `T53-B1` | Navegador (Chromium + WebKit) | Batería completa (`npm run test:browser` + `npm run test:browser:run`) sin regresiones | PASS local (16/16 por motor tras reintento focal en Chromium) |
-| `T53-CF1` | Cloudflare vivo (HTTPS) | Despliegue v88 (USD 0), bindings/reglas conservados, 52/52 rutas HTTPS y Chromium escritorio/móvil sin errores | PENDIENTE |
+| `T53-B1` | Navegador (Chromium + WebKit) | Batería completa (`npm run test:browser` + `npm run test:browser:run`) sin regresiones | PASS local sobre `08f4753`: 16/16 Chromium y 16/16 WebKit, batería completa |
+| `T53-CF1` | Cloudflare vivo (HTTPS) | Despliegue v88 (USD 0), bindings/reglas conservados, 52/52 rutas HTTPS y Chromium escritorio/móvil sin errores | PASS: 52/52 rutas, configuración conservada y Chromium escritorio/móvil |
 | `T53-LIVE1` | Cloudflare vivo + Telegram real (orquestador) | Prueba real con la playlist de prueba de Spotify comprobando que `Selfless`, `Let Down` y `All I Need` se descargan y guardan desde Bot 1 (`KDMusic_Bot`) y que Bot 1 NO queda castigado 5 min tras `Motion Picture Soundtrack` | PENDIENTE |
 | `A1–E1` | iPhone físico (propietario) | 16 pruebas de `docs/guides/IPHONE-ACEPTACION.md` | PENDIENTES / NO EJECUTADAS |
 
@@ -34,4 +34,9 @@ WebKit 27.2 pasó 16/16 grupos. Chromium 154.0.8037.57 pasó inicialmente 14/16,
 - `npm run check` pasó con 1292/1292 unitarias, 91/91 de Cloudflare y 10/10 de Python. También pasaron el chequeo de tipos de la aplicación y lint.
 - `npm run typecheck:tests` pasó tras completar `manualOverrides` en el fixture de copia local. El reintento focal con el fixture final pasó 11/11.
 - `npm run build` y `git diff --check` pasaron. La primera preparación local de Cloudflare detectó cambios de Telegram sin commit. Tras el commit, `npm run build:cloudflare` pasó y preparó 55 archivos.
-- La evidencia de navegador corresponde a una ronda anterior. `T53-CF1`, `T53-LIVE1` y `A1–E1` siguen pendientes.
+- Revisión independiente final: 0 bloqueantes y 0 altos; quedan diferidos dos hallazgos medios de desempate en `bot-search-protocol.ts` y `selected-song.ts`.
+- `T53-LIVE1` sigue PENDIENTE para el orquestador y `A1–E1` PENDIENTES / NO EJECUTADAS.
+
+## 2026-12-04 · Publicación de v88
+
+Workers Free (USD 0) sirve [v88](https://pulso-web.pruebassoftware.workers.dev/releases/9db247152fe5ca6f.html), código `08f4753da0cecabbcffbd6518f14ed37c2b52d7d`, deployment `7d55a029-8fb2-4b30-9aa1-822318cb4d15`, versión `51f7a796-4eb0-4cb5-8d1d-99209ba7eac2` (92), tráfico 100 %. MCP confirmó 14 bindings y 15 reglas conservados; HTTPS verificó 52/52 rutas por bytes/SHA, latest, redirección, meta, CSP y cabeceras. Chromium público en escritorio y móvil confirmó el service worker activo y cero errores de consola o página. Manifiesto promovido: 9.893 bytes, SHA-256 `78d0064b0963ced0ff174a2369f6ca752a13a5b3d24f4cc635a237fd9ba49e0b`; recibos en `.local/test-evidence/publish-v88/`. La batería de navegador pasó 16/16 en cada motor; revisión independiente sin bloqueantes ni altos, con dos medios diferidos de desempate. `T53-LIVE1` queda PENDIENTE del orquestador y las 16 pruebas físicas A1–E1 PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.

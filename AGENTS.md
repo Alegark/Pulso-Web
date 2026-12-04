@@ -19,7 +19,7 @@ USD 0. Trabajar solo en este proyecto; no modificar servicios ajenos. Pruebas lo
 
 **Pendiente abierto del propietario (2026-11-25): aceptación física en iPhone.** Leer `docs/guides/IPHONE-ACEPTACION.md` antes de cerrar cualquier entrega que toque descargas, reproducción, sesión de Telegram u offline. Tiene 16 pruebas que solo hace el propietario. Él las marca en la página privada que enlaza ese archivo. Sin su resultado, cada prueba sigue NO EJECUTADA. Transcribir lo que reporte a `odd/tasks/T3-gate-fisico.md`.
 
-**Publicación vigente (2026-12-04):** v87 (`/releases/692d06bd11cf5b63.html`), rama `fix/v87-kdmusic-duracion-cero-playlists`.
+**Publicación vigente (2026-12-04):** v88 (`/releases/9db247152fe5ca6f.html`), rama `fix/v88-kdmusic-remaster-y-salud`.
 
 **Mejoras de velocidad (2026-11-25):** el propietario las retomó como T25 (`odd/tasks/T25-velocidad-bots.md`); el incremento 1 está publicado en v62. La rama local `perf/faster-bot-pipeline` queda solo como referencia; no publicarla ni fusionarla.
 
