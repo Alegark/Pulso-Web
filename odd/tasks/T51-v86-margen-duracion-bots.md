@@ -1,6 +1,6 @@
 # T51 — v86: Margen unificado de duración en bots e importación (±15 s)
 
-- **Estado:** Ronda 3 validada localmente. Revisión independiente y publicación pendientes.
+- **Estado:** Publicada y verificada en Cloudflare; aceptación física pendiente.
 - **Rama:** `fix/v86-margen-duracion-bots` (base: `fix/v85-integridad-datos-y-backup` / `1844730`)
 - **Problema reportado por el propietario:** El Bot 1 (`KDMusic_Bot`) entrega canciones válidas pero Pulso las rechaza indicando incompatibilidad por duración.
 - **Causa raíz:**
@@ -20,8 +20,8 @@
 | `T51-U4` | Unitaria | El driver admite un alias con `feat.` a 105 s para un objetivo de 100 s. El DTO y el worker de importación conservan `recordingTitle` y la validación rechaza 111 s medidos en WAV | PASS |
 | `T51-U5` | Unitaria | Una fila conocida a +11 s supera a la fila de 0 s. El crédito equivalente a +0 s supera a la literal a +11 s. A igual duración gana la literal | PASS |
 | `T51-U6` | Unitaria | El resolvedor encuentra desde otro catálogo una copia local compatible a +11 s y descarta una a +16 s | PASS |
-| `T51-B1` | Navegador (Chromium + WebKit) | Batería completa (`npm run test:browser` + `npm run test:browser:run`) sin regresiones | PASS Ronda 1 / NO EJECUTADA Ronda 3 |
-| `T51-CF1` | Cloudflare vivo (HTTPS) | Despliegue v86 (USD 0), bindings/reglas conservados, 52/52 rutas HTTPS y Chromium escritorio/móvil sin errores | PENDIENTE |
+| `T51-B1` | Navegador (Chromium + WebKit) | Batería completa (`npm run test:browser` + `npm run test:browser:run`) sin regresiones | PASS sobre `5e6cbbe` |
+| `T51-CF1` | Cloudflare vivo (HTTPS) | Despliegue v86 (USD 0), bindings/reglas conservados, 52/52 rutas HTTPS y Chromium escritorio/móvil sin errores | PASS |
 | `A1–E1` | iPhone físico (propietario) | 16 pruebas de `docs/guides/IPHONE-ACEPTACION.md` | PENDIENTES / NO EJECUTADAS |
 
 ## Evidencia de la Ronda 1 · 2026-12-04
@@ -40,3 +40,10 @@
 - `npm run typecheck:tests`, `npm run build`, `npm run build:cloudflare` y `git diff --check` PASS. El candidato local `/releases/5cc3c46021a4c6e3.html` incluyó 55 archivos.
 - Navegadores de la Ronda 3 NO EJECUTADOS. `T51-CF1` PENDIENTE y `A1–E1` PENDIENTES / NO EJECUTADAS. Sin publicación ni sincronización de memoria en esta ronda.
 - Se retiraron `dist/`, `.local/cloudflare-setup/` y los dos destinos `.local/tmp/t51-*`. Espacio libre en `/data` en bytes de 7519899648 al inicio, 7495573504 antes de limpiar y 7543320576 después, con 47747072 recuperados. Este registro conserva la evidencia de la ronda.
+
+## Publicación v86 · 2026-12-04
+
+- `T51-B1` PASS sobre `5e6cbbefc09ae8bce48c6afbf4a6b99b0286c072`: Chromium 154.0.8037.57 y WebKit 27.2, 16/16 grupos en cada motor.
+- Revisión independiente: 0 bloqueantes y 0 altos; se difieren 3 hallazgos medios relativos a desempate y copias múltiples.
+- `T51-CF1` PASS: [v86](https://pulso-web.pruebassoftware.workers.dev/releases/5cc3c46021a4c6e3.html), deployment `689ef2fa-bb5e-4d8e-baae-540037b36bba`, versión `f7e3675a-79d4-4bc2-84c0-c42a40f6ac8d` (90), tráfico 100 %, 14 bindings y 15 reglas conservados; 52/52 rutas HTTPS, CSP y cabeceras comprobados. Chromium de escritorio y móvil registró el service worker activo sin errores de consola o página.
+- Manifiesto promovido: 9.893 bytes, SHA-256 `ce1b0034e2249d1995d61db041ef6cfe1181b7f8c6ca6010d6aa1c68fdf552e3`. Recibos: `.local/test-evidence/publish-v86/`. `A1–E1` siguen PENDIENTES / NO EJECUTADAS; P0-W permanece abierto.
