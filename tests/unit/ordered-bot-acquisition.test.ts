@@ -14,7 +14,7 @@ type Scenario='conflict-before'|'conflict-after'|'conflict-uncertain'|'empty'|'m
 function fixture(scenarios:Scenario[]){
  let state:any={queryId:'initial',providerRef:null,providerRevision:4,expectedTarget:null,pending:false,available:true,error:null,delivery:'acknowledged',retryBlocked:false,retryAt:null,rows:[]};
  let valid=true,index=-1;const searches:string[]=[],downloads:string[]=[],targets:string[]=[];
- const client={botsSnapshot:()=>({revision:4}),searchSnapshot:()=>({...state}),captureBotsCurrent:()=>()=>valid,captureSearchActionCurrent:()=>()=>valid,captureSearchCancel:()=>undefined,subscribeSearch:()=>()=>{},searchBot(input:any,_allowed:unknown,started:(v:any)=>void){index++;searches.push(input.providerRef);targets.push(input.target.artist);const kind=scenarios[index];state={...state,queryId:`q${index}`,providerRef:input.providerRef,expectedTarget:input.target,delivery:'acknowledged',error:null,rows:kind==='empty'?[]:[{kind:'option',rowRef:`row${index}`,correlation:'reply',label:`Song — ${input.target.artist}`} ]};if(kind==='wrong-provider')state.providerRef='foreign';if(kind==='wrong-target')state.expectedTarget={...target,title:'Other'};if(kind==='busy'||kind==='network'||kind==='session-expired'||kind==='identity-changed')state.error=kind;if(kind==='timeout'||kind==='unsupported')state.error=kind;if(kind==='rate-limit'){state.error='rate-limit';state.retryBlocked=true;}if(kind==='uncertain')state.delivery='uncertain';if(kind==='revoked')valid=false;started({queryId:state.queryId,cancel:()=>{}});},async downloadBot(row:string,_allowed:unknown,started:(v:any)=>void){downloads.push(row);started({queryId:state.queryId,cancel:()=>{}});const kind=scenarios[index];if(kind==='success'){state.delivery='uncertain';return {...audio,target:state.expectedTarget};}if(kind.startsWith('conflict-')){state.error='conflict';state.delivery=kind==='conflict-before'?'not-dispatched':kind==='conflict-after'?'acknowledged':'uncertain';}if(kind==='large')state.error='file-too-large';if(kind==='invalid')state.error='file-invalid';if(kind==='wrong-query')state.queryId='foreign';if(kind==='mismatch')state.rows=[{kind:'audio',rowRef:'different',correlation:'reply',title:'Song remix',performer:'Artist',durationSeconds:60,mimeType:'audio/wav',bytes:1}];return null;}} as unknown as TelegramSessionClient;
+ const client={botsSnapshot:()=>({revision:4}),searchSnapshot:()=>({...state}),captureBotsCurrent:()=>()=>valid,captureSearchActionCurrent:()=>()=>valid,captureSearchCancel:()=>undefined,subscribeSearch:()=>()=>{},searchBot(input:any,_allowed:unknown,started:(v:any)=>void){index++;searches.push(input.providerRef);targets.push(input.target.artist);const kind=scenarios[index];state={...state,queryId:`q${index}`,providerRef:input.providerRef,expectedTarget:input.target,delivery:'acknowledged',error:null,rows:kind==='empty'?[]:[{kind:'option',rowRef:`row${index}`,correlation:'reply',label:`${input.target.title} — ${input.target.artist}`} ]};if(kind==='wrong-provider')state.providerRef='foreign';if(kind==='wrong-target')state.expectedTarget={...target,title:'Other'};if(kind==='busy'||kind==='network'||kind==='session-expired'||kind==='identity-changed')state.error=kind;if(kind==='timeout'||kind==='unsupported')state.error=kind;if(kind==='rate-limit'){state.error='rate-limit';state.retryBlocked=true;}if(kind==='uncertain')state.delivery='uncertain';if(kind==='revoked')valid=false;started({queryId:state.queryId,cancel:()=>{}});},async downloadBot(row:string,_allowed:unknown,started:(v:any)=>void){downloads.push(row);started({queryId:state.queryId,cancel:()=>{}});const kind=scenarios[index];if(kind==='success'){state.delivery='uncertain';return {...audio,target:state.expectedTarget};}if(kind.startsWith('conflict-')){state.error='conflict';state.delivery=kind==='conflict-before'?'not-dispatched':kind==='conflict-after'?'acknowledged':'uncertain';}if(kind==='large')state.error='file-too-large';if(kind==='invalid')state.error='file-invalid';if(kind==='wrong-query')state.queryId='foreign';if(kind==='mismatch')state.rows=[{kind:'audio',rowRef:'different',correlation:'reply',title:'Song remix',performer:'Artist',durationSeconds:60,mimeType:'audio/wav',bytes:1}];return null;}} as unknown as TelegramSessionClient;
  return {client,searches,downloads,targets,revoke:()=>{valid=false;}};
 }
 async function run(scenarios:Scenario[]){const f=fixture(scenarios),abort=new AbortController();const result=await acquireFromOrderedBots({client:f.client,providers,revision:4,target,signal:abort.signal,current:()=>true,networkCurrent:f.client.captureBotsCurrent(),progress:()=>{}});return {...f,result};}
@@ -409,8 +409,8 @@ test('v83 U3: refusal before admission retries the same row on the retained menu
  assert.deepEqual(refs,['row0','row0']);
 });
 
-test('v83 U4: two metadata rejections in one song count as one health failure',async()=>{
- const f=fixture(['success','success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
+test('T53-U2: metadata rejections fall back per song while Bot 1 stays first',async()=>{
+ const f=fixture(['success','success','success','success','success']),snapshot=f.client.searchSnapshot.bind(f.client);
  f.client.searchSnapshot=()=>{
   const state=snapshot(),first=state.rows[0];
   return {...state,expiresAt:Date.now()+30_000,rows:first&&state.providerRef==='one'?[first,{...first,rowRef:'alternate'}]:state.rows};
@@ -420,12 +420,13 @@ test('v83 U4: two metadata rejections in one song count as one health failure',a
   return {...audio,target:snapshot().expectedTarget!};
  };
  let rejected=0;
- assert.equal((await acquireSingle(f.client,async()=>{
-  if(f.searches.at(-1)!=='one')return 'saved';
-  rejected++;return 'import-tag-mismatch';
- })).state,'audio');
- assert.equal(rejected,2);
- assert.deepEqual(f.searches,['one','two']);
- assert.equal((await acquireSingle(f.client,undefined,{...target,album:'Another album'})).state,'audio');
- assert.deepEqual(f.searches,['one','two','one']);
+ for(const [i,title] of ['Song','Another song'].entries()){
+  assert.equal((await acquireSingle(f.client,async()=>{
+   if(f.searches.at(-1)!=='one')return 'saved';
+   rejected++;return 'import-tag-mismatch';
+  },{...target,title})).state,'audio');
+  assert.equal(rejected,2*(i+1));
+ }
+ assert.equal((await acquireSingle(f.client,undefined,{...target,title:'Third song'})).state,'audio');
+ assert.deepEqual(f.searches,['one','two','one','two','one']);
 });

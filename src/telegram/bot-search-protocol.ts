@@ -2,7 +2,7 @@ import {parseNetworkTiming,type NetworkTiming} from '../diagnostics/download-tim
 import {isBotDownloadMime} from './bot-download-bytes';
 import {AUDIO_FILE_MAX_BYTES} from '../storage/audio-limits';
 import {dataArray,dataRecord,isUuid,parseAccountBinding,utf8Bytes,type AccountBinding} from './sources-protocol';
-import {botDurationToleranceSeconds,isAlbumVersionAlias,recordingTitleCandidate,recordingTitleEvidenceMatches,collaboratorRecordingMatch} from '../library/recording-title';
+import {botDurationToleranceSeconds,isAlbumVersionAlias,isPureRemasterAlias,recordingTitleCandidate,recordingTitleEvidenceMatches,collaboratorRecordingMatch} from '../library/recording-title';
 export const BOT_SEARCH_BOUNDS=Object.freeze({queryPoints:160,rows:20,keyboardRows:64,candidateRows:128,rawBytes:65536,dtoBytes:32768,timeoutMs:15000,pollMs:1000,reads:19,downloadReads:63,requestIds:256,settlementMs:2000,resultTtlMs:120000,downloadResolveMs:120000,callbackBudgetMs:65000});
 // Compared with immediate + 1 s polling, the warm-up adds at most three
 // history reads. The 15 s command deadline and ~59 s callback window remain.
@@ -139,7 +139,7 @@ export const musicIdentityText=(s:string)=>s.normalize('NFKD').replace(/\p{M}/gu
  * positive catalogue duration; the importer must verify the actual duration. */
 export function canCheckBotDurationFromFile(row:Extract<BotSearchRow,{kind:'audio'}>,target:BotSearchTarget):boolean {
  return row.durationSeconds===0&&target.durationSeconds!==null&&target.durationSeconds>0&&!!row.title&&!!target.artist&&!!row.performer&&(
-  musicIdentityText(row.title)===musicIdentityText(target.title)&&musicIdentityText(row.performer)===musicIdentityText(target.artist)||
+  recordingTitleCandidate(row.title,target.title,null,target.durationSeconds)&&musicIdentityText(row.performer)===musicIdentityText(target.artist)||
   collaboratorRecordingMatch(row.title,row.performer,target.title,target.artist,null,target.durationSeconds)
  );
 }
@@ -164,11 +164,13 @@ export function botAudioMismatchFields(row:Extract<BotSearchRow,{kind:'audio'}>,
 const optionNumber=/^\s*(?:#\d{1,3}\s+|\d{1,3}\s*[.)]\s*)/u;
 const leadingDuration=/^\s*•\s*(\d{1,2}):([0-5]\d)\s*•\s*/u;
 const optionDuration=/\s*(?:\((\d{1,2}):([0-5]\d)\)|\[(\d{1,2}):([0-5]\d)\])\s*$/u;
-const matchesOptionLabel=(label:string,target:BotSearchTarget,artist:string,allowCollaborators=true)=>label.split(/\s+[–—−-]\s+/u).some((_,i,parts)=>{
+const matchesOptionLabel=(label:string,target:BotSearchTarget,artist:string,allowCollaborators=true,allowRemaster=true)=>label.split(/\s+[–—−-]\s+/u).some((_,i,parts)=>{
  if(i>=parts.length-1)return false;
  const left=parts.slice(0,i+1).join(' - '),right=parts.slice(i+1).join(' - ');
- return recordingTitleCandidate(left,target.title,target.album,target.durationSeconds)&&musicIdentityText(right)===artist||
-  musicIdentityText(left)===artist&&recordingTitleCandidate(right,target.title,target.album,target.durationSeconds)||
+ const titleMatches=(title:string)=>recordingTitleCandidate(title,target.title,target.album,target.durationSeconds)&&
+  (allowRemaster||!isPureRemasterAlias(title,target.title));
+ return titleMatches(left)&&musicIdentityText(right)===artist||
+  musicIdentityText(left)===artist&&titleMatches(right)||
   allowCollaborators&&!!target.artist&&(collaboratorRecordingMatch(left,right,target.title,target.artist,target.album,target.durationSeconds)||collaboratorRecordingMatch(right,left,target.title,target.artist,target.album,target.durationSeconds));
  });
 
@@ -188,15 +190,22 @@ export function matchingSongRows(rows:readonly BotSearchRow[],target:BotSearchTa
    const fileCheck=canCheckBotDurationFromFile(row,target);
    const delta=target.durationSeconds===null||fileCheck?0:Math.abs(target.durationSeconds-row.durationSeconds);
    const tolerance=audioDurationTolerance(row.title,target);
-   return delta<=tolerance?(fileCheck?2500:exact?4000:3950)-Math.round(delta*10)+correlation:0;
+   const remaster=isPureRemasterAlias(row.title,target.title);
+   // Literal options also outrank remastered audio, even at the duration limit.
+   const quality=remaster?(fileCheck?1600:1850):fileCheck?2500:exact?4000:3950;
+   return delta<=tolerance?quality-Math.round(delta*10)+correlation:0;
   }
   if(row.kind!=='option')return 0;
-  if(matchesOptionLabel(row.label,target,artist,false))return 2000+correlation;
-  if(matchesOptionLabel(row.label,target,artist))return 1800+correlation;
+  if(matchesOptionLabel(row.label,target,artist,false,false))return 2000+correlation;
+  const rawRemaster=matchesOptionLabel(row.label,target,artist,false);
+  if(!rawRemaster&&matchesOptionLabel(row.label,target,artist))return 1800+correlation;
   // Numbered results and an optional displayed duration are formatting only.
   // Do not strip live/remix/cover/version text or words from the performer.
   const clean=row.label.replace(leadingDuration,'').replace(optionNumber,'').replace(/\s*[[(]\d{1,2}:[0-5]\d[)\]]\s*$/u,'');
-  return matchesOptionLabel(clean,target,artist,false)?1900+correlation:matchesOptionLabel(clean,target,artist)?1700+correlation:0;
+  if(matchesOptionLabel(clean,target,artist,false,false))return 1900+correlation;
+  if(rawRemaster)return 1500+correlation;
+  if(matchesOptionLabel(clean,target,artist,false))return 1400+correlation;
+  return matchesOptionLabel(clean,target,artist)?1700+correlation:0;
  };
  return rows.map((row,index)=>({row,index,score:score(row)})).filter(v=>v.score>0)
   .sort((a,b)=>b.score-a.score||a.index-b.index).map(v=>v.row);

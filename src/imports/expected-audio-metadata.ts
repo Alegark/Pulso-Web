@@ -1,5 +1,5 @@
 import {musicIdentityText} from '../telegram/bot-search-protocol';
-import {botDurationToleranceSeconds,isAlbumVersionAlias,recordingTitleEvidenceMatches,recordingTitlesEquivalent,collaboratorRecordingMatch} from '../library/recording-title';
+import {botDurationToleranceSeconds,isAlbumVersionAlias,isPureRemasterAlias,recordingTitleEvidenceMatches,recordingTitlesEquivalent,collaboratorRecordingMatch} from '../library/recording-title';
 /** Compatibility of declared file tags, never acoustic identity. */
 export interface ExpectedAudioMetadata {sha256:string;title:string;artist:string|null;recordingTitle?:string;album?:string;durationSeconds?:number}
 const normalized=musicIdentityText;
@@ -13,7 +13,7 @@ export function expectedAudioDurationMismatch(expected:Pick<ExpectedAudioMetadat
 }
 /** Accept only a complete title and full performer credit, with a verified
  * bot row supplying the expected duration and the parser supplying the actual. */
-export function verifiedCompoundAudioTitle(title:string|undefined,expected:Omit<ExpectedAudioMetadata,'sha256'>,actual:number|undefined):boolean {
+export function verifiedCompoundAudioTitle(title:string|undefined,expected:Pick<ExpectedAudioMetadata,'title'|'artist'|'recordingTitle'|'durationSeconds'>,actual:number|undefined):boolean {
  if(!title||!expected.artist||expected.durationSeconds===undefined||expectedAudioDurationMismatch(expected,actual)||
   expected.recordingTitle!==undefined&&normalized(expected.recordingTitle)!==normalized(expected.title))return false;
  const parts=title.split(/\s+[–—-]\s+/u),song=normalized(expected.title),artist=normalized(expected.artist);
@@ -23,13 +23,19 @@ export function verifiedCompoundAudioTitle(title:string|undefined,expected:Omit<
   return left===artist&&right===song||left===song&&right===artist;
  });
 }
-export function expectedAudioTagMismatch(tags:{title?:string;artist?:string;artists?:readonly string[];album?:string},expected:{title:string;artist:string|null;recordingTitle?:string;album?:string;durationSeconds?:number},durationSeconds?:number):'title'|'artist'|null {
+export function expectedAudioTagMismatch(tags:{title?:string;artist?:string;artists?:readonly string[];album?:string},expected:{title:string;artist:string|null;recordingTitle?:string;album?:string|null;durationSeconds?:number},durationSeconds?:number):'title'|'artist'|null {
  if((expected.recordingTitle===undefined||recordingTitleEvidenceMatches(expected.recordingTitle,expected.title,expected.album,expected.durationSeconds))&&tags.title&&tags.artist&&expected.artist&&expected.durationSeconds!==undefined&&!expectedAudioDurationMismatch(expected,durationSeconds)&&collaboratorRecordingMatch(tags.title,tags.artist,expected.title,expected.artist,expected.album,expected.durationSeconds)){
   const sameRecordingWithCredits=collaboratorRecordingMatch(tags.title,tags.artist,expected.title,expected.artist,null,expected.durationSeconds);
   if(sameRecordingWithCredits||Math.abs(durationSeconds!-expected.durationSeconds)<=botDurationToleranceSeconds(expected.durationSeconds,true))return null;
  }
- const contextual=expected.recordingTitle!==undefined&&expected.album!==undefined&&expected.durationSeconds!==undefined;
- if(!contextual&&(expected.recordingTitle!==undefined||expected.album!==undefined))return 'title';
+ if(tags.title&&isPureRemasterAlias(tags.title,expected.title)&&
+  (expected.recordingTitle===undefined||normalized(expected.recordingTitle)===normalized(expected.title)||isPureRemasterAlias(expected.recordingTitle,expected.title))&&
+  recordingTitlesEquivalent(tags.title,expected.title,{actualAlbum:tags.album,expectedAlbum:expected.album,actualDurationSeconds:durationSeconds,expectedDurationSeconds:expected.durationSeconds})){
+  const declared=[...(tags.artists??[]),...(tags.artist?[tags.artist]:[])].filter(value=>value.trim());
+  return expected.artist&&declared.length&&declared.every(value=>normalized(value)===normalized(expected.artist!))?null:'artist';
+ }
+ const contextual=expected.recordingTitle!==undefined&&expected.album!=null&&expected.durationSeconds!==undefined;
+ if(!contextual&&(expected.recordingTitle!==undefined||expected.album!=null))return 'title';
  if(verifiedCompoundAudioTitle(tags.title,expected,durationSeconds))return null;
  const recordingAlias=contextual&&normalized(expected.recordingTitle!)!==normalized(expected.title);
  const tagAlias=!!tags.title&&normalized(tags.title)!==normalized(expected.title);

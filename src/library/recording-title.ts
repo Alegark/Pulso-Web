@@ -8,10 +8,23 @@ const albumVersion=/\s+\(album version\)$/iu;
 const validDuration=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>0&&v<=86400;
 const fullText=(s:string)=>s.normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('es');
 const validAlbum=(v:unknown):v is string=>typeof v==='string'&&!!v.trim();
+const remasterMarker=String.raw`(?:(?:19|20)\d{2}\s+)?remaster(?:ed)?(?:\s+(?:19|20)\d{2})?`;
+const pureRemasterSuffix=new RegExp(String.raw`(?:\s*\(${remasterMarker}\)|\s*\[${remasterMarker}\]|\s+[–—−-]\s+${remasterMarker})\s*$`,'iu');
+export function stripPureRemasterSuffix(title:string):string {
+ return title.replace(pureRemasterSuffix,'');
+}
+
+export function isPureRemasterAlias(actual:string,expected:string):boolean {
+ if(musicIdentityText(actual)===musicIdentityText(expected))return false;
+ const base=musicIdentityText(stripPureRemasterSuffix(actual));
+ return !!base&&base===musicIdentityText(stripPureRemasterSuffix(expected));
+}
+
 /** Equality retains existing title normalization. Alias requires only the exact terminal edition marker. */
 export function recordingTitleCandidate(actual:string,expected:string,expectedAlbum:string|null|undefined,expectedDuration:number|null|undefined):boolean {
  if(!actual.trim()||!expected.trim())return false;
  if(musicIdentityText(actual)===musicIdentityText(expected))return true;
+ if(isPureRemasterAlias(actual,expected))return true;
  if(!validAlbum(expectedAlbum)||!validDuration(expectedDuration))return false;
  const left=albumVersion.test(actual),right=albumVersion.test(expected);if(left===right)return false;
  const baseLeft=left?actual.replace(albumVersion,''):actual,baseRight=right?expected.replace(albumVersion,''):expected;
@@ -20,6 +33,10 @@ export function recordingTitleCandidate(actual:string,expected:string,expectedAl
 export function recordingTitlesEquivalent(actual:string,expected:string,context:{actualAlbum:string|null|undefined;expectedAlbum:string|null|undefined;actualDurationSeconds:number|null|undefined;expectedDurationSeconds:number|null|undefined}):boolean {
  if(!actual.trim()||!expected.trim())return false;
  if(musicIdentityText(actual)===musicIdentityText(expected))return true;
+ if(isPureRemasterAlias(actual,expected)){
+  return validDuration(context.actualDurationSeconds)&&validDuration(context.expectedDurationSeconds)&&
+   Math.abs(context.actualDurationSeconds-context.expectedDurationSeconds)<=botDurationToleranceSeconds(context.expectedDurationSeconds);
+ }
  return recordingTitleCandidate(actual,expected,context.expectedAlbum,context.expectedDurationSeconds)&&validAlbum(context.actualAlbum)&&validAlbum(context.expectedAlbum)&&fullText(context.actualAlbum)===fullText(context.expectedAlbum)&&validDuration(context.actualDurationSeconds)&&validDuration(context.expectedDurationSeconds)&&Math.abs(context.actualDurationSeconds-context.expectedDurationSeconds)<=botDurationToleranceSeconds(context.expectedDurationSeconds,true);
 }
 
