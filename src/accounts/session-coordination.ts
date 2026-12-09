@@ -9,6 +9,15 @@ export function offlineAccountCache(store:Store,now=Date.now){
   read():AccountUser|null{try{const raw=store.getItem(cacheKey);if(!raw||raw.length>2048)return null;const value=JSON.parse(raw),u=value.user;if(value.version!==1||!Number.isFinite(value.until)||value.until<=now()||value.until>now()+7*86400000||!u||typeof u.id!=='string'||!u.id||u.id.length>100||typeof u.name!=='string'||u.name.length>200||typeof u.email!=='string'||u.email.length>254||typeof u.verified!=='boolean')return null;return {id:u.id,name:u.name,email:u.email,verified:u.verified,expiresAt:value.until};}catch{return null;}},
  };
 }
+const ownerKey='pulso-account:local-owner:v1';
+/** Who owns the library already on this device. Public profile only (id and name): never an e-mail, a token or a session. */
+export function localOwnerRecord(store:Store){
+ return {
+  read():{id:string;name:string}|null{try{const raw=store.getItem(ownerKey);if(!raw||raw.length>512)return null;const v=JSON.parse(raw);if(!v||v.version!==1||typeof v.id!=='string'||!v.id||v.id.length>100||typeof v.name!=='string'||v.name.length>200)return null;return {id:v.id,name:v.name};}catch{return null;}},
+  save(owner:{id:string;name:string}){try{store.setItem(ownerKey,JSON.stringify({version:1,id:owner.id,name:owner.name}));}catch{/* Browser storage may be unavailable. */}},
+  clear(){try{store.removeItem(ownerKey);}catch{/* Browser storage may be unavailable. */}},
+ };
+}
 export function accountNotice(value:unknown):value is {version:1;type:'changed';source:string}{
  if(!value||typeof value!=='object'||Array.isArray(value))return false;
  const v=value as Record<string,unknown>;return Object.keys(v).length===3&&v.version===1&&v.type==='changed'&&typeof v.source==='string'&&v.source.length>0&&v.source.length<=100;
