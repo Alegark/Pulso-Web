@@ -48,3 +48,18 @@ Base = `711e9fe` (con módulos/exportaciones mínimas añadidas solo para poder 
 
 - El navegador no tiene interfaz de importación de audio local: la coincidencia con una importación se simula reteniendo `WRITER_LOCK`, el mismo bloqueo que retiene cada importación.
 - La prueba en vivo contra Cloudflare con Telegram real no aplica: no se tocan bots, descargas ni reproducción.
+
+## Segunda ronda (revisión independiente de v89)
+
+Base `ba8ff62` → head `62dc729` (más el commit de pruebas de textos). Cada prueba falla en la base y pasa en head.
+
+| ID | Nivel | Hallazgo y arreglo | Base → head |
+|---|---|---|---|
+| `T54-R2-A3` | Navegador `check-playlist-resume-main.mjs` (modo `autoheal`, Chromium + WebKit) | **ALTO.** `requestPersistenceOnce` se llamaba en `import-file.ts`, que corre en el Web Worker de importación, donde no existen `StorageManager.persist` ni `localStorage`: salía siempre con `skipped`. Se quita esa llamada y se hace en `captureBotAudioImport` (hilo principal) tras una importación confirmada. Espía de `persist`: 1 llamada, justo tras la primera descarga guardada, y ninguna tras las otras tres | FALLA (`[]`) → PASA |
+| `T54-R2-A4` | Navegador `playlist-detail-cases.mjs` (ambos motores) | Con «Clara» guardado, `MutationObserver` instalado antes de cargar: `data-theme` y `theme-color` nunca pasan a oscuro. Estado inicial de `theme` leído de lo que aplicó `theme-boot.js` | FALLA (`theme:dark`, `color:#000000`) → PASA |
+| `T54-R2-A2` | Unitaria `shell-updates.test.ts` | La lectura de la caché conserva 2000 ms aunque la espera de red sea 1500 ms (caché de 1,7 s) | FALLA → PASA |
+| `T54-R2-A1` | Unitaria `v82-local-first-sync.test.ts` | Tras un primer 401 silencioso (`idle`), `sessionConfirmed()` reintenta enseguida | FALLA → PASA |
+
+### Desviación en A3
+
+El encargo pedía llamar solo en la rama `libraryMode!=='cache'`. En la aplicación todas las descargas de bots (canciones, playlists, álbumes) se guardan con `libraryMode:'cache'` (`main.tsx`, `captureBotAudioImport('cache',…)`), de modo que esa rama nunca se ejecuta con descargas reales. La solicitud, que ya es única por dispositivo, se hace tras cualquier importación confirmada. Las importaciones de archivos locales no existen en el hilo principal (el lote local verifica, no importa).
