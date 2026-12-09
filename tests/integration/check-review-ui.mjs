@@ -151,7 +151,7 @@ try{
      assert.equal(await button(tools,'Añadir selección al final (3)').isVisible(),true);
      await prepare.click();await notice.filter({hasText:/Cola lista y pausada/}).waitFor({state:'attached'});
      assert.equal(await settings.isVisible(),false);
-     const expand=button(page,'Abrir reproductor desde minirreproductor');
+     const expand=button(page,'Ampliar reproductor');
      assert.equal(await page.locator('.mini-player .shell-notice').count(),0);
      assert.equal(await page.locator('.mini-player').getByRole('button',{name:'Cerrar aviso'}).count(),0);
      stage='menús por fila';
@@ -226,7 +226,7 @@ try{
      await page.locator('.mini-player__title').getByText('Audio de prueba 3',{exact:true}).waitFor();
      await expand.click();await button(player,'Cola').click();
      await page.evaluate(()=>{window.reviewCloseOnClear=true;});
-     await button(player,'Vaciar cola').click();
+     page.once('dialog',dialog=>dialog.accept());await button(player,'Vaciar cola').click();
      await back();await button(player,'Cola').waitFor();await back();await player.waitFor({state:'hidden'});
      const retry=button(page,'Reintentar apertura');await retry.click();
      await retry.waitFor({state:'hidden'});

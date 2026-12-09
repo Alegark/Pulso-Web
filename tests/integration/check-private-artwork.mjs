@@ -110,8 +110,8 @@ try{
  await navigation.getByRole('button',{name:'Biblioteca',exact:true}).click();assert.equal(await page.getByLabel('Solo copias presentes',{exact:true}).isChecked(),true);
  assert.equal(await page.evaluate(()=>window.pulsoPrivate.audio[0].src),shellSource);
  assert.equal(await page.evaluate(()=>!window.pulsoPrivate.audio[0].paused),true);
- await page.getByRole('button',{name:'Pausar desde minirreproductor',exact:true}).click();await page.waitForFunction(()=>window.pulsoPrivate.audio[0].paused);
- await page.getByRole('button',{name:'Reproducir desde minirreproductor',exact:true}).click();await page.waitForFunction(()=>!window.pulsoPrivate.audio[0].paused);
+ await page.locator('.mini-player').getByRole('button',{name:'Pausar',exact:true}).click();await page.waitForFunction(()=>window.pulsoPrivate.audio[0].paused);
+ await page.locator('.mini-player').getByRole('button',{name:'Reproducir',exact:true}).click();await page.waitForFunction(()=>!window.pulsoPrivate.audio[0].paused);
  assert.equal(await page.evaluate(()=>window.pulsoPrivate.audio.length===1&&window.pulsoPrivate.audio[0].src),shellSource);
  // Local-copy checks use only the synthetic import above; no persistence grant
  // is requested during this private smoke. Browser-specific persistence tests

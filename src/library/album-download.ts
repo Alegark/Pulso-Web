@@ -1,3 +1,4 @@
+import {savedProgressText} from './plural';
 import type {AlbumDetail} from './album-catalog';
 import type {CatalogId} from './catalog-id';
 import {acquireAlbum,albumTrackChoice,type AlbumRow,type AlbumProgress} from './album-acquisition';
@@ -30,7 +31,7 @@ export async function runAlbumDownload(p:{
  attempt:SongPlaybackAttempt;client:TelegramSessionClient|null;revision:number|undefined;provider:string|null;
  providers:readonly OrderedProvider[];management:(id:string)=>SongManagement|null;
  saveAlbum?:(detail:AlbumDetail,current:()=>boolean,failure:SavedAlbumFailures)=>Promise<SaveAlbumResult>;
- queued?:boolean;
+ queued?:boolean;explicitRetry?:boolean;recoverPendingCacheDownloads?:(signal:AbortSignal)=>Promise<boolean>;
 }):Promise<CollectionDownloadOutcome>{
  const {detail,attempt,client,revision,coordinator}=p;
  await abortPrefetchFlight(coordinator);
@@ -48,22 +49,40 @@ export async function runAlbumDownload(p:{
   detail.tracks.map(()=>({state:'unattempted',trackId:null,confirmed:false,message:''}));
  const titles=detail.tracks.map(track=>track.title);
  coordinator.notice={title,titles,progress:{rows,message:'Comprobando copias…'}};
- coordinator.active=run;coordinator.running=true;notifyAlbumDownload(coordinator);
+ coordinator.active=run;coordinator.running=true;
+ let boundSession:(()=>boolean)|null=null;
+ let unsubscribe:(()=>void)|undefined;
+ try{
+ notifyAlbumDownload(coordinator);
  const accountCurrent=p.queued?client?.captureDownloadAccountCurrent?.():null;
- const boundSession=!p.queued&&client?.snapshot().phase==='connected'?client.captureBotsCurrent():null;
+ boundSession=!p.queued&&client?.snapshot().phase==='connected'?client.captureBotsCurrent():null;
  const current=()=>coordinator.active===run&&attempt.current()&&accountCurrent?.()!==false&&(!boundSession||boundSession()&&(revision===undefined||client!.botsSnapshot().revision===revision));
- const unsubscribe=client?.subscribeSearch(()=>{
+ unsubscribe=client?.subscribeSearch(()=>{
   let valid=false;try{valid=current();}catch{/* Revoked authority. */}
   if(!valid)abort.abort();
  });
- try{
+  if(client?.snapshot().phase==='connected'&&current()){
+   const search=client.searchSnapshot();
+   if(!search.pending&&!search.cancelling&&search.error==='uncertain'&&!search.retryBlocked&&(search.retryAt===null||search.retryAt<=Date.now())){
+    client.clearSearch(client.captureSearchActionCurrent());
+   }
+  }
+  const explicit=!p.queued||p.explicitRetry;
+  const canRetry=explicit&&current()&&!abort.signal.aborted&&
+   (!p.recoverPendingCacheDownloads||await p.recoverPendingCacheDownloads(abort.signal));
+  if(canRetry&&current()&&!abort.signal.aborted){
+   detail.tracks.forEach((track,index)=>{
+    coordinator.uncertainTracks.delete(track.trackId);
+    if(rows[index].state==='uncertain')rows[index]={state:'unattempted',trackId:null,confirmed:false,message:''};
+   });
+  }
   const outcome=await acquireAlbum({detail,attempt,client,provider:p.provider,providers:p.providers.map(row=>({...row})),revision,management:p.management,interruptOnTelegram:p.queued,
    signal:abort.signal,current,rows,remoteClock:coordinator.remoteClock,uncertainTracks:coordinator.uncertainTracks,update:value=>{
     if(coordinator.active!==run)return;
     rows=value.rows;
     coordinator.rows.set(editionId,{key,rows:rows.map(row=>({...row})),message:value.message});
     coordinator.notice={title,titles,progress:value};notifyAlbumDownload(coordinator);
-    downloadNotifications.notify('album',run,title,`${rows.filter(row=>row.confirmed).length} de ${rows.length} canciones guardadas`,false,current);
+    downloadNotifications.notify('album',run,title,savedProgressText(rows.filter(row=>row.confirmed).length,rows.length),false,current);
    }});
   if(outcome==='completed'&&!abort.signal.aborted&&p.saved&&p.saveAlbum&&current()){
    const failures=new Set(p.saved.failedTracks);
@@ -79,12 +98,16 @@ export async function runAlbumDownload(p:{
   if(cancelled)return 'cancelled-by-user';
   throw error;
  }finally{
-  unsubscribe?.();
-  if(coordinator.active===run){
-   const confirmed=rows.filter(row=>row.confirmed).length;
-   downloadNotifications.notify('album',run,title,confirmed===detail.tracks.length?'Álbum guardado.':`Descarga detenida: ${confirmed} de ${detail.tracks.length} canciones guardadas.`,true,()=>attempt.current()&&(!coordinator.active||coordinator.active===run)&&(!boundSession||boundSession()));
-   coordinator.active=undefined;coordinator.running=false;
-   notifyAlbumDownload(coordinator);
+  try{unsubscribe?.();}finally{
+   if(coordinator.active===run){
+    try{
+     const confirmed=rows.filter(row=>row.confirmed).length;
+     downloadNotifications.notify('album',run,title,confirmed===detail.tracks.length?'Álbum guardado.':`Descarga detenida: ${savedProgressText(confirmed,detail.tracks.length)}.`,true,()=>attempt.current()&&(!coordinator.active||coordinator.active===run)&&(!boundSession||boundSession()));
+    }finally{
+     coordinator.active=undefined;coordinator.running=false;
+     notifyAlbumDownload(coordinator);
+    }
+   }
   }
  }
 }

@@ -199,7 +199,7 @@ function installProbe(){
   if(event.target.closest('.collection-track-main')&&probe.started===null)probe.started=performance.now();
  },{capture:true});
 }
-const trackButton=(page,index)=>page.getByRole('button',{name:`Escuchar ${title(index)}`,exact:true});
+const trackButton=(page,index)=>page.getByRole('button',{name:`Escuchar ${title(index)}`});
 const waitPlaying=(page,count=1,timeout=30000)=>page.waitForFunction(n=>window.t27.playing.length>=n,count,{timeout});
 const playing=page=>page.evaluate(()=>window.t27.playing);
 async function nextTrack(page){
@@ -207,7 +207,7 @@ async function nextTrack(page){
   if(!window.t27.actions.nexttrack)return false;
   window.t27.actions.nexttrack();return true;
  }))return 'media-session';
- await page.getByRole('button',{name:'Abrir reproductor desde minirreproductor'}).click();
+ await page.locator('.mini-player').getByRole('button',{name:'Ampliar reproductor',exact:true}).click();
  await page.getByRole('button',{name:'Siguiente canción'}).click();
  await page.getByRole('button',{name:'Cerrar reproductor'}).click();
  return 'player';

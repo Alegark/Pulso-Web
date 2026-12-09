@@ -66,7 +66,7 @@ async function restore(page,origin,mode){
 }
 
 async function openPlayer(page){
- await page.getByRole('button',{name:'Abrir reproductor desde minirreproductor'}).click();
+ await page.locator('.mini-player').getByRole('button',{name:'Ampliar reproductor',exact:true}).click();
  const surface=page.getByRole('dialog',{name:'Reproductor',exact:true});
  await surface.getByRole('heading',{name:restoredTitle,exact:true}).waitFor();
  return surface;

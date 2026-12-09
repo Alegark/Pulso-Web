@@ -204,19 +204,17 @@ test('Las pistas en caché compartidas entre álbumes guardados permanecen prote
  assert.deepEqual(exclusive.selected.coverTrackIds,[id]);
 });
 
-test('Al superar la cota de alias se descarta la lectura completa y no se resuelve por etiquetas',async()=>{
+test('Un fallo real al leer alias conserva el resultado desconocido',async()=>{
  const previous=Object.getOwnPropertyDescriptor(globalThis,'IDBKeyRange');
  Object.defineProperty(globalThis,'IDBKeyRange',{configurable:true,value:{bound:()=>({})}});
  try{
-  const response=(count:number,values:unknown[])=>{
-   assert.equal(count,2001);
-   const request={result:values,onsuccess:null as (()=>void)|null};
-   queueMicrotask(()=>request.onsuccess?.());
+  const error=Error('synthetic cursor failure');
+  const store={openCursor(){
+   const request={error,onerror:null as (()=>void)|null};
+   queueMicrotask(()=>request.onerror?.());
    return request;
-  };
-  const rows=Array.from({length:2001},(_,index)=>index);
-  const store={getAllKeys:(_:unknown,count:number)=>response(count,rows),getAll:(_:unknown,count:number)=>response(count,rows)} as unknown as IDBObjectStore;
-  await assert.rejects(readSongAliasesFrom(store),/song-alias-limit/);
+  }} as unknown as IDBObjectStore;
+  await assert.rejects(readSongAliasesFrom(store),error);
   const choice={id:'itunes:42:1:1:81',source:'itunes' as const,title:'Pista 1',artist:'Artista',album:'Álbum',duration:45};
   assert.equal(createSongResolver([local(1)],null)(choice),null);
  }finally{

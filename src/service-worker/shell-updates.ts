@@ -21,32 +21,51 @@ export async function cachedAppDocument(cache:Cache,path:string,documents:readon
 function shellRecoveryDocument():Response{
  return new Response('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>Abrir Pulso</title><main><h1>No se pudo abrir Pulso</h1><p>No se pudo cargar la aplicación y su copia local no está disponible. Comprueba la conexión y vuelve a intentarlo.</p><p>Este intento no ha borrado tu sesión ni tus descargas.</p><p><a href="/">Volver a intentar abrir Pulso</a></p></main></html>',{status:503,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}});
 }
-async function cachedDocumentWithin(cached:()=>Promise<Response|undefined>,timeoutMs:number):Promise<Response|undefined>{
+export const SHELL_CACHE_WAIT_MS=2000;
+async function cachedDocumentWithin(cached:()=>Promise<Response|undefined>,waitMs:number=SHELL_CACHE_WAIT_MS):Promise<Response|undefined>{
  let expired=false,timer:ReturnType<typeof setTimeout>|undefined;
  const pending=Promise.resolve().then(cached).then(response=>{if(expired&&response)void response.body?.cancel().catch(()=>{});return response;},()=>undefined);
- try{return await Promise.race([pending,new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),Math.max(1,Math.min(timeoutMs,2000)));})]);}
+ try{return await Promise.race([pending,new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),Math.max(1,waitMs));})]);}
  finally{expired=true;clearTimeout(timer);}
 }
+
+/** With poor coverage the saved document is better than a long wait. Good networks answer well within this. */
+export const SHELL_NETWORK_WAIT_MS=1500;
 
 /** All known app entry URLs open the current root document. Fetch it as a
  * same-origin GET, without inheriting navigation's manual redirect mode or
  * following another host. The caller's address is preserved by respondWith. */
-export async function freshShellDocument(request:Request,cached:()=>Promise<Response|undefined>,fetcher:typeof fetch=fetch,timeoutMs=5000):Promise<Response>{
+export async function freshShellDocument(request:Request,cached:()=>Promise<Response|undefined>,fetcher:typeof fetch=fetch,timeoutMs=SHELL_NETWORK_WAIT_MS,online:()=>boolean=()=>typeof navigator==='undefined'||navigator.onLine!==false):Promise<Response>{
  const controller=new AbortController(),abort=()=>controller.abort();
  let rejectStop!:(error:Error)=>void;const stopped=new Promise<never>((_,reject)=>{rejectStop=reject;});
  const onStop=()=>rejectStop(new DOMException('Consulta cancelada.','AbortError'));
  controller.signal.addEventListener('abort',onStop,{once:true});
  request.signal.addEventListener('abort',abort,{once:true});if(request.signal.aborted)abort();
  const timer=setTimeout(abort,timeoutMs);
- const network=Promise.resolve().then(()=>fetcher(new URL('/',request.url).href,{method:'GET',mode:'same-origin',credentials:'same-origin',headers:{Accept:'text/html'},referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:controller.signal})).then(response=>{
+ const network=Promise.resolve().then(()=>{if(!online())throw Error('shell-offline');return fetcher(new URL('/',request.url).href,{method:'GET',mode:'same-origin',credentials:'same-origin',headers:{Accept:'text/html'},referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:controller.signal});}).then(async response=>{
   if(controller.signal.aborted){void response.body?.cancel().catch(()=>{});throw new DOMException('Consulta cancelada.','AbortError');}
   if(!response.ok||!response.headers.get('content-type')?.startsWith('text/html')||response.url&&new URL(response.url).origin!==new URL(request.url).origin){void response.body?.cancel().catch(()=>{});throw Error('shell-network');}
-  return cachedShellResponse(response);
+  const headers=new Headers(response.headers);
+  headers.delete("content-encoding");headers.delete("content-length");
+  const reader=response.body?.getReader();
+  if(!reader)return new Response(null,{status:response.status,statusText:response.statusText,headers});
+  const cancel=()=>{void reader.cancel().catch(()=>{});};
+  controller.signal.addEventListener('abort',cancel,{once:true});
+  try{
+   const chunks:Uint8Array<ArrayBuffer>[]=[];
+   for(;;){
+    const part=await reader.read();
+    if(part.done)break;
+    chunks.push(new Uint8Array(part.value));
+   }
+   if(controller.signal.aborted)throw new DOMException('Consulta cancelada.','AbortError');
+   return new Response(new Blob(chunks),{status:response.status,statusText:response.statusText,headers});
+  }finally{controller.signal.removeEventListener('abort',cancel);reader.releaseLock();}
  });
  try{return await Promise.race([network,stopped]);}
  catch(error){
   if(request.signal.aborted)throw error;
-  try{const fallback=await cachedDocumentWithin(cached,timeoutMs);if(fallback&&!request.signal.aborted)return cachedShellResponse(fallback);}catch{/* The browser may have purged or denied the shell cache. */}
+  try{const fallback=await cachedDocumentWithin(cached);if(fallback&&!request.signal.aborted)return cachedShellResponse(fallback);}catch{/* The browser may have purged or denied the shell cache. */}
   if(request.signal.aborted)throw error;
   return shellRecoveryDocument();
  }finally{clearTimeout(timer);request.signal.removeEventListener('abort',abort);controller.signal.removeEventListener('abort',onStop);}

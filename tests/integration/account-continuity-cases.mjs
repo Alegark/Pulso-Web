@@ -17,7 +17,7 @@ export async function runAccountContinuity({page,context,origin,engine,check,run
   const inventory=()=>page.evaluate(async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('pulso-web-local-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});try{return JSON.stringify(await Promise.all(['tracks','assets','chunks','playlists'].map(name=>new Promise((resolve,reject)=>{const q=db.transaction(name).objectStore(name).getAll();q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);}))))}finally{db.close();}});
   const before=await inventory();
   try{
-   const play=page.locator('.mini-player').getByRole('button',{name:'Reproducir desde minirreproductor',exact:true});if(await play.isVisible())await play.click();
+   const play=page.locator('.mini-player').getByRole('button',{name:'Reproducir',exact:true});if(await play.isVisible())await play.click();
    await page.waitForFunction(()=>window.__audio.length===1&&!window.__audio[0].paused&&window.__audio[0].currentTime>0);
    const initial=await page.evaluate(()=>{window.__authContinuityAudio=window.__audio[0];return {src:window.__audio[0].src,time:window.__audio[0].currentTime};});
    await page.locator('.account-access-button').click();const dialog=page.getByRole('dialog');
@@ -33,7 +33,7 @@ export async function runAccountContinuity({page,context,origin,engine,check,run
 
   }finally{
    const dialog=page.getByRole('dialog');if(await dialog.isVisible())await dialog.getByRole('button',{name:'Cerrar cuenta de Pulso'}).click().catch(()=>{});
-   const pause=page.locator('.mini-player').getByRole('button',{name:'Pausar desde minirreproductor'});if(await pause.isVisible())await pause.click();
+   const pause=page.locator('.mini-player').getByRole('button',{name:'Pausar',exact:true});if(await pause.isVisible())await pause.click();
    await context.unroute(origin+'/account-config.json',config);await context.unroute(origin+'/api/account-auth/**',auth);
   }
  });

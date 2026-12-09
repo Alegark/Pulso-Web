@@ -68,7 +68,7 @@ const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&
  * Iterate children lazily: Object.keys/spread would allocate all keys first.
  */
 function metadataCost(value:unknown,remaining:number):number {
- let bytes=0;const seen=new Set<object>();const iterators:Iterator<unknown>[]=[[value][Symbol.iterator]()];
+ let bytes=0;const seen=new Set<object>();const buffers=new Set<ArrayBufferLike>();const iterators:Iterator<unknown>[]=[[value][Symbol.iterator]()];
  function* fields(v:Record<string,unknown>){for(const key in v)if(Object.hasOwn(v,key)){yield key;yield v[key];}}
  function* mapFields(v:Map<unknown,unknown>){for(const [key,item] of v){yield key;yield item;}}
  while(iterators.length){
@@ -76,8 +76,10 @@ function metadataCost(value:unknown,remaining:number):number {
  if(typeof v==='string')bytes+=v.length*2;
  else if(v&&typeof v==='object'){
  if(seen.has(v)){if(bytes>remaining)return remaining+1;continue;}seen.add(v);bytes+=64;
- if(ArrayBuffer.isView(v))bytes+=v.byteLength;
- else if(v instanceof ArrayBuffer)bytes+=v.byteLength;
+ if(ArrayBuffer.isView(v)||v instanceof ArrayBuffer){
+ const buffer=ArrayBuffer.isView(v)?v.buffer:v;
+ if(!buffers.has(buffer)){buffers.add(buffer);bytes+=buffer.byteLength;}
+ }
  else if(v instanceof Blob)bytes+=v.size+(typeof File!=='undefined'&&v instanceof File?v.name.length*2:0);
  else if(v instanceof Date)bytes+=8;
  else if(v instanceof Map){bytes+=v.size*32;if(bytes<=remaining)iterators.push(mapFields(v));}

@@ -38,7 +38,7 @@ interface Props {
  savedAlbums?:readonly SavedAlbum[]; fixedDetail?:SavedAlbum; libraryView?:boolean; albumOptions?:React.ReactNode; onShowLocalTracks?:()=>void;
  localTracks?:readonly Track[]; songAliases?:SongAliases|null; localAvailability?:ReadonlyMap<string,AvailabilityRecord>; albumSaveBlockedReason?:string;
  saveAlbum?:(detail:AlbumDetail,current:()=>boolean,failure?:SavedAlbumFailures)=>Promise<SaveAlbumResult>;
- songPending?:boolean;accountId?:string;resumeDownload?:()=>void;metadataOnly?:boolean;coordinator:AlbumCoordinator;captureInspection?:()=>SongCopyInspection|null;selectedKey:string|null;actionKey?:string|null;libraryTrackIds?:ReadonlySet<string>;playerTrackId?:string|null;title:string;artist:string|null;editionId?:CatalogId;artworkUrl?:string;searchBatch?:{data:unknown;pending:boolean};backLabel?:string;scope:string;visible:boolean;client:TelegramSessionClient|null;revision:number|undefined;provider:string|null;providers:readonly OrderedProvider[];capture:()=>SongPlaybackAttempt|null;management:(id:string)=>SongManagement|null;onBack:()=>void;onChoose:(choice:SongChoice,queueSlots?:readonly (string|null)[],chosenIndex?:number,collectionSlots?:readonly CollectionSlot[])=>void;songActions:React.ReactNode}
+ songPending?:boolean;accountId?:string;resumeDownload?:()=>void;metadataOnly?:boolean;coordinator:AlbumCoordinator;captureInspection?:()=>SongCopyInspection|null;selectedKey:string|null;actionKey?:string|null;libraryTrackIds?:ReadonlySet<string>;playerTrackId?:string|null;title:string;artist:string|null;editionId?:CatalogId;artworkUrl?:string;searchBatch?:{data:unknown;pending:boolean};backLabel?:string;scope:string;visible:boolean;client:TelegramSessionClient|null;revision:number|undefined;provider:string|null;providers:readonly OrderedProvider[];recoverPendingCacheDownloads?:(signal:AbortSignal)=>Promise<boolean>;capture:()=>SongPlaybackAttempt|null;management:(id:string)=>SongManagement|null;onBack:()=>void;onChoose:(choice:SongChoice,queueSlots?:readonly (string|null)[],chosenIndex?:number,collectionSlots?:readonly CollectionSlot[])=>void;songActions:React.ReactNode}
 const metadataIdentity=(props:Props)=>JSON.stringify([props.title,props.artist,props.editionId??null,props.scope]);
 const catalogError=(reason:AlbumFailure,detail:boolean,stage?:AlbumStage,httpStatus?:number,backup=false)=>{
  const prefix=detail?'No se pudo verificar la lista completa de pistas.':'No se pudo consultar el catálogo de álbumes.';
@@ -104,12 +104,13 @@ export function AlbumPageController(props:Props){
  const renderToken={};
  React.useLayoutEffect(()=>{latest.current=props;committed.current=renderToken;return()=>{if(committed.current===renderToken)committed.current=null;};});
  const active=()=>mounted.current&&committed.current===renderToken&&props.visible;
+ const recovery=React.useRef<AbortController|null>(null);
  const resumed=React.useRef(false);
  const cancelResume=()=>{
   if(!props.resumeDownload||resumed.current)return;
   resumed.current=true;props.resumeDownload();
  };
- React.useEffect(()=>()=>{metadata.current?.abort();cancelResume();},[props.scope,props.client,props.revision,props.visible]);
+ React.useEffect(()=>()=>{metadata.current?.abort();recovery.current?.abort();cancelResume();},[props.scope,props.client,props.revision,props.visible]);
  React.useEffect(()=>{
   if(!props.visible||fixedDetail)return;
   const identity=metadataIdentity(props);
@@ -220,15 +221,24 @@ export function AlbumPageController(props:Props){
     }
    }
    if(!download)return;
+   const canStart=()=>sameEdition()&&!props.coordinator.running&&!props.coordinator.dispatching&&!props.coordinator.songFlight;
+   const queued=!!saved&&!!props.coordinator.requestAlbum&&!restoring;
+   if(!queued&&(!canStart()||!await downloadWithCurrentApp(props.accountId,{kind:'album',editionId,title,artist},canStart)))return;
+   const recoverPendingCacheDownloads=latest.current.recoverPendingCacheDownloads;
+   let attempt=canStart()?latest.current.capture():null;
+   if(!attempt?.current()&&canStart()&&recoverPendingCacheDownloads){
+    const abort=new AbortController();recovery.current=abort;
+    try{
+     if(await recoverPendingCacheDownloads(abort.signal)&&canStart()&&!abort.signal.aborted)attempt=latest.current.capture();
+    }finally{recovery.current=null;}
+   }
    if(saved&&props.coordinator.requestAlbum&&!restoring){
     if(sameEdition())props.coordinator.requestAlbum(saved,props.libraryView);
     return;
    }
-   const canStart=()=>sameEdition()&&!props.coordinator.running&&!props.coordinator.dispatching&&!props.coordinator.songFlight;
-   if(!canStart()||!await downloadWithCurrentApp(props.accountId,{kind:'album',editionId,title,artist},canStart))return;
    if(!canStart())return;
-   const p=latest.current,attempt=p.capture();
    if(!attempt?.current()){announceDownloadMessage('La biblioteca está ocupada o requiere revisión en Almacenamiento.');return;}
+   const p=latest.current;
    void runAlbumDownload({...p,detail,saved,attempt}).catch(()=>announceDownloadMessage('No se pudo completar la descarga del álbum.'));
   }finally{savingRef.current=false;if(mounted.current)setSaving(false);}
  }
@@ -278,7 +288,7 @@ export function AlbumPageController(props:Props){
   {detail&&!props.metadataOnly&&<>
    <div className="album-actions">
     <button className="album-play-btn" type="button" disabled={!albumPlaying&&(inspecting||!detail.tracks.length||(otherDownloadBusy&&!canPlayLocalNow))} onClick={()=>{if(albumPlaying){props.trackMenuHost?.onTogglePlayPause();return;}if(otherDownloadBusy&&canPlayLocalNow){props.trackMenuHost!.onPlayTracks(availableTrackIds,false,0,collectionSlots);return;}const index=Math.max(0,queueSlots.findIndex(Boolean));props.onChoose(albumTrackChoice(detail.tracks[index],detail.edition.title),queueSlots,index,collectionSlots);}}>{albumPlaying?'❚❚ Pausar':'▶ Reproducir'}</button>
-    <button className="album-shuffle-btn" type="button" disabled={!availableTrackIds.length||!props.trackMenuHost||inspecting} onClick={()=>{if(!active()||inspecting)return;props.trackMenuHost?.onPlayTracks(availableTrackIds,true);}}>⇄ Aleatorio</button>
+    <button className="album-shuffle-btn" type="button" disabled={!availableTrackIds.length||!props.trackMenuHost||inspecting} onClick={()=>{if(!active()||inspecting)return;props.trackMenuHost?.onShuffleCollection(availableTrackIds,collectionSlots);}}>⇄ Aleatorio</button>
     <CollectionDownloadButton coordinator={props.coordinator} accountId={props.accountId} label={albumAction} collectionKey={albumDownloadKey(detail.edition.id)} showLabel={props.libraryView} complete={detail.tracks.length>0&&downloaded===detail.tracks.length} disabled={saving||inspecting} onStart={()=>void addAlbum()}/>
     <TrackActionsMenu title={detail.edition.title} artist={detail.edition.artist} label="Opciones del álbum" closeLabel="Cerrar opciones del álbum" active={props.visible&&!props.metadataOnly}>
      {!savedAlbum&&props.saveAlbum&&<button type="button" disabled={saving} data-menu-dismiss-after="true" onClick={()=>void addAlbum(false)}>Guardar álbum</button>}
@@ -287,12 +297,12 @@ export function AlbumPageController(props:Props){
     </TrackActionsMenu>
    </div>
    {saveNotice&&<p role="status">{saveNotice}</p>}
-   {inspecting&&<p role="status">Comprobando copias locales…</p>}
+   {inspecting&&<p className="pulso-visually-hidden" role="status">Comprobando copias locales…</p>}
    <h3 className="album-tracks-heading">Canciones</h3>
    <ol className="album-tracks">{detail.tracks.map((track,index)=>{
     const choice=albumTrackChoice(track,detail.edition.title),copy=effectiveCopy(choice.id,index),row=visibleRows?.[index];
     const present=available(choice.id,index);
-    const failed=!!(row?.state==='failed'||savedAlbum?.failedTracks.includes(choice.id));
+    const failed=!!(row?.state==='failed'||row?.state==='uncertain'||savedAlbum?.failedTracks.includes(choice.id));
     const trackId=copy?.trackId??row?.trackId;
     const local=trackId?localTrackIndex.get(trackId):undefined;
     const inLibrary=!!member(choice.id,index);

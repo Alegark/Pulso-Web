@@ -45,7 +45,7 @@ try{
  assert.equal(await page.evaluate(url=>window.pulsoArtworkUi.revoked.includes(url),oldUrl),true,'old image URL released after refresh');
  await page.reload();await row.scrollIntoViewIfNeeded();await row.getByText('Portada elegida manualmente',{exact:true}).waitFor();await imageReady(10,10);assert.deepEqual(await imagePixel(),[172,56,64,255]);
  report.cases.push({name:'manual selection survives binary reimport and page reopen; old URL revoked',passed:true});
- await row.getByRole('button',{name:'Escuchar Canción propia ñ 🎵',exact:true}).click();
+ await row.getByRole('button',{name:/^Escuchar Canción propia ñ 🎵(, |$)/}).click();
  await page.getByRole('status').filter({hasText:'Cola lista y pausada.'}).waitFor();
  const player=page.getByRole('region',{name:'Reproductor',exact:true});
  await player.getByLabel(/Repetición/).selectOption('one');await player.getByRole('button',{name:'Reproducir',exact:true}).click();
