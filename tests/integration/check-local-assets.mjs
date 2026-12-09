@@ -4,6 +4,7 @@ import {mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {preview} from 'vite';
 import {chromium} from 'playwright-core';
+import {buildFixtureDist} from './fixture-dist.mjs';
 
 // Synthetic PCM, deliberately crossing several storage chunk boundaries.
 const bytes=Buffer.alloc(196608+44);
@@ -13,10 +14,11 @@ bytes.writeUInt32LE(22050,24);bytes.writeUInt32LE(44100,28);bytes.writeUInt16LE(
 bytes.write('data',36);bytes.writeUInt32LE(bytes.length-44,40);
 for(let i=44;i<bytes.length;i+=2)bytes.writeInt16LE(Math.round(2000*Math.sin((i-44)*Math.PI/50)),i);
 const expectedHash=createHash('sha256').update(bytes).digest('hex');
-let server;
+let server,fixtureBuild;
 const report={passed:false,cases:[],iphoneVerified:false};
 try{
- server=await preview({configFile:false,build:{outDir:'dist'},preview:{host:'127.0.0.1',port:0,strictPort:true}});
+ fixtureBuild=await buildFixtureDist('local-assets');
+ server=await preview({configFile:false,build:{outDir:fixtureBuild.dir},preview:{host:'127.0.0.1',port:0,strictPort:true}});
  const origin=`http://127.0.0.1:${server.httpServer.address().port}`;
  await mkdir('.local/browser-profiles',{recursive:true});
  for(const backend of ['idb','opfs']){
@@ -76,5 +78,6 @@ try{
  report.passed=true;
 }finally{
  if(server)await new Promise(resolve=>server.httpServer.close(resolve));
+ await fixtureBuild?.cleanup();
  console.log(JSON.stringify(report));
 }

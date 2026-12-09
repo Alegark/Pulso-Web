@@ -4,6 +4,7 @@ import {createServer} from 'node:http';
 import {registerHooks} from 'node:module';
 import {extname,resolve} from 'node:path';
 import {chromium,webkit} from 'playwright-core';
+import {buildFixtureDist} from './fixture-dist.mjs';
 
 // Exercise the production Worker's document headers without a Cloudflare account.
 const hook=registerHooks({resolve(specifier,context,next){
@@ -13,7 +14,8 @@ const hook=registerHooks({resolve(specifier,context,next){
 const {default:worker}=await import('../../deployment/cloudflare/worker.mjs');
 hook.deregister();
 
-const site=resolve('dist');
+const fixtureBuild=await buildFixtureDist('account-turnstile');
+const site=fixtureBuild.dir;
 const siteKey='1x00000000000000000000AA';
 const challengeOrigin='https://challenges.cloudflare.com';
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json'};
@@ -179,4 +181,4 @@ try{
    }
   }finally{await browser.close();}
  }
-}finally{await new Promise(done=>server.close(done));}
+}finally{await new Promise(done=>server.close(done));await fixtureBuild.cleanup();}
