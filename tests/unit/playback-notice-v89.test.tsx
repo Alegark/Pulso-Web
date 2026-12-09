@@ -5,7 +5,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {register} from 'node:module';
 // The notice imports its stylesheet; unit tests only need the markup.
 register('data:text/javascript,'+encodeURIComponent("export async function load(url,context,next){if(url.endsWith('.css'))return {format:'module',source:'export default {}',shortCircuit:true};return next(url,context);}"));
-const {PlaybackNotice,visiblePlaybackNotice}=await import('../../src/ui/playback-notice');
+const {PlaybackNotice,createQueueFailureNotice,visiblePlaybackNotice}=await import('../../src/ui/playback-notice');
 
 const idle={playerState:'paused',playerError:'',continuousError:null,queueFailure:null};
 
@@ -47,4 +47,27 @@ test('R2-B3: with the full player open the notice is placed at the top',()=>{
  const notice={title:'T',message:'M'};
  assert.match(renderToStaticMarkup(<PlaybackNotice notice={notice} top/>),/error-bubble-host--top/);
  assert.doesNotMatch(renderToStaticMarkup(<PlaybackNotice notice={notice}/>),/error-bubble-host--top/);
+});
+
+test('R3-M2: after a queue failure, playing then pausing never brings the notice back',()=>{
+ const store=createQueueFailureNotice();
+ const show=(state:string)=>visiblePlaybackNotice({...idle,playerState:state,queueFailure:store.message});
+ store.fail('No se pudo leer el audio.');
+ assert.match(JSON.stringify(show('paused')),/No se pudo preparar la cola/);
+ store.observePlayerState('loading');
+ assert.ok(show('paused'),'loading is not playing: the failure stays');
+ store.observePlayerState('playing');
+ assert.equal(show('playing'),null);
+ for(const state of ['paused','loading','buffering','paused'])assert.equal(show(state),null,state);
+});
+
+test('R3-M2: a failure the user closed does not return, and other notices do not clear it',()=>{
+ const store=createQueueFailureNotice();
+ store.fail('Sin espacio.');
+ assert.equal(store.dismissed({title:'La reproducción se detuvo',message:'x'}),false);
+ assert.equal(store.message,'Sin espacio.');
+ const notice=visiblePlaybackNotice({...idle,queueFailure:store.message});
+ assert.equal(store.dismissed(notice),true);
+ assert.equal(visiblePlaybackNotice({...idle,queueFailure:store.message}),null);
+ assert.equal(store.dismissed(notice),false);
 });

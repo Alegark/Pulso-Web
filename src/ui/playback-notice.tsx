@@ -11,6 +11,7 @@ export interface PlaybackNoticeInput {
   queueFailure: string|null;
 }
 
+const QUEUE_FAILURE_TITLE='No se pudo preparar la cola';
 const TAP_TO_CONTINUE:ErrorNotice={title:'Falta un toque',message:'Toca Reproducir para continuar.'};
 
 /**
@@ -24,8 +25,24 @@ export function visiblePlaybackNotice(input:PlaybackNoticeInput):ErrorNotice|nul
   if(playerState==='error'&&playerError)return {title:'La reproducción se detuvo',message:playerError};
   if(continuousError)return {title:'No se pudo continuar',message:continuousError};
   // Lowest priority, and stale once playback is running: it must never hide newer notices.
-  if(queueFailure&&playerState!=='playing')return {title:'No se pudo preparar la cola',message:queueFailure};
+  if(queueFailure&&playerState!=='playing')return {title:QUEUE_FAILURE_TITLE,message:queueFailure};
   return null;
+}
+
+/**
+ * Holds the failure of a queue the user asked for. It is cleared as soon as the player plays
+ * (the failure is stale) or the user closes the notice, so a later pause never brings it back.
+ */
+export function createQueueFailureNotice(){
+  let message:string|null=null;
+  return {
+    get message(){return message;},
+    fail(text:string){message=text;},
+    clear(){message=null;},
+    observePlayerState(state:string){if(state==='playing')message=null;},
+    /** Returns true when the closed notice was this failure. */
+    dismissed(notice:ErrorNotice|null){if(message!==null&&notice?.title===QUEUE_FAILURE_TITLE){message=null;return true;}return false;},
+  };
 }
 
 function dockHeight():number {
@@ -35,15 +52,15 @@ function dockHeight():number {
 }
 
 /** Discreet visible notice: closes by itself or when tapped, and sits above the player controls, or at the top while the full player is open. */
-export function PlaybackNotice({notice,autoDismissMs=8000,top=false}:{notice:ErrorNotice|null;autoDismissMs?:number;top?:boolean}) {
+export function PlaybackNotice({notice,autoDismissMs=8000,top=false,onDismiss}:{notice:ErrorNotice|null;autoDismissMs?:number;top?:boolean;onDismiss?:(notice:ErrorNotice)=>void}) {
   const key=notice?notice.title+'\u0001'+notice.message:null;
   const [dismissed,setDismissed]=useState<string|null>(null);
   useEffect(()=>{
     if(key===null){setDismissed(null);return;}
     if(key===dismissed)return;
-    const timer=setTimeout(()=>setDismissed(key),autoDismissMs);
+    const timer=setTimeout(()=>{setDismissed(key);if(notice)onDismiss?.(notice);},autoDismissMs);
     return()=>clearTimeout(timer);
   },[key,dismissed,autoDismissMs]);
   if(!notice||key===dismissed)return null;
-  return <ErrorBubble notice={notice} dismissOnTap bottomOffset={top?0:dockHeight()} placement={top?'top':'bottom'} onDismiss={()=>setDismissed(key)}/>;
+  return <ErrorBubble notice={notice} dismissOnTap bottomOffset={top?0:dockHeight()} placement={top?'top':'bottom'} onDismiss={()=>{setDismissed(key);onDismiss?.(notice);}}/>;
 }

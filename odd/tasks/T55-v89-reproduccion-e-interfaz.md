@@ -66,3 +66,15 @@ Base `ba8ff62` → head `62dc729` (más el commit de pruebas de textos). Cada pr
 - `telegram-bot-pool-main-browser.mjs`: se retira el grupo 07 (exclusión bot/canal con el panel «Otras fuentes de Telegram», oculto desde B4; ya no es alcanzable por el usuario).
 - `check-telegram-bot-pool-session-browser.mjs`: se retira la etapa «source optional» y la aserción sobre «Consultar fuentes». Ambos arneses son manuales (R131/R133) y no están en la batería; no se ejecutaron.
 - `helpersalbum-library/browser.mjs`, `singles.mjs` y `selected-song/browser.mjs`: «Agregar canción» pasa a «Añadir a Biblioteca». No se ejecutaron: dependen de arneses manuales congelados.
+
+## Tercera ronda (hallazgos medios de la revisión de v89)
+
+Base `607967d` → head (commit de esta ronda). Las pruebas unitarias nuevas importan funciones que no existen en la base, por lo que fallan allí.
+
+| ID | Nivel | Hallazgo y arreglo | Base → head |
+|---|---|---|---|
+| `T55-R3-M1` | Unitaria `collection-playing-v89.test.ts` | Dos colecciones con las mismas canciones en distinto orden se marcaban las dos como «sonando» (ids ordenados + OR con el marcador). `isCollectionPlaying`: con marcador vivo de la época actual decide solo el marcador; sin él (recarga o restauración) la cola restaurada debe tener las mismas canciones **en el mismo orden**. A marcada, B muestra «Reproducir» y, al pulsarla, su marcador la sustituye | FALLA → PASA |
+| `T55-R3-M2` | Unitaria `playback-notice-v89.test.tsx` | El aviso «No se pudo preparar la cola» reaparecía en cada pausa tras reanudar la cola anterior. `createQueueFailureNotice` lo borra al pasar el reproductor a `playing` y al cerrarlo el usuario (`PlaybackNotice` ahora informa `onDismiss`). Fallo → `playing` → pausa: no vuelve; cerrado: no vuelve; otros avisos no lo borran | FALLA → PASA |
+| `T55-R3-B3` | Navegador `playlist-detail-cases.mjs`, Chromium + WebKit | R2-B2 dependía de la cola heredada del caso Aleatorio. Ahora toca la última canción descargada (la cola que se crea ahí contiene todas las disponibles, en orden), reproduce, pausa, recarga y reanuda en la misma canción. Pasa sola y dentro del grupo | PASA (frágil) → PASA (independiente) |
+
+Notas: WebKit emite de forma intermitente errores de página `Cannot load blob … access control checks` (también sobre `607967d`, con 2 a 8 por ejecución); el informe marca entonces FAIL global aunque los 32 casos pasan, y a veces falla un caso previo (B1) sin relación con esta ronda.

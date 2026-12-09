@@ -25,6 +25,15 @@ export const collectionSignature=(slots:readonly CollectionSlot[])=>slots.map(sl
 export function isCollectionCurrent(marker:CollectionMarker|null,queueEpoch:number,slots:readonly CollectionSlot[],currentTrackId:string|null){
  return !!marker&&currentTrackId!==null&&marker.queueEpoch===queueEpoch&&slots.length>0&&marker.signature===collectionSignature(slots)&&slots.some(slot=>slot.trackId===currentTrackId);
 }
+/**
+ * Whether a collection owns the queue. A live marker for the current queue epoch decides alone, so two
+ * collections with the same songs in a different order are never both current. Without one (reload or
+ * restore) the restored queue identifies the collection: the same songs in the same order.
+ */
+export function isCollectionPlaying(marker:CollectionMarker|null,queueEpoch:number,slots:readonly CollectionSlot[],playableTrackIds:readonly string[],queueTrackIds:readonly string[],currentTrackId:string|null){
+ if(marker&&marker.queueEpoch===queueEpoch)return isCollectionCurrent(marker,queueEpoch,slots,currentTrackId);
+ return currentTrackId!==null&&playableTrackIds.length>0&&queueTrackIds.length===playableTrackIds.length&&queueTrackIds.every((id,i)=>id===playableTrackIds[i])&&playableTrackIds.includes(currentTrackId);
+}
 /** Random start for Shuffle; the generator is injectable for tests. */
 export function chooseShuffleStart(count:number,random:()=>number=Math.random){
  if(!Number.isInteger(count)||count<=0)return 0;

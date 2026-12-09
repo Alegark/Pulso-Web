@@ -175,7 +175,10 @@ export async function runPlaylistPartial({browser,origin,engine,check,report,tem
    await openList();
    const shuffle=detail.getByRole('button',{name:'Reproducción aleatoria'});
    if(await shuffle.getAttribute('aria-pressed')==='true')await shuffle.click();
-   await detail.locator('.collection-track-main').nth(2).click();
+   // Own state: tap the last downloaded song (the download arrow marks it). A queue started there holds every available song, in order, with nothing inherited from earlier cases.
+   const downloaded=detail.locator('.collection-track-main').filter({has:page.locator('.collection-track-download')});
+   assert.ok(await downloaded.count()>=2,'the fixture has downloaded songs');
+   await downloaded.last().click();
    await page.waitForFunction(()=>window.__audio.some(a=>!a.paused&&a.currentTime>0));
    const expected=await page.locator('.mini-player__title').innerText();
    await page.waitForTimeout(600);
