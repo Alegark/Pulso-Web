@@ -1,10 +1,12 @@
 # Pendientes abiertos · 2026-11-29
 
-## Estado tras v83
+## Estado tras v89
 
-Publicada v83 (`/releases/d968152999633920.html`), rama `fix/v83-bots-kdmusic`: KDMusic realiza una sola consulta por gesto, se acepta el audio entregado, la salud se calcula por canción y las filas de Biblioteca ya no muestran la barra «Preparando canción…».
+Publicada v89 (`/releases/481c4663947c1df9.html`), rama `fix/v89-mejoras`: sincronización sin falsos avisos, arranque rápido, almacenamiento persistente, tema sin destello, playlists con canciones sin descargar, aleatorio, avisos visibles y textos corregidos.
 
-Siguen abiertos dos hallazgos bajos de la revisión: (a) un rechazo de `searchBot` en el propio cliente con estado anterior `acknowledged` sigue pasando a Deezer sin contactar a KDMusic (`ordered-bot-acquisition.ts:263`); en modo suelto, tratar `!queryId` como no despachado; (b) un `expired` con acuse en la descarga puede volver a consultar a KDMusic si hay otra opción y el menú no está retenido. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador. Se conservan los pendientes heredados y las 16 pruebas físicas de iPhone siguen PENDIENTES / NO EJECUTADAS.
+Hallazgos bajos abiertos: los de v83 (a) un rechazo de `searchBot` en el propio cliente con estado anterior `acknowledged` pasa a Deezer sin contactar a KDMusic, y (b) un `expired` con acuse en la descarga puede volver a consultar a KDMusic; ninguno se reverificó en v89. WebKit emite de forma intermitente errores de página `Cannot load blob … access control checks` en la matriz de navegador (también sobre la base); en la batería de v89 pasó 16/16 en ambos motores. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador.
+
+Quedan para v90 y v91: portadas de Spotify, orden de Buscar, rendimiento, cabecera única y lista continua, botones durante las descargas, modo sin conexión de más de 7 días y playlists duplicadas. Las 16 pruebas físicas de iPhone (A1–E1) siguen **PENDIENTES / NO EJECUTADAS**.
 
 ### Antecedentes de v76
 
