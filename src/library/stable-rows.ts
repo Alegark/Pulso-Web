@@ -7,6 +7,11 @@ export function deepEqual(a: unknown, b: unknown): boolean {
     const other = b as unknown[];
     return a.length === other.length && a.every((value, i) => deepEqual(value, other[i]));
   }
+  if (a instanceof Map || b instanceof Map) {
+    if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false;
+    for (const [key, value] of a) if (!b.has(key) || !deepEqual(value, b.get(key))) return false;
+    return true;
+  }
   const pa = Object.getPrototypeOf(a), pb = Object.getPrototypeOf(b);
   if ((pa !== Object.prototype && pa !== null) || (pb !== Object.prototype && pb !== null)) return false;
   const ka = Object.keys(a), kb = Object.keys(b);
@@ -51,4 +56,9 @@ export function sameForGrouping<T extends object>(a: T, b: T): boolean {
 export function stableList<T>(previous: readonly T[], next: readonly T[], same: (a: T, b: T) => boolean): readonly T[] {
   if (previous === next) return previous;
   return previous.length === next.length && next.every((row, i) => same(previous[i], row)) ? previous : next;
+}
+
+/** Keeps the previous value when the next one is structurally equal. */
+export function reuseValue<T>(previous: T, next: T): T {
+  return deepEqual(previous, next) ? previous : next;
 }

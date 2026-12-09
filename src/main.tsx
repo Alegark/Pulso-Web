@@ -50,7 +50,7 @@ import {createSongResolver,readSongAlias,readSongAliasesFrom,readSongDisplayArti
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {Ownership} from './playback/ownership';
-import {reuseRows,reuseMap,reuseSet,sameForGrouping,stableList} from './library/stable-rows';
+import {reuseRows,reuseMap,reuseSet,reuseValue,sameForGrouping,stableList} from './library/stable-rows';
 import {countRender} from './diagnostics/render-stats';
 import {createInsertionPresentations} from './playback/insertion-presentations';
 import {Player,type PlaybackContinuation} from './playback/player';
@@ -895,9 +895,9 @@ function refresh(force=false,updateQueueTitles=true,parent?:Handle|null,failureP
  if(!current())return;
 
  if(openingLibrary||fromSync){
-  if(organization?.artists&&artistRevision===savedArtistRevision)savedArtists=organization.artists;
-  if(organization?.albums&&albumRevision===savedAlbumRevision)savedAlbums=organization.albums;
-  songAliases=organization?.aliases??null;tracks=nextTracks;addedTrackIds=nextAddedTrackIds;playlists=nextPlaylists;libraryLoadedFor=accountId;
+  if(organization?.artists&&artistRevision===savedArtistRevision)savedArtists=reuseValue(savedArtists,organization.artists);
+  if(organization?.albums&&albumRevision===savedAlbumRevision)savedAlbums=reuseValue(savedAlbums,organization.albums);
+  songAliases=reuseValue(songAliases,organization?.aliases??null);tracks=nextTracks;addedTrackIds=nextAddedTrackIds;playlists=nextPlaylists;libraryLoadedFor=accountId;
   lastLibrarySyncSignature=JSON.stringify([accountId,nextTracks.map(t=>[t.id,t.revision,nextAddedTrackIds.has(t.id)]),nextPlaylists]);emit();
  }
  const assets=new Map((await all<LocalAsset>('assets')).map(asset=>[asset.id,asset]));
@@ -925,9 +925,9 @@ function refresh(force=false,updateQueueTitles=true,parent?:Handle|null,failureP
  }
  let estimate;try{estimate=await navigator.storage.estimate();}catch{estimate=null;}
  if(!current())return;
- if(organization?.artists&&artistRevision===savedArtistRevision)savedArtists=organization.artists;
- if(organization?.albums&&albumRevision===savedAlbumRevision)savedAlbums=organization.albums;
- songAliases=organization?.aliases??null;
+ if(organization?.artists&&artistRevision===savedArtistRevision)savedArtists=reuseValue(savedArtists,organization.artists);
+ if(organization?.albums&&albumRevision===savedAlbumRevision)savedAlbums=reuseValue(savedAlbums,organization.albums);
+ songAliases=reuseValue(songAliases,organization?.aliases??null);
  diagnosticCapabilities=Object.freeze({...diagnosticCapabilities,storageOperation:'succeeded'});
  storedAssets=[...assets.values()].filter(validAsset);tracks=nextTracks;addedTrackIds=nextAddedTrackIds;playlists=nextPlaylists;operations=nextOperations;importProblems=nextProblems;storageEstimate=estimate;
  availability=reuseMap(availability,nextAvailability) as typeof availability;libraryLoadedFor=accountId;

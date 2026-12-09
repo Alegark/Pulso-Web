@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {reuseRows,reuseMap,reuseSet,sameForGrouping,stableList} from '../../src/library/stable-rows';
+import {reuseRows,reuseMap,reuseSet,reuseValue,sameForGrouping,stableList} from '../../src/library/stable-rows';
 const row=(i:number,extra:object={})=>({id:`t${i}`,title:`Pista ${i}`,favorite:false,revision:1,catalogRelease:{id:i,names:['a','b']},...extra});
 test('refresh reuses unchanged rows and returns the same array when nothing changed',()=>{
  const before=Array.from({length:1000},(_,i)=>row(i));
@@ -24,4 +24,11 @@ test('a favorite toggle keeps grouping inputs stable; a title edit does not',()=
  assert.equal(stableList(base,toggled,sameForGrouping),base);
  const renamed=[row(1),row(2,{title:'Otra',revision:2})];
  assert.equal(stableList(base,renamed,sameForGrouping),renamed);
+});
+test('equal maps and plain values keep identity across refreshes',()=>{
+ const aliases=new Map([['a',{title:'x',ids:[1,2]}]]);
+ assert.equal(reuseValue(aliases,new Map([['a',{title:'x',ids:[1,2]}]])),aliases);
+ const changed=new Map([['a',{title:'y',ids:[1,2]}]]);assert.equal(reuseValue(aliases,changed),changed);
+ const albums=[{id:1,tracks:[{t:1}]}];assert.equal(reuseValue(albums,[{id:1,tracks:[{t:1}]}]),albums);
+ assert.equal(reuseValue(null,null),null);
 });
