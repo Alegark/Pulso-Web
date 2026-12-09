@@ -122,6 +122,7 @@ import {copyFeatureObservation,panelFailure,type BeginPanelDiagnostic,type Panel
 import type {Capabilities} from './diagnostics/export';
 import {DiagnosticsPanel} from './ui/DiagnosticsPanel';
 import {TelegramPanel,type ContinuousPrefetchRunner} from './ui/TelegramPanel';
+import {PlaybackNotice,visiblePlaybackNotice} from './ui/playback-notice';
 import {chooseShuffleStart,collectionSignature,createContinuousCollectionController,isCollectionCurrent,planInitialCollectionQueue,type CollectionMarker,type CollectionSlot} from './playback/continuous-collection';
 import {PlaybackIndicator} from './ui/PlaybackIndicator';
 import {useLongPress} from './ui/useLongPress';
@@ -403,6 +404,7 @@ let continuousRunner:ContinuousPrefetchRunner|null=null;
 let continuousNotice:{waitingTitle:string|null;errorMessage:string|null}={waitingTitle:null,errorMessage:null};
 let pendingCollectionContext:{kind:'playlist'|'collection';slots:readonly CollectionSlot[]}|null=null;
 let playingCollection:CollectionMarker|null=null;
+let queueFailureNotice:string|null=null;
 const isContinuousTrackAvailable=(id:string)=>{const t=tracks.find(track=>track.id===id);return !!t&&trackAvailability(t,availability)==='available';};
 const continuousCollection=createContinuousCollectionController({
  canStartPrefetch:()=>control.owner&&!busy&&databaseState==='ready'&&!copyRemovalBlocked()&&!queueForeignBlocked()&&!collectionBlocked()&&songAdmissionIdle()&&!sourceReview.hasReservation()&&!albumCoordinator.running&&!albumCoordinator.dispatching&&!albumCoordinator.songFlight&&!albumCoordinator.prefetchFlight&&navigator.onLine!==false&&!!continuousRunner?.isReady(),
@@ -998,7 +1000,7 @@ async function queueWork(ids:string[],saved?:Snapshot,restoreWarnings:string[]=[
  const current=()=>owns()&&callerCurrent()&&databaseState==='ready'&&admission===databaseGeneration;
  const preparation=sourceProtection.beginPreparation(saved?saved.entries.map(entry=>entry.trackId):ids,current);
  const announce=(message:string)=>{if(saved)startupStatus=message;else status=message;};
- const sourceAbort=new AbortController(),diagnostic=beginDiagnostic('prepare-queue');let sourcePublished=false;let phase:Phase='validate';let known:Result|undefined;const endBusy=startBusy(true);player.pause();announce('Preparando cola…');emit();
+ const sourceAbort=new AbortController(),diagnostic=beginDiagnostic('prepare-queue');let sourcePublished=false;let phase:Phase='validate';let known:Result|undefined;const endBusy=startBusy(true);player.pause();queueFailureNotice=null;announce('Preparando cola…');emit();
  try{
  let restored=saved;let missing=0;
  if(saved){
@@ -1061,7 +1063,7 @@ async function queueWork(ids:string[],saved?:Snapshot,restoreWarnings:string[]=[
  if(!saved){status='';startupStatus='';}
  const queueReady='Cola lista y pausada. Pulsa Reproducir.'+(missing?` ${missing} entradas sin audio se omitieron. Podrás volver a descargarlas cuando esté disponible la conexión a Telegram.`:'')+(restoreWarnings.length?' '+restoreWarnings.join(' '):'')+(transportNotice?' '+transportNotice:'');
  startupStatus=queueReady;
- }catch(error){if(!current())return;const failure=known??localFailure(error,phase);diagnostics.complete(diagnostic,failure);announce((saved?'No se pudo recuperar toda la cola. Se conserva la cola guardada y tu organización. ':'')+failureText(failure)+' Vuelve a comprobar el almacenamiento o prepara otra selección.');}
+ }catch(error){if(!current())return;const failure=known??localFailure(error,phase);diagnostics.complete(diagnostic,failure);announce((saved?'No se pudo recuperar toda la cola. Se conserva la cola guardada y tu organización. ':'')+failureText(failure)+' Vuelve a comprobar el almacenamiento o prepara otra selección.');if(!saved){queueFailureNotice=failureText(failure);emit();}}
  finally{
   // Record the primary error above before best-effort resource settlement.
   // Keep Activity admitted through cleanup; an old finally never clears a new scope.
@@ -2153,6 +2155,7 @@ function App(){
  <OrganizationPanel key={`organization:${control.proof}`} activity={control.activity} beginDiagnostic={beginPanelDiagnostic} canWrite={canOrganize} captureWriteCurrent={captureLyricsWriteCurrent} onStatus={text=>{status=text;emit();}} onCommitted={(attempt?:PanelDiagnosticAttempt)=>refresh(true,false,(attempt&&panelDiagnosticHandles.get(attempt))??null,'refresh')}/>
 
  </div></details><details className="settings-group"><summary>Diagnóstico técnico</summary><DiagnosticsPanel session={diagnostics} capabilities={diagnosticCapabilities} advanceTrace={advanceTrace}/><p>La autorización de Telegram se conserva en este navegador hasta que cierres la sesión, la elimines o sea invalidada por Telegram o el navegador. Los códigos y las contraseñas no se guardan. Las copias locales ya existentes se conservan en este navegador; una limpieza del navegador puede eliminarlas. En el modo compatible para archivos pequeños, la reproducción admite hasta {formatStorageMB(AUDIO_FILE_MAX_BYTES)} por audio y {formatStorageMB(AUDIO_BLOB_TOTAL_MAX_BYTES)} por cola; las copias mayores pueden requerir otro transporte para reproducirse. Portadas locales PNG/JPEG/WebP de hasta {formatStorageMB(2*1024*1024)}; extracción incrustada de ID3v2.3/2.4 sencillo, M4A covr y WAV con ID3, con límites de recursos. Otros formatos conservan un estado de portada explícito.</p></details></div>
+ <PlaybackNotice notice={visiblePlaybackNotice({playerState:player.state,playerError:player.error,continuousError:continuousNotice.errorMessage,queueFailure:queueFailureNotice})}/>
  <PlaybackProgress subscribe={player.subscribe}>{()=> <MiniPlayer notice={!playerOpen?notice:null} artwork={currentTrack?<CatalogArtwork trackId={currentTrack.id} sharedArtworkKey={currentArtworkKey} refreshToken={artworkRefreshToken} className="mini-catalog-art" fallback={catalogCovers.has(currentTrack.id)?undefined:null}/>:undefined} title={player.current?.title??'Sin reproducción'} artist={player.current?(miniPlayerArtist(currentTrack,player.current.id,miniPlayerArtistHint?.entryId===player.current.id?miniPlayerArtistHint:storedArtistHint)??'Artista desconocido'):null} stateText={continuousNotice.waitingTitle??continuousNotice.errorMessage??(!owner?'Sin control en esta pestaña':player.state+(player.error?` · ${player.error}`:''))} playing={owner&&(player.state==='playing'||!!continuousNotice.waitingTitle)} canPlay={canPlayHere} canPause={owner&&!busy} onPlay={play} onPause={pause} onOpenPlayer={openPlayer} onPrevious={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();player.previous();}}} onNext={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();if(player.following()>=0)player.next();else continuousCollection.requestNextPending();}}} canPrevious={owner&&!busy&&!collectionBlocked()} canNext={owner&&!busy&&!collectionBlocked()&&(player.following()>=0||continuousCollection.hasNextPending())} position={audio.currentTime} duration={duration} onSeek={value=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();player.seek(value);}}} volume={audio.volume} onVolume={value=>{if(playCurrent()){audio.volume=value;render();}}}/>}</PlaybackProgress></main></TrackArtworkIdentity.Provider></TrackCatalogArtwork.Provider></PlayerArtworkCacheContext.Provider>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);
