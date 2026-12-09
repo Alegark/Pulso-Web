@@ -319,6 +319,7 @@ test('T49-U5 switching A to B during the removal startup scan opens B and ignore
   let libraryLoadedFor,libraryRevision,preparedLibraryAccount,lastLibrarySyncSignature,savedArtists,savedArtistRevision=0;
   let savedAlbums,savedAlbumRevision=0,songAliases,tracks=[],playlists,addedTrackIds,availability,operations;
   let accountQueue,accountQueueOwner,transferPlayIntent,playbackContinuation,pendingCollectionContext;
+  const queueFailure={clear(){}};
   const noop=()=>{},activity=new Activity(),control={state:'con-control',proof:'proof',activity,get owner(){return activity.admitted;},cancelTransfer:noop};
   activity.open();
   const accountAvailable=()=>!!activeAccount,accountController={getSnapshot:()=>({user:{id:next},status:'signed-in'})};

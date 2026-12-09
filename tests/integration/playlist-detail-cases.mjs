@@ -171,6 +171,37 @@ export async function runPlaylistPartial({browser,origin,engine,check,report,tem
    assert.equal(await detail.getByRole('button',{name:'Reproducción aleatoria'}).getAttribute('aria-pressed'),'true');
    await detail.getByRole('button',{name:'Pausar playlist'}).waitFor();
   });
+  await check(`${engine}: v89 R2-B2 after a reload the playlist that was playing is still current and Play resumes the same song`,async()=>{
+   await openList();
+   const shuffle=detail.getByRole('button',{name:'Reproducción aleatoria'});
+   if(await shuffle.getAttribute('aria-pressed')==='true')await shuffle.click();
+   // Own state: tap the last downloaded song (the download arrow marks it). A queue started there holds every available song, in order, with nothing inherited from earlier cases.
+   const downloaded=detail.locator('.collection-track-main').filter({has:page.locator('.collection-track-download')});
+   assert.ok(await downloaded.count()>=2,'the fixture has downloaded songs');
+   await downloaded.last().click();
+   await page.waitForFunction(()=>window.__audio.some(a=>!a.paused&&a.currentTime>0));
+   const expected=await page.locator('.mini-player__title').innerText();
+   await page.waitForTimeout(600);
+   await page.locator('.mini-player').getByRole('button',{name:'Pausar',exact:true}).click();
+   await page.waitForTimeout(800);
+   await page.reload();await page.locator('.shell-nav').waitFor();await page.locator('.mini-player__title').filter({hasText:expected}).waitFor();
+   await openList();
+   await detail.getByRole('button',{name:'Reproducir playlist'}).click();
+   await page.waitForFunction(()=>window.__audio.some(a=>!a.paused));
+   assert.equal(await page.locator('.mini-player__title').innerText(),expected,'Play resumes the restored song, not the first one');
+   await detail.getByRole('button',{name:'Pausar playlist'}).waitFor();
+  });
+  await check(`${engine}: v89 R2-A4 a saved light theme never flashes dark during startup`,async()=>{
+   const themePage=await context.newPage();
+   await themePage.addInitScript(()=>{try{localStorage.setItem('pulso-theme','light');}catch{}window.__themeLog=[];
+    new MutationObserver(records=>{for(const r of records){const t=r.target;window.__themeLog.push(r.attributeName==='data-theme'?'theme:'+t.getAttribute('data-theme'):'color:'+t.getAttribute('content'));}}).observe(document,{subtree:true,attributes:true,attributeFilter:['data-theme','content']});});
+   await themePage.goto(origin);await themePage.locator('.shell-nav').waitFor();await themePage.waitForTimeout(1500);
+   const log=await themePage.evaluate(()=>window.__themeLog);
+   assert.ok(!log.includes('theme:dark'),'data-theme never dark: '+JSON.stringify(log));
+   assert.ok(!log.includes('color:#000000'),'theme-color never black: '+JSON.stringify(log));
+   assert.equal(await themePage.evaluate(()=>document.documentElement.dataset.theme),'light');
+   await themePage.close();
+  });
   await check(`${engine}: v89 B4 natural labels, artist in row labels, filter message and search shortcuts`,async()=>{
    const mini=page.locator('.mini-player');
    await mini.getByRole('button',{name:'Abrir reproductor',exact:true}).waitFor();await mini.getByRole('button',{name:'Ampliar reproductor',exact:true}).waitFor();
@@ -178,7 +209,16 @@ export async function runPlaylistPartial({browser,origin,engine,check,report,tem
    assert.equal(await page.getByRole('button',{name:/desde minirreproductor|desde título/}).count(),0);
    await mini.getByRole('button',{name:'Pausar',exact:true}).click();await mini.getByRole('button',{name:'Reproducir',exact:true}).waitFor();
    assert.equal(await detail.getByRole('button',{name:/^Escuchar Antes de salir, Luna Norte$/}).count(),1);
-   assert.equal(await detail.locator('.tracks>li').first().evaluate(row=>{const style=getComputedStyle(row);return [style.userSelect||style.webkitUserSelect,style.getPropertyValue('-webkit-touch-callout')||'none'].join();}),'none,none');
+   const rowStyle=await detail.locator('.tracks>li').first().evaluate(async row=>{
+    const style=getComputedStyle(row),input=document.createElement('input');row.appendChild(input);
+    const field=getComputedStyle(input),fieldSelect=field.userSelect||field.webkitUserSelect;input.remove();
+    // Engines that do not expose -webkit-touch-callout drop it from the CSSOM too: read the shipped stylesheet text.
+    let source='';for(const link of document.querySelectorAll('link[rel=stylesheet]'))source+=await (await fetch(link.href)).text();
+    const rule=[...source.matchAll(/([^{}]*\.tracks\s*>\s*li[^{}]*)\{([^}]*)\}/g)].some(match=>/-webkit-touch-callout\s*:\s*none/.test(match[2]));
+    return {select:style.userSelect||style.webkitUserSelect,callout:style.getPropertyValue('-webkit-touch-callout'),rule,fieldSelect};
+   });
+   assert.equal(rowStyle.select,'none');assert.ok(rowStyle.callout==='none'||(rowStyle.callout===''&&rowStyle.rule),'touch callout disabled on rows: '+JSON.stringify(rowStyle));
+   assert.notEqual(rowStyle.fieldSelect,'none','inputs inside rows stay selectable');
    await page.locator('.shell-nav').getByRole('button',{name:'Buscar',exact:true}).click();
    const discovery=page.locator('.catalog-discovery');await discovery.getByRole('button',{name:/Álbumes/}).click();
    assert.equal(await discovery.getByRole('button',{name:/Álbumes/}).getAttribute('aria-pressed'),'true');

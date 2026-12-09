@@ -1,3 +1,4 @@
+import {songCount} from '../library/plural';
 import {BackButton} from './BackButton';
 import {formatStorageMB} from '../library/storage-format';
 import type {BeginPanelDiagnostic,PanelDiagnosticAttempt,PanelOperation} from '../diagnostics/panel-mapping';
@@ -253,9 +254,9 @@ export function OrganizationPanel({activity, canWrite, captureWriteCurrent, onSt
     {error && <p role="alert">{error}</p>}
     {panelStatus && <p role="status">{panelStatus}</p>}
     {preview && (phase === 'preview' || phase === 'confirm') && <div>
-      <p>Resultado total: {preview.counts.tracks} canciones, {preview.counts.playlists} listas, {preview.counts.favorites} favoritos y {preview.counts.entries} entradas. Nuevas: {preview.counts.newTracks} canciones y {preview.counts.newPlaylists} listas.</p>
-      {fingerprintWarnings > 0 && <p>{fingerprintWarnings} canciones tienen archivos incompatibles; no se puede aplicar esta vista previa.</p>}
-      {audioWarnings > 0 && <p>{audioWarnings} canciones no tienen información suficiente de audio. La copia no incluye los archivos de audio.</p>}
+      <p>Resultado total: {songCount(preview.counts.tracks)}, {preview.counts.playlists} listas, {preview.counts.favorites} favoritos y {preview.counts.entries} entradas. Nuevas: {songCount(preview.counts.newTracks)} y {preview.counts.newPlaylists} listas.</p>
+      {fingerprintWarnings > 0 && <p>Hay {songCount(fingerprintWarnings)} con archivos incompatibles; no se puede aplicar esta vista previa.</p>}
+      {audioWarnings > 0 && <p>Hay {songCount(audioWarnings)} sin información suficiente de audio. La copia no incluye los archivos de audio.</p>}
       {otherWarnings > 0 && <p>Hay {otherWarnings} advertencias adicionales sobre la organización.</p>}
       {preview.conflicts.length > 0 && <ul>{preview.conflicts.map((conflict, index) => <li key={conflict.key}>
         <p>{conflict.entity === 'track' ? 'Canción' : 'Lista'}: local «{conflict.localLabel}»; copia «{conflict.backupLabel}».</p>

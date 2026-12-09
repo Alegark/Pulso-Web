@@ -138,7 +138,7 @@ export function createLibrarySync(host:LibrarySyncHost){
   startPolling(){if(poll===null)poll=setInterval(()=>{if(visible())void sync();},pollMs);},
   nudge,
   sessionConfirmed(){
-   if(status==='unavailable'&&lastReason==='http-401'){
+   if(lastReason==='http-401'&&(status==='unavailable'||failures>0)){
     retryAt=0;failures=0;queued=true;
    }
    nudge();

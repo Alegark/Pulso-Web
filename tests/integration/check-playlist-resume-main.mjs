@@ -282,6 +282,12 @@ try{
      }
      return route.fulfill({json:cloud});
     });
+    // v89 R2-A3: StorageManager.persist is Window-only, so the request must come from the main thread after a saved download.
+    if(mode==='autoheal')await context.addInitScript(()=>{
+     window.__persistLog=[];
+     StorageManager.prototype.persisted=()=>Promise.resolve(false);
+     StorageManager.prototype.persist=()=>{window.__persistLog.push((window.__TESTONLY_outcomes??[]).filter(result=>result.writeState==='published').length);return Promise.resolve(true);};
+    });
     await context.addInitScript(({loseAck,channel,fallback,mode,user,updating})=>{
      if(mode==='manual-lane'||mode==='manual-lane-settled')window.testStartManualLane=true;
      if(mode==='manual-lane-settled')window.testManualLaneCompletesFirst=true;
@@ -965,6 +971,11 @@ try{
     if(mode==='connected'&&process.env.PLAYLIST_TEST_PURGED_COPY==='1'){
      assert.equal(await page.evaluate(id=>window.testPurged&&window.testCopyState(id),ids[0]),'missing');
      await page.evaluate(audio=>window.testRestorePurgedCopy(audio),readyCopies[0].audio);
+    }
+    if(mode==='autoheal'){
+     // One request, made right after the first saved download; the second saved download stays silent.
+     assert.ok(await page.evaluate(()=>window.__TESTONLY_outcomes.filter(result=>result.writeState==='published').length)>=2,'at least two saved downloads');
+     assert.deepEqual(await page.evaluate(()=>window.__persistLog),[1]);
     }
     const copies=await page.evaluate(async ids=>{
      const db=await new Promise((resolve,reject)=>{const q=indexedDB.open('pulso-web-local-v1');q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
