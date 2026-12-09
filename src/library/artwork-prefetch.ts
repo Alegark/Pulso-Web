@@ -7,6 +7,7 @@ import {isCompilationAlbumName,type PlayerArtworkProvider,type ProviderOutcome} 
 import {PlayerArtworkCache} from './player-artwork-cache';
 import {readArtworkStates} from './artwork';
 import type {PrefetchJob} from './artwork-prefetch-jobs';
+import {RateLimited} from '../http/rate-limit.mjs';
 import {MAX_ARTWORK_CACHE_BYTES,MAX_ARTWORK_CACHE_ENTRIES,DEFAULT_ARTWORK_LIMITS,type ArtworkLimits} from '../cache/artwork-policy';
 
 type LocalArtwork={state:string;manual?:boolean};
@@ -17,6 +18,8 @@ interface PrefetchDependencies {
  readLocal?:(trackId:string)=>Promise<LocalArtwork>;
  readLocalBatch?:(trackIds:readonly string[])=>Promise<Map<string,LocalArtwork>>;
  fetchCatalog?:(url:string,cache:PlayerArtworkCache)=>Promise<Blob|null>;
+ spotifyRelease?:(id:string,signal:AbortSignal)=>Promise<{title?:string;artworkUrl?:string}|null>;
+ sleep?:(ms:number)=>Promise<void>;
  online?:()=>boolean;
  visible?:()=>boolean;
  idle?:()=>boolean;
@@ -24,6 +27,9 @@ interface PrefetchDependencies {
 }
 const missTtl=7*24*60*60*1000;
 const retries=[30_000,120_000,600_000];
+// T56 · Spotify metadata gap and 429 pause. Writes only to the T26 artwork cache.
+export const SPOTIFY_GAP_MS=600,SPOTIFY_PAUSE_MS=60_000;
+export const jobSignature=(job:PrefetchJob):string|undefined=>job.query?'v3:'+JSON.stringify(job.query):job.spotifyTrackId?'v3s:'+job.spotifyTrackId:undefined;
 
 export function artworkLimitsForJobs(jobs:readonly PrefetchJob[]):ArtworkLimits{
  const needed=new Set(jobs.flatMap(job=>[job.key,...job.aliasKeys])).size;
@@ -39,6 +45,10 @@ export class ArtworkPrefetcher {
  private readonly readLocalBatch:NonNullable<PrefetchDependencies['readLocalBatch']>;
  private readonly readLocal?:PrefetchDependencies['readLocal'];
  private readonly fetchCatalog:NonNullable<PrefetchDependencies['fetchCatalog']>;
+ private readonly spotifyRelease?:PrefetchDependencies['spotifyRelease'];
+ private readonly sleep:NonNullable<PrefetchDependencies['sleep']>;
+ private spotifyTried=new Set<string>();
+ private lastSpotifyAt=0;
  private readonly online:()=>boolean;
  private readonly visible:()=>boolean;
  private readonly idle:()=>boolean;
@@ -74,6 +84,7 @@ export class ArtworkPrefetcher {
 
  constructor(deps:PrefetchDependencies){
   this.cache=deps.cache;this.provider=deps.provider;this.readLocal=deps.readLocal;this.readLocalBatch=deps.readLocalBatch??readArtworkStates;
+  this.spotifyRelease=deps.spotifyRelease;this.sleep=deps.sleep??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms)));
   this.fetchCatalog=deps.fetchCatalog??catalogArtwork;this.online=deps.online??(()=>globalThis.navigator?.onLine!==false);
   this.visible=deps.visible??(()=>globalThis.document?.visibilityState!=='hidden');this.idle=deps.idle??(()=>true);
   this.now=deps.now??Date.now;
@@ -93,13 +104,13 @@ export class ArtworkPrefetcher {
   const byKey=new Map<string,PrefetchJob>();for(const job of jobs)if(!byKey.has(job.key))byKey.set(job.key,job);
   const nextJobs=[...byKey.values()],nextSignatures=new Map(nextJobs.map(job=>[job.key,JSON.stringify(job)]));
   if(this.jobs.length===nextJobs.length&&this.jobs.every((job,index)=>job.key===nextJobs[index]?.key&&this.jobSignatures.get(job.key)===nextSignatures.get(job.key)))return;
-  const queries=new Map(nextJobs.filter(job=>job.query&&!job.catalogUrl).map(job=>[job.key,'v3:'+JSON.stringify(job.query)]));
+  const queries=new Map(nextJobs.filter(job=>jobSignature(job)&&!job.catalogUrl).map(job=>[job.key,jobSignature(job)!]));
   const catalogUrls=new Map(nextJobs.flatMap(job=>job.catalogUrl?[[job.key,job.catalogUrl] as const]:[]));
   const jobTokens=new Map(nextJobs.map(job=>[job.key,
    this.jobSignatures.get(job.key)===nextSignatures.get(job.key)?this.jobTokens.get(job.key)!:new AbortController()]));
   for(const key of this.jobSignatures.keys()){
    if(nextSignatures.has(key)&&queries.get(key)===this.querySignatures.get(key)&&catalogUrls.get(key)===this.catalogUrls.get(key))continue;
-   this.done.delete(key);this.attempts.delete(key);this.lookupAttempts.delete(key);this.retryAt.delete(key);
+   this.done.delete(key);this.attempts.delete(key);this.lookupAttempts.delete(key);this.retryAt.delete(key);this.spotifyTried.delete(key);
   }
   for(const [key,miss] of this.misses)if(miss.signature!==queries.get(key))this.misses.delete(key);
   this.jobs=nextJobs;this.jobSignatures=nextSignatures;this.querySignatures=queries;
@@ -271,9 +282,48 @@ export class ArtworkPrefetcher {
      }catch{/* Invalid cache data does not block a fresh provider result. */}
     }
     if(!live())continue;
-    const signature=job.query?'v3:'+JSON.stringify(job.query):undefined;
+    const signature=jobSignature(job);
     if(!this.jobSignatures.has(job.key)||signature!==this.querySignatures.get(job.key))continue;
-    if(!job.query||signature===undefined){this.done.set(job.key,'miss');this.retryAt.delete(job.key);continue;}
+    if(job.spotifyTrackId&&this.spotifyRelease&&!this.spotifyTried.has(job.key)&&(this.missUntil(job.key)??0)<=this.now()){
+     const wait=this.lastSpotifyAt+SPOTIFY_GAP_MS-this.now();
+     if(wait>0){await this.sleep(wait);if(!this.current())return;if(!sameJob())continue;}
+     this.lastSpotifyAt=this.now();
+     let release:{title?:string;artworkUrl?:string}|null=null,limited:RateLimited|null=null;
+     try{release=await this.spotifyRelease!(job.spotifyTrackId,token.signal);}
+     catch(error){if(error instanceof RateLimited)limited=error;}
+     if(!this.current())return;
+     if(!sameJob())continue;
+     if(limited){this.pausedUntil=Math.max(this.pausedUntil,this.now()+Math.max(SPOTIFY_PAUSE_MS,limited.retryAfterMs));continue;}
+     this.spotifyTried.add(job.key);
+     if(release?.artworkUrl){
+      let blob:Blob|null=null;try{blob=await this.fetchCatalog(release.artworkUrl,this.cache);}catch{/* Fall back to iTunes. */}
+      if(!this.current())return;
+      if(!sameJob())continue;
+      if(blob){
+       try{
+        const validated=await validateArtwork(blob);
+        if(!live())continue;
+        const saved=await this.cache.saveProvider(job.key,release.title??'',validated,job.aliasKeys,token.signal);
+        if(!live())continue;
+        if(!saved)return;
+        this.written+=1+job.aliasKeys.length;this.done.set(job.key,'hit');this.retryAt.delete(job.key);continue;
+       }catch{/* Invalid image: fall back to iTunes. */}
+       if(!this.current())return;
+       if(!sameJob())continue;
+      }
+     }
+    }
+    if(!job.query||signature===undefined){
+     this.done.set(job.key,'miss');this.retryAt.delete(job.key);
+     if(job.spotifyTrackId&&signature!==undefined&&this.spotifyTried.has(job.key)&&(this.missUntil(job.key)??0)<=this.now()){
+      const time=this.now(),miss={until:time+missTtl,signature};
+      this.misses.set(job.key,miss);
+      const save=this.cache.saveProviderMiss(job.key,miss,time);
+      this.missesReady=Promise.all([this.missesReady,save]).then(()=>{});
+      await save;
+     }
+     continue;
+    }
     if((this.missUntil(job.key)??0)>this.now()){
      this.done.set(job.key,'miss');this.retryAt.delete(job.key);continue;
     }

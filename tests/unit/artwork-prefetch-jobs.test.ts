@@ -99,3 +99,31 @@ test('T42 precarga pista Spotify sin publicación sin alterar sus metadatos',()=
  const [job]=buildArtworkPrefetchJobs({cards:[],cardKey:()=>undefined,rowKeys:new Map([[track.id,sharedArtworkKey(track)]]),catalogCovers:new Map(),tracks:new Map([[track.id,track]]),looseTrackIds:[track.id],visibleCardKeys:new Set(),visibleTrackIds:new Set()});
  assert.deepEqual(job.query,{title:track.title,artist:track.artist,album:null,durationSeconds:track.duration});assert.equal(JSON.stringify(track),before);
 });
+
+test('T56-C1-U1 · 72 pistas sueltas de Spotify llevan su ID de pista y no cambian ni álbumes ni descargas',()=>{
+ const tracks:Track[]=Array.from({length:72},(_,i)=>{
+  const base=makeTrack(7000+i,'spotify');
+  return {...base,artist:i%3===0?`Artista ${i}, Invitado ${i}`:`Artista ${i}`,duration:i%4===0?0:215,
+   catalogChoice:{...base.catalogChoice!,id:`spotify:${spotifyId(5000+i)}`,duration:i%4===0?0:215,artist:i%3===0?`Artista ${i}, Invitado ${i}`:`Artista ${i}`},catalogRelease:undefined} as Track;
+ });
+ const playlist:Playlist={id:uuid(6500),name:'Importada',revision:1,entries:tracks.map((row,i)=>({id:uuid(6600+i),trackId:row.id}))};
+ const assets:LocalAsset[]=tracks.map(row=>({id:row.assetId!,namespace:'local',storageKey:uuid(5000+Number(row.id.slice(0,8))),bytes:100,sha256:'a'.repeat(64),mime:'audio/wav',chunks:1,state:'complete',revision:1,chunkSize:65536,retention:'kept',backend:'idb'}) as LocalAsset);
+ const none=new Set<string>();
+ const snapshot=()=>JSON.stringify([libraryAlbumCards([],[],undefined,tracks),groupStorageDownloads(tracks,[playlist],assets,[],undefined,none)]);
+ const before=snapshot(),copy=JSON.stringify(tracks);
+ const jobs=buildArtworkPrefetchJobs({cards:[],cardKey:()=>undefined,rowKeys:new Map(tracks.map(row=>[row.id,sharedArtworkKey(row)])),catalogCovers:new Map(),tracks:new Map(tracks.map(row=>[row.id,row])),looseTrackIds:tracks.map(row=>row.id),visibleCardKeys:new Set(),visibleTrackIds:new Set()});
+ assert.equal(jobs.length,72);
+ assert.deepEqual(jobs.map(job=>job.spotifyTrackId),tracks.map((_,i)=>spotifyId(5000+i)),'cada pista suelta conserva su ID de Spotify');
+ assert.equal(jobs.filter(job=>job.query===null).length,18,'las pistas con duración 0 no tienen consulta de iTunes pero sí ID de Spotify');
+ assert.equal(snapshot(),before,'T41: tarjetas de álbum y grupos de descargas idénticos');
+ assert.equal(JSON.stringify(tracks),copy,'las pistas no se modifican');
+ assert.equal(libraryAlbumCards([],[],undefined,tracks).length,0,'0 álbumes de una sola canción');
+ assert.equal(groupStorageDownloads(tracks,[playlist],assets,[],undefined,none).filter(group=>group.kind==='album').length,0);
+});
+
+test('T56-C1-U2 · pista de Spotify con portada del catálogo no pide Spotify',()=>{
+ if(!('location' in globalThis))Object.defineProperty(globalThis,'location',{value:{origin:'https://pulso.test'},configurable:true});
+ const track=makeTrack(7300,'spotify'),key=sharedArtworkKey(track);
+ const [job]=buildArtworkPrefetchJobs({cards:[],cardKey:()=>undefined,rowKeys:new Map([[track.id,key]]),catalogCovers:new Map([[track.id,'https://i.scdn.co/image/ab67616d0000b273aaaaaaaaaaaaaaaaaaaaaaaa']]),tracks:new Map([[track.id,track]]),looseTrackIds:[track.id],visibleCardKeys:new Set(),visibleTrackIds:new Set()});
+ assert.ok(job.catalogUrl);assert.equal(job.spotifyTrackId,undefined);
+});

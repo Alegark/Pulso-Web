@@ -3,10 +3,16 @@ import {catalogArtworkKey} from './catalog-artwork';
 import type {Track} from './library';
 import type {PlayerArtworkQuery} from './player-artwork-provider';
 
-export interface PrefetchJob {key:string;aliasKeys:string[];trackIds:string[];query:PlayerArtworkQuery|null;catalogUrl?:string;fuzzy:boolean;tier:'visible'|'rest'}
+export interface PrefetchJob {key:string;aliasKeys:string[];trackIds:string[];query:PlayerArtworkQuery|null;catalogUrl?:string;spotifyTrackId?:string;fuzzy:boolean;tier:'visible'|'rest'}
 export interface PrefetchCard {key:string;saved:boolean;label:string;artist:string|null;editionId?:string|number;artworkUrl?:string;trackIds:readonly string[];coverTrackIds?:readonly string[]}
 export interface ArtworkPrefetchInputs {cards:readonly PrefetchCard[];cardKey:(c:PrefetchCard)=>string|undefined;rowKeys:ReadonlyMap<string,string>;catalogCovers:ReadonlyMap<string,string>;tracks:ReadonlyMap<string,Track>;looseTrackIds:readonly string[];visibleCardKeys:ReadonlySet<string>;visibleTrackIds:ReadonlySet<string>}
 const isSpotifyTrack=(track:Track|undefined)=>track?.catalogChoice?.source==='spotify'||track?.catalogRelease?.source==='spotify';
+/** Spotify's own 22-character track ID, from the chosen song or a legacy release. */
+export function spotifyTrackIdOf(track:Track|undefined):string|undefined{
+ const choice=track?.catalogChoice,release=track?.catalogRelease;
+ const direct=choice?.source==='spotify'?/^spotify:([A-Za-z0-9]{22})$/.exec(choice.id)?.[1]:undefined;
+ return direct??(release?.source==='spotify'&&/^[A-Za-z0-9]{22}$/.test(release.trackId)?release.trackId:undefined);
+}
 export function buildArtworkPrefetchJobs(i:ArtworkPrefetchInputs):PrefetchJob[]{
  const cardKeys=new Set(i.cards.flatMap(card=>{const key=i.cardKey(card);return key?[key]:[];}));
  const claimed=new Set(i.cards.flatMap(card=>[...card.trackIds,...(card.coverTrackIds??[])]));
@@ -50,7 +56,8 @@ export function buildArtworkPrefetchJobs(i:ArtworkPrefetchInputs):PrefetchJob[]{
   const fuzzyQuery=!exact&&artist&&(!isSpotifyTrack(track)||track.duration>0)?{title:track.title,artist,album:album??null,durationSeconds:track.duration>0?track.duration:null}:null;
   if(!job){
    const raw=i.catalogCovers.get(id),catalogUrl=raw?catalogArtworkKey(raw)??undefined:undefined;
-   job={key,aliasKeys:[],trackIds:[],query:exact??fuzzyQuery,fuzzy:!exact&&!!fuzzyQuery,tier:'rest',...(catalogUrl?{catalogUrl}:{})};
+   const spotifyTrackId=catalogUrl?undefined:spotifyTrackIdOf(track);
+   job={key,aliasKeys:[],trackIds:[],query:exact??fuzzyQuery,fuzzy:!exact&&!!fuzzyQuery,tier:'rest',...(catalogUrl?{catalogUrl}:{}),...(spotifyTrackId?{spotifyTrackId}:{})};
    loose.set(key,job);
   }else if(!job.query&&exact){job.query=exact;job.fuzzy=false;}
   job.trackIds.push(id);

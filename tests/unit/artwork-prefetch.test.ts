@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {RateLimited} from '../../src/http/rate-limit.mjs';
 import {ArtworkPrefetcher,artworkLimitsForJobs} from '../../src/library/artwork-prefetch';
 import {buildArtworkPrefetchJobs} from '../../src/library/artwork-prefetch-jobs';
 import {sharedArtworkKey} from '../../src/library/artwork-identity';
@@ -481,4 +482,65 @@ test('recopilatorio comprobado una vez conserva alias y respeta identidad explí
    prefetcher.dispose();prefetcher=open();prefetcher.schedule([{...first,query:explicit}]);await prefetcher.resume();assert.equal(provider.calls,1);
   }
  }finally{prefetcher.dispose();cache.retire();globalThis.createImageBitmap=originalBitmap;}
+});
+
+function spotifyJob(n:number,withQuery:boolean){
+ return {key:`[spotify:${n}]`,aliasKeys:[] as string[],trackIds:[`track:s${n}`],query:withQuery?{title:`Tema ${n}`,artist:'Artista',album:null,durationSeconds:215}:null,spotifyTrackId:String(n).padStart(22,'0'),fuzzy:withQuery,tier:'rest' as const};
+}
+async function withSpotifyHarness<T>(run:(h:{clock:()=>number;advance:(ms:number)=>void;calls:{id:string;at:number}[];misses:{key:string;signature:string}[];sleeps:number[]})=>Promise<T>){
+ const originalBitmap=globalThis.createImageBitmap,descriptor=Object.getOwnPropertyDescriptor(globalThis,'indexedDB');
+ let t=1_000_000,idbTouched=0;
+ globalThis.createImageBitmap=(async()=>({width:1,height:1,close(){}})) as typeof createImageBitmap;
+ Object.defineProperty(globalThis,'indexedDB',{configurable:true,get(){idbTouched++;throw Error('pulso-web-local-v1 no se toca');}});
+ try{
+  const result=await run({clock:()=>t,advance:ms=>{t+=ms;},calls:[],misses:[],sleeps:[]});
+  assert.equal(idbTouched,0,'0 accesos a pulso-web-local-v1');
+  return result;
+ }finally{globalThis.createImageBitmap=originalBitmap;if(descriptor)Object.defineProperty(globalThis,'indexedDB',descriptor);else delete (globalThis as {indexedDB?:unknown}).indexedDB;}
+}
+
+test('T56-C1-U3 · Spotify: 600 ms entre pedidos, un 429 pausa 60 s sin perder la cola y solo escribe en T26',async()=>{
+ await withSpotifyHarness(async h=>{
+  const cache=new PlayerArtworkCache();let limitedOnce=false;
+  const saved:string[]=[];const original=cache.saveProvider.bind(cache);
+  cache.saveProvider=async(key,...rest)=>{saved.push(key);return original(key,...rest);};
+  const prefetcher=new ArtworkPrefetcher({cache,provider:fakeProvider(()=>({state:'miss'})),readLocal:localUnrecorded(),online:()=>true,visible:()=>true,idle:()=>true,now:h.clock,
+   sleep:async ms=>{h.sleeps.push(ms);h.advance(ms);},
+   fetchCatalog:async()=>image.blob,
+   spotifyRelease:async id=>{
+    h.calls.push({id,at:h.clock()});
+    if(id.endsWith('0003')&&!limitedOnce){limitedOnce=true;throw new RateLimited(new Response(null,{status:429}));}
+    return {title:'Álbum '+id,artworkUrl:`https://i.scdn.co/image/${id}`};
+   }});
+  const jobs=Array.from({length:6},(_,i)=>spotifyJob(i+1,i%2===0));
+  prefetcher.schedule(jobs);await prefetcher.resume();
+  assert.equal(h.calls.length,3,'se detiene en el 429');
+  const until=prefetcher.stats.pausedUntil;assert.ok(until>=h.clock()+59_000&&until<=h.clock()+60_000,'pausa de 60 s');
+  assert.equal(Object.keys(prefetcher.stats.outcomes).length,2,'la pista limitada no se marca como hecha');
+  for(let i=1;i<h.calls.length;i++)assert.ok(h.calls[i].at-h.calls[i-1].at>=600,'al menos 600 ms entre pedidos');
+  h.advance(60_001);await prefetcher.resume();
+  assert.equal(h.calls.length,7,'la cola se reanuda y repite solo la pista limitada');
+  assert.deepEqual(saved.sort(),jobs.map(job=>job.key).sort(),'una portada por fila, en la clave de fila');
+  for(let i=1;i<h.calls.length;i++)if(i!==3)assert.ok(h.calls[i].at-h.calls[i-1].at>=600);
+  assert.ok(jobs.every(job=>prefetcher.stats.outcomes[job.key]==='hit'));
+  prefetcher.dispose();cache.retire();
+ });
+});
+
+test('T56-C1-U4 · Spotify sin portada prueba iTunes y, si falla, registra el fallo en la caché negativa',async()=>{
+ await withSpotifyHarness(async h=>{
+  const cache=new PlayerArtworkCache();
+  cache.saveProviderMiss=async(key,miss)=>{h.misses.push({key,signature:miss.signature});};
+  const provider=fakeProvider(()=>({state:'miss',definitive:true}));
+  const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded(),online:()=>true,visible:()=>true,idle:()=>true,now:h.clock,sleep:async ms=>{h.advance(ms);},
+   fetchCatalog:async()=>null,spotifyRelease:async id=>{h.calls.push({id,at:h.clock()});return null;}});
+  const withQuery=spotifyJob(1,true),withoutQuery=spotifyJob(2,false);
+  prefetcher.schedule([withQuery,withoutQuery]);await prefetcher.resume();
+  assert.equal(provider.calls,1,'iTunes solo con la consulta de v76 (duración > 0)');
+  assert.equal(h.calls.length,2);
+  assert.equal(prefetcher.stats.outcomes[withQuery.key],'miss');assert.equal(prefetcher.stats.outcomes[withoutQuery.key],'miss');
+  assert.deepEqual(h.misses.map(m=>m.key).sort(),[withQuery.key,withoutQuery.key].sort(),'ambos fallos quedan registrados');
+  assert.ok(h.misses.find(m=>m.key===withoutQuery.key)!.signature.startsWith('v3s:'));
+  prefetcher.dispose();cache.retire();
+ });
 });

@@ -20,7 +20,7 @@ import type {CatalogArtist} from './library/album-catalog';
 import {createDownloadRemovalController} from './ui/download-removal-state';
 import {DownloadRemovalDialog} from './ui/DownloadRemovalDialog';
 import {SpotifyPlaylistImport} from './ui/SpotifyPlaylistImport';
-import {enrichSpotifyPlaylist,tracksWithSpotifyReleases,type SpotifyCatalogProgress} from './playlists/spotify-catalog';
+import {enrichSpotifyPlaylist,readSpotifyRelease,tracksWithSpotifyReleases,type SpotifyCatalogProgress} from './playlists/spotify-catalog';
 import {catalogRecordingId,displayTrackAlbum,trackCatalogRelease} from './library/catalog-release';
 import {importSpotifyPlaylist} from './playlists/spotify-import';
 import {importYoutubePlaylist} from './playlists/youtube-import';
@@ -1378,7 +1378,7 @@ attachDatabaseTransportLifecycle(applyDatabaseLifecycle);
 let accountQueue:Snapshot|undefined,accountQueueOwner:string|null=null;
 let artworkAccount:string|null=null,artworkCache=new PlayerArtworkCache();
 let artworkPrefetcher:ArtworkPrefetcher|null=null;
-function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),idle:()=>!busy&&!prefetchPausedBySettings&&!collectionGate&&!botImportActive&&!albumCoordinator.running&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}
+function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),spotifyRelease:readSpotifyRelease,idle:()=>!busy&&!prefetchPausedBySettings&&!collectionGate&&!botImportActive&&!albumCoordinator.running&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}
 function artworkAccountBoundary(next:string|null,status:ReturnType<typeof accountController.getSnapshot>['status']){
  if(next===artworkAccount&&!artworkCache.signal.aborted)return;
  mediaSessionArtworkWindow.clear();
