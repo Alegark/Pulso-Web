@@ -35,3 +35,15 @@
 | `A1–E1` | iPhone físico (propietario) | 16 pruebas de `docs/guides/IPHONE-ACEPTACION.md` | **NO EJECUTADAS** |
 
 Notas de método: las pruebas de navegador se ejecutaron con `check-interface-main.mjs` (`INTERFACE_GO=1`, `PLAYLIST_ONLY=1`, `PLAYLIST_DETAIL=1`) sobre instantáneas congeladas de `711e9fe` (base) y del árbol de trabajo (head), con las mismas pruebas.
+
+## Verificación local (head, sobre `fix/v89-reproduccion-ui`)
+
+- Unitarias 1304/1304, Cloudflare 91/91, Python 10/10; `typecheck`, `lint`, `typecheck:tests`, `build` y `git diff --check` en verde.
+- `playlist-detail-cases.mjs` (vía `check-interface-main.mjs`): 14/14 por motor en Chromium y WebKit, incluidas B1, B2 y B4. Sobre `711e9fe` fallan B1, B2 y B4 en ambos motores.
+- `check-playlist-resume-main.mjs`: 46/46 Chromium y 46/46 WebKit.
+- `check-download-feedback.mjs`: 16/16 (Chromium y WebKit).
+- `check-music-search-main.mjs`: **no concluyente**. El arnés exige 145 archivos congelados, 14 tareas de memoria y ejecuta `sync_odd_memory.py`, que este encargo prohíbe. Una copia sin esas comprobaciones falla los 17 grupos con `locator.click: Timeout`, igual en `711e9fe` (grupos 01 y 02), por lo que el fallo es previo. Los textos de bot que cambian en B4 se cubren con `music-search-main/browser.mjs` y `music-search-panel-r142.mjs`, actualizados pero no ejecutados.
+- Pruebas antiguas no ejecutadas: `telegram-bot-pool-main-browser.mjs` y `check-telegram-bot-pool-session-browser.mjs` abren el panel «Otras fuentes de Telegram», ahora oculto. Quedan obsoletas en esos pasos.
+- Las pruebas de integración con textos cambiados (etiquetas del minirreproductor, «Escuchar …, artista», «Vaciar cola», «Cuenta autenticada…», «Avisos desactivados…») se actualizaron por búsqueda de texto; solo se ejecutaron las citadas arriba.
+
+Aceptación física en iPhone · 16 pruebas NO EJECUTADAS.
