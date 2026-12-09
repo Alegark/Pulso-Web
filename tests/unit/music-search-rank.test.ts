@@ -71,3 +71,30 @@ test('T56-C2-U4 · una consulta con la palabra de versión no la penaliza y el o
  assert.deepEqual(rankMusicChoices('piano guys',rows).map(row=>row.title),['Fix You (Piano)','Fix You'],'«piano» está en la consulta: no se penaliza y sus canciones suben');
  assert.equal(JSON.stringify(rows),copy);
 });
+
+const track=(title:string,artist:string,album='X',source:RankableChoice['source']='itunes'):RankableChoice=>({kind:'track',title,artist,album,source});
+const artistRow=(title:string):RankableChoice=>({kind:'artist',title,artist:null,album:null,source:'itunes'});
+const order=(query:string,rows:RankableChoice[])=>rankMusicChoices(query,rows).map(row=>row.kind+':'+row.title+(row.artist?' · '+row.artist:''));
+
+test('T56-R2-U1 · «sorry» y «hello»: la canción con título igual va antes que las del artista homónimo',()=>{
+ assert.deepEqual(order('sorry',[artistRow('Sorry'),track('Right Round','Sorry'),track('Sorry','Justin Bieber','Purpose'),track('Sorry Not Sorry','Demi Lovato')]),
+  ['artist:Sorry','track:Sorry · Justin Bieber','track:Right Round · Sorry','track:Sorry Not Sorry · Demi Lovato']);
+ assert.deepEqual(order('hello',[artistRow('Hello'),track('Love Me','Hello'),track('Hello','Adele','25'),track('Hello Goodbye','The Beatles')]).slice(0,3),
+  ['artist:Hello','track:Hello · Adele','track:Love Me · Hello']);
+});
+
+test('T56-R2-U2 · las canciones del propio artista no bajan a versiones por una palabra de versión',()=>{
+ const billy=order('billy joel',[artistRow('Billy Joel'),track('Uptown Girl','Billy Joel'),track('Piano Man','Billy Joel','Piano Man'),track('Just the Way You Are (Piano)','Piano Guys')]);
+ assert.ok(billy.indexOf('track:Piano Man · Billy Joel')<billy.indexOf('track:Just the Way You Are (Piano) · Piano Guys'));
+ assert.equal(billy.indexOf('track:Piano Man · Billy Joel'),2,'entre las primeras');
+ const cure=order('the cure',[artistRow('The Cure'),track('Lovesong (Karaoke)','Karaoke Stars'),track('Lullaby','The Cure','Disintegration'),track('Lullaby (Lullaby Version)','Baby Band')]);
+ assert.ok(cure.indexOf('track:Lullaby · The Cure')<cure.indexOf('track:Lovesong (Karaoke) · Karaoke Stars'));
+ assert.ok(cure.indexOf('track:Lullaby · The Cure')<cure.indexOf('track:Lullaby (Lullaby Version) · Baby Band'));
+});
+
+test('T56-R2-U3 · «camilo»: el homónimo no cae al nivel de versiones',()=>{
+ const rows=[artistRow('Camilo'),track('Vida de Rico','Camilo'),track('Karaoke Vida','Karaoke Stars'),track('Perdidos en Rio','Camilo Sesto'),track('Tribute Hit (Cover)','Cover Band')];
+ const names=order('camilo',rows);
+ assert.ok(names.indexOf('track:Perdidos en Rio · Camilo Sesto')<names.indexOf('track:Karaoke Vida · Karaoke Stars'));
+ assert.ok(names.indexOf('track:Perdidos en Rio · Camilo Sesto')<names.indexOf('track:Tribute Hit (Cover) · Cover Band'));
+});

@@ -20,7 +20,7 @@ const isCredit=(credit:string|null,name:string)=>!!name&&(norm(credit)===name||m
 /**
  * Fixed presentation tiers for the Buscar list. Pure and stable: it never adds,
  * drops or rewrites a row, and keeps the incoming order inside a tier.
- *  0 exact artist · 1 its albums (complete first) · 2 its songs · 3 the rest
+ *  0 exact artist · 1 its albums (complete first) · 2 songs titled like the query, then its songs · 3 the rest
  *  4 versions (cover, karaoke, tribute, piano, instrumental, lullaby, in the style of)
  *  5 LRCLIB without catalogue backing · 6 LRCLIB whose title repeats the artist
  */
@@ -31,12 +31,12 @@ export function rankMusicChoices<T extends RankableChoice>(query:string,rows:rea
  // Without a known exact artist ("dua" for Dua Lipa), containing the query is not suspicious.
  const exactArtist=rows.some(row=>row.kind==='artist'?norm(row.title)===q:isCredit(row.artist,q));
  const isVersion=(row:T)=>{
+  // The exact artist's own songs are never "versions", even with a version word in the title.
+  if(row.kind!=='artist'&&isCredit(row.artist,q))return false;
   const fields=[row.title,row.album,row.artist].map(norm);
   const wordHit=VERSION_WORDS.some(word=>!hasPhrase(q,word)&&!word.split(' ').every(part=>queryWords.has(part))&&fields.some(field=>hasPhrase(field,word)));
-  if(wordHit)return true;
-  // A performer that merely contains the query ("Coldplay Tribute Band") is not the artist.
-  const credit=norm(row.artist);
-  return exactArtist&&row.kind!=='artist'&&!!credit&&hasPhrase(credit,q)&&!isCredit(row.artist,q);
+  // A homonym that merely contains the query ("Camilo Sesto") is "the rest", not a version.
+  return wordHit;
  };
  const tier=(row:T)=>{
   const title=norm(row.title);
@@ -49,13 +49,15 @@ export function rankMusicChoices<T extends RankableChoice>(query:string,rows:rea
   if(row.kind==='artist')return title===q?0:isVersion(row)?4:3;
   if(isVersion(row))return 4;
   if(isCredit(row.artist,q))return row.kind==='album'?1:2;
+  // With a known artist, a song titled exactly like the query ("Sorry", "Hello") outranks that artist's other songs.
+  if(exactArtist&&row.kind==='track'&&norm(row.displayTitle??row.title)===q)return 2;
   return 3;
  };
  const kindOrder={artist:0,album:1,track:2} as const;
  const key=(row:T,index:number)=>{
   const level=tier(row);
   const short=level===1&&(shortRelease(row.title)||isCompilationAlbumName(row.title)||(/\b(?:single|ep)\s*$/iu.test(row.title.trim())))?1:0;
-  const titleEquals=level>=3&&norm(row.displayTitle??row.title)===q?0:1;
+  const titleEquals=(level>=3||level===2)&&norm(row.displayTitle??row.title)===q?0:1;
   return [level,short,titleEquals,level>=3?kindOrder[row.kind]:0,index] as const;
  };
  return rows.map((row,index)=>({row,k:key(row,index)})).sort((a,b)=>{
