@@ -138,15 +138,19 @@ async function saveRelease(track:Track,release:CatalogRelease,accountId:string,l
 }
 
 
+/** Network failure or 5xx: the answer is unknown, so callers must not record it as "not found". */
+export class SpotifyUnavailable extends Error {constructor(){super('Spotify no respondió.');}}
+/** `null` means Spotify answered with no usable release (404, other 4xx or no match); transient failures throw. */
 export async function readSpotifyRelease(id:string,signal:AbortSignal):Promise<SpotifyRelease|null>{
  if(!/^[A-Za-z0-9]{22}$/.test(id))return null;
  try{
   const response=await fetch('/api/spotify-track/'+id,{signal,credentials:'omit',cache:'no-store'});
   if(response.status===429)throw new RateLimited(response);
+  if(response.status>=500)throw new SpotifyUnavailable();
   if(!response.ok)return null;
   const release=copyCatalogRelease(await response.json());
   return release?.source==='spotify'&&release.trackId===id?release:null;
- }catch(error){if(error instanceof RateLimited)throw error;return null;}
+ }catch(error){if(error instanceof RateLimited||error instanceof SpotifyUnavailable)throw error;throw new SpotifyUnavailable();}
 }
 
 export interface SpotifyCatalogProgress {total:number;checked:number;linked:number;covers:number}
@@ -162,7 +166,7 @@ export async function enrichSpotifyPlaylist(
   let release=trackCatalogRelease(track);
   const appleNeeded=(value:SpotifyRelease)=>!value.artworkUrl||!value.itunesReleaseId&&appleAlbums.has(musicCatalogKey(value.title));
   if((!release||!release.artworkUrl||release.source==='spotify'&&appleNeeded(release))&&!Object.keys(track.manualOverrides??{}).length){
-   let exact=release?.source==='spotify'?release:spotifyId?await spotify(spotifyId,signal):null;
+   let exact=release?.source==='spotify'?release:spotifyId?await spotify(spotifyId,signal).catch(error=>{if(error instanceof RateLimited)throw error;return null;}):null;
    if(!live())break;
    if(exact&&track.album&&musicCatalogKey(track.album)!==musicCatalogKey(exact.title))exact=null;
    const song=track.catalogChoice?.source==='spotify'?track.catalogChoice:track;

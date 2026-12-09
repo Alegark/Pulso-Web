@@ -1,3 +1,4 @@
+import {savedProgressText} from '../library/plural';
 type DownloadNotificationKind='song'|'album'|'collection'|'test';
 export type NotificationSupport='ready'|'install-ios'|'unsupported';
 export interface NotificationHost {
@@ -69,7 +70,7 @@ export function createDownloadNotifications(host:NotificationHost){
   });
  }
  function collectionOutcome(key:unknown,title:string,outcome:'finished'|'paused',saved:number,total:number,current:()=>boolean,account?:string){
-  const summary=`${saved} de ${total} guardadas`;
+  const summary=`${savedProgressText(saved,total)}`;
   const detail=outcome==='paused'?' · abre Pulso para continuar':saved<total?` · ${total-saved} sin copia`:'';
   notify('collection',key,title,summary+detail,true,current,false,account);
  }

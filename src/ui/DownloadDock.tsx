@@ -1,3 +1,4 @@
+import {savedProgressText} from '../library/plural';
 import {appDiagnosticSession} from '../diagnostics/session';
 import {useEffect,useId,useLayoutEffect,useReducer,useRef,useState,useSyncExternalStore,type KeyboardEvent,type PointerEvent,type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
@@ -57,7 +58,7 @@ function readPosition():Point|null{
  return null;
 }
 
-export function DownloadDock({accountId,message,review,onReviewStorage,updateWait,onStopUpdate,pendingDownload,queuedPauseReason,onRetryQueued}:{accountId?:string;updateWait?:'checking'|'updating'|null;onStopUpdate?:()=>void;queuedPauseReason?:string;onRetryQueued?:()=>void;pendingDownload?:{saved:number;total:number;title?:string;reason?:string;retaking:boolean;onContinue:()=>void};message?:{text:string}|null;review?:ReactNode;onReviewStorage?:()=>void}){
+export function DownloadDock({botLabels,accountId,message,review,onReviewStorage,updateWait,onStopUpdate,pendingDownload,queuedPauseReason,onRetryQueued}:{botLabels?:readonly string[];accountId?:string;updateWait?:'checking'|'updating'|null;onStopUpdate?:()=>void;queuedPauseReason?:string;onRetryQueued?:()=>void;pendingDownload?:{saved:number;total:number;title?:string;reason?:string;retaking:boolean;onContinue:()=>void};message?:{text:string}|null;review?:ReactNode;onReviewStorage?:()=>void}){
  const {active:activeRun,notice,queued,queueAccount,removeQueued}=useAlbumDownloadState();
  const scoped=(run:AlbumCoordinator['active'])=>run?.accountId===undefined||run.accountId===accountId?run:undefined;
  const active=scoped(activeRun),running=!!active;
@@ -134,7 +135,7 @@ export function DownloadDock({accountId,message,review,onReviewStorage,updateWai
 
  const pendingBatch=!running?pendingDownload:undefined;
  useLayoutEffect(()=>{if(pendingBatch)setFinished(null);},[!!pendingBatch]);
- const pendingMessage=pendingBatch&&(pendingBatch.retaking?'Retomando…':`Descarga pendiente · ${pendingBatch.saved} de ${pendingBatch.total} guardadas`);
+ const pendingMessage=pendingBatch&&(pendingBatch.retaking?'Retomando…':`Descarga pendiente · ${savedProgressText(pendingBatch.saved,pendingBatch.total)}`);
  const pauseReason=displayMessage(pendingBatch?.reason??(!running?queuedPauseReason:undefined));
  const visible=!!updateMessage||running||!!finished||!!transient||reviewing||!!pendingBatch||waiting.length>0;
  const currentNotice=running?notice:pendingBatch?undefined:finished?.notice;
@@ -147,7 +148,7 @@ export function DownloadDock({accountId,message,review,onReviewStorage,updateWai
  });
  const unavailable=remaining.filter(row=>!row.reason&&row.state==='failed').length;
  const pending=remaining.filter(row=>!row.reason&&row.state!=='failed').length;
- const summary=[`${saved} de ${total} guardadas`,...reasonCounts,
+ const summary=[`${savedProgressText(saved,total)}`,...reasonCounts,
   ...(unavailable?[`${unavailable} no disponible${unavailable===1?'':'s'}`]:[]),
   ...(pending?[`${pending} pendiente${pending===1?'':'s'}`]:[]),
  ].join(' · ');
@@ -229,7 +230,7 @@ export function DownloadDock({accountId,message,review,onReviewStorage,updateWai
     data-positioned={!!position} data-expanded={showingDetails} data-pending={!!pendingBatch&&!updateMessage&&!reviewing&&!showingDetails&&!transient&&!pauseReason}>
     {updateMessage?<p className="download-dock__message">{updateMessage}</p>:reviewing?review:pendingBatch||currentNotice||running||waiting.length?<><button ref={handle} type="button" className="download-dock__handle"
      aria-expanded={expanded} aria-controls={expanded?panelId:undefined} aria-describedby={hintId}
-     aria-label={running?`${expanded?'Plegar':'Ver'} descargas · ${saved} de ${total} guardadas`:undefined}
+     aria-label={running?`${expanded?'Plegar':'Ver'} descargas · ${savedProgressText(saved,total)}`:undefined}
      onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={endPointer} onPointerCancel={endPointer} onLostPointerCapture={endPointer}
      onKeyDown={moveWithKey} onClick={event=>{if(event.detail&&ignoreClick.current){ignoreClick.current=false;return;}setExpanded(value=>!value);}}>
       <DownloadIcon done={!pendingBatch&&!running&&total>0&&saved===total}/>
@@ -242,7 +243,7 @@ export function DownloadDock({accountId,message,review,onReviewStorage,updateWai
       {!pendingBatch&&currentNotice&&<p>{running?summary:finished?.stopped?'Descarga detenida':'Descarga finalizada'}</p>}
       {running&&currentIndex>=0&&<p><bdi dir="auto">{currentNotice?.titles?.[currentIndex]??`Canción ${currentIndex+1}`}</bdi></p>}
       {detailMessage&&<p>{detailMessage}</p>}
-      {song&&<p>Última: {seconds(song.totalMs)} s · {song.botsTried} {song.botsTried===1?'bot':'bots'} · {song.candidatesTried} {song.candidatesTried===1?'opción':'opciones'}
+      {song&&<p>Última: {song.winningBotSlot!==null&&botLabels?.[song.winningBotSlot]?`${botLabels[song.winningBotSlot]} · `:''}{seconds(song.totalMs)} s · {song.botsTried} {song.botsTried===1?'bot':'bots'} · {song.candidatesTried} {song.candidatesTried===1?'opción':'opciones'}
        {song.candidatesRejected>0&&` (${song.candidatesRejected} ${song.candidatesRejected===1?'rechazada':'rechazadas'}${mismatches?': '+mismatches:''})`}
        {song.firstBotReplyMs>0&&` · bot ${seconds(song.firstBotReplyMs)} s`}{song.callbackPollMs>0&&` · callback ${seconds(song.callbackPollMs)} s`}
        {song.transferMs>0&&` · red ${seconds(song.transferMs)} s`}{song.importMs>0&&` · guardado ${seconds(song.importMs)} s`}
@@ -294,7 +295,7 @@ export function CollectionDownloadButton({label,disabled,complete,onStart,paused
  const showProgress=!!ownRun||paused||running&&!collectionKey;
  const buttonDisabled=!showProgress&&!managed&&!!(disabled||complete);
  const {saved,total}=downloadCounts(notice);
- const name=showProgress?ownRun?`Gestionar descarga de ${ownRun.title}`:paused?label:`Ver descargas · ${saved} de ${total} guardadas`:
+ const name=showProgress?ownRun?`Gestionar descarga de ${ownRun.title}`:paused?label:`Ver descargas · ${savedProgressText(saved,total)}`:
   waiting?`Gestionar descarga en cola de ${waiting.title}`:complete?'Todas las canciones descargadas':label;
  useLayoutEffect(()=>{
   const node=dialog.current;

@@ -527,6 +527,26 @@ test('T56-C1-U3 · Spotify: 600 ms entre pedidos, un 429 pausa 60 s sin perder l
  });
 });
 
+test('T57-H4-U2 · un fallo de red de Spotify no escribe la caché negativa y se reintenta; un 404 sí',async()=>{
+ await withSpotifyHarness(async h=>{
+  const cache=new PlayerArtworkCache();
+  cache.saveProviderMiss=async(key,miss)=>{h.misses.push({key,signature:miss.signature});};
+  let failing=true;
+  const provider=fakeProvider(()=>({state:'miss',definitive:true}));
+  const prefetcher=new ArtworkPrefetcher({cache,provider,readLocal:localUnrecorded(),online:()=>true,visible:()=>true,idle:()=>true,now:h.clock,sleep:async ms=>{h.advance(ms);},
+   fetchCatalog:async()=>null,spotifyRelease:async id=>{h.calls.push({id,at:h.clock()});if(failing)throw new Error('network');return null;}});
+  const job=spotifyJob(1,false);
+  try{
+  prefetcher.schedule([job]);await prefetcher.resume();
+  assert.equal(h.misses.length,0,'el fallo de red no se guarda 7 días');
+  assert.notEqual(prefetcher.stats.outcomes[job.key],'miss');
+  failing=false;h.advance(31_000);await prefetcher.resume();
+  assert.equal(h.calls.length,2,'se reintenta');
+  assert.deepEqual(h.misses.map(m=>m.key),[job.key],'una respuesta sin portada sí entra en la caché negativa');
+  }finally{prefetcher.dispose();cache.retire();}
+ });
+});
+
 test('T56-C1-U4 · Spotify sin portada prueba iTunes y, si falla, registra el fallo en la caché negativa',async()=>{
  await withSpotifyHarness(async h=>{
   const cache=new PlayerArtworkCache();

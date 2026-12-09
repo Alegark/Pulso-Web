@@ -56,7 +56,7 @@ try{
   await progress.locator('.download-dock__handle').click();
   await button('Detener').waitFor();
   await b.evaluate(()=>{Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});document.dispatchEvent(new Event('visibilitychange'));window.batchFixture.release();});
-  await summary('3 de 3 guardadas');
+  await summary('3 de 3 canciones guardadas');
   assert.equal(await b.evaluate(()=>window.batchFixture.lookups()),3);
   await b.reload();await b.waitForFunction(()=>!!window.libraryFixture);
   await ui();await button('Descargar selección').click();await b.waitForFunction(()=>window.batchFixture.lookups()===1);
@@ -67,7 +67,7 @@ try{
   assert.equal(await button('Continuar').count(),1);
   assert.equal(await b.evaluate(()=>window.batchFixture.lookups()),0);
   await button('Continuar').press('Enter');await b.evaluate(()=>window.batchFixture.release());
-  await summary('3 de 3 guardadas');
+  await summary('3 de 3 canciones guardadas');
   assert.equal(await b.evaluate(()=>window.batchFixture.lookups()),3);
   report.cases.push({engine,test:'mobile dock survives navigation, exposes one global resume and only storage discards',status:'PASS'});
   await b.evaluate(()=>window.libraryFixture.stageMissingBatch());await b.reload();
@@ -85,7 +85,7 @@ try{
   await button('Abrir playlist').click();
   assert.deepEqual(await b.evaluate(()=>window.libraryFixture.missingBatchState()),{active:false,held:'save'});
   await button('Descargar selección').click();await b.evaluate(()=>window.batchFixture.release());
-  await summary('3 de 3 guardadas');
+  await summary('3 de 3 canciones guardadas');
   report.cases.push({engine,test:'missing track can be discarded while its uncertain receipt stays separate from future batches',status:'PASS'});
   const replacement=await b.evaluate(()=>window.libraryFixture.verifyReplacement(80));
   assert.equal(replacement.before.state,'uncertain');
@@ -106,7 +106,7 @@ try{
   assert.deepEqual(await b.evaluate(()=>window.trackReviewFixture.queries),[]);
   assert.equal(await b.evaluate(()=>window.trackReviewFixture.held(140).kind),'network');
   await button('Reintentar esta canción').click();
-  await summary('0 de 1 guardadas · 1 no existe');
+  await summary('0 de 1 canción guardada · 1 no existe');
   assert.deepEqual(await b.evaluate(()=>window.trackReviewFixture.queries),['Título corregido']);
   assert.equal(await b.evaluate(()=>window.trackReviewFixture.held(140)),null);
   await review('Título corregido');
@@ -146,7 +146,7 @@ try{
    await page.evaluate(mode=>window.libraryFixture.mountAutomaticBatch(mode),mode);
    await page.getByRole('button',{name:mode==='resume'?'Continuar':'Descargar playlist completa',exact:true}).click();
    const dock=page.getByRole('region',{name:'Descargas',exact:true});
-   await dock.locator('.download-dock__handle').getByText(mode==='exhausted'?'3 de 4 guardadas · 1 sin archivo válido':'4 de 4 guardadas',{exact:true}).waitFor();
+   await dock.locator('.download-dock__handle').getByText(mode==='exhausted'?'3 de 4 canciones guardadas · 1 sin archivo válido':'4 de 4 canciones guardadas',{exact:true}).waitFor();
    assert.equal(await dock.locator('button').filter({hasText:'Revisar descarga'}).count(),0);
    const trace=await page.evaluate(async()=>({requests:window.automaticFixture.requests,downloads:window.automaticFixture.downloads,saves:window.automaticFixture.saves,receipt:await window.automaticFixture.receipt()}));
    const thirdRequests=mode==='same-provider'?['A Lote 3','A Lote 3']:mode==='transient'?['A Lote 3']:['A Lote 3','B Lote 3','C Lote 3'];

@@ -31,7 +31,7 @@ const fixture=(release='old')=>({name:'playlist-resume-sdk-test',enforce:'pre',r
    .replace('prepare:async manual=>{',
    'prepare:async manual=>{if (document.documentElement.dataset.testUpdateBlocked === "true") return false;')
    .replace("await refresh(false,false,diagnostic,'refresh',false,true);","await window.testBeforeImportRefresh?.();await refresh(false,false,diagnostic,'refresh',false,true);")+`
-document.documentElement.dataset.testBuild=${JSON.stringify(release)};window.testEmit=emit;window.testCopyState=id=>availability.get(id)?.state;`;
+document.documentElement.dataset.testBuild=${JSON.stringify(release)};window.testEmit=emit;window.testDiagnostics=diagnostics;window.testCopyState=id=>availability.get(id)?.state;`;
   if(id.endsWith('/src/service-worker/download-update.ts'))return code.replace(' },bundle)};',` },bundle)};
    const account=sessionStorage.getItem('testonly-external-version-check');
    if(account){
@@ -307,7 +307,7 @@ try{
       });
       dockNotice.observe(document,{childList:true,characterData:true,subtree:true});
      }
-     if(mode==='update-resume'||mode==='update-single'||mode.startsWith('update-auto')||mode.startsWith('update-priority')||mode.startsWith('update-album-')||channel){
+     if(mode==='single'||mode==='update-resume'||mode==='update-single'||mode.startsWith('update-auto')||mode.startsWith('update-priority')||mode.startsWith('update-album-')||channel){
       const play=HTMLMediaElement.prototype.play;
       HTMLMediaElement.prototype.play=function(...args){
        sessionStorage.setItem('testonly-plays',String(1+Number(sessionStorage.getItem('testonly-plays'))));
@@ -574,7 +574,7 @@ try{
       await panel.getByText('Álbum de prueba',{exact:true}).waitFor();
       releaseSearch();
      }
-     await handle.getByText('1 de 2 guardadas · 1 no existe',{exact:true}).waitFor();
+     await handle.getByText('1 de 2 canciones guardadas · 1 no existe',{exact:true}).waitFor();
      await handle.click();
      await panel.locator('li[data-failed=true]').getByText('No existe en tus bots',{exact:true}).waitFor();
      await panel.locator('li[data-failed=false]').getByText('Pista 4',{exact:true}).waitFor();
@@ -613,7 +613,7 @@ try{
      await page.reload({waitUntil:'commit'});
      if(externalVersion){
       await page.locator('.bot-providers-list li').first().waitFor({state:'attached'});
-      await dock.getByText('Descarga pendiente · 2 de 4 guardadas',{exact:true}).waitFor();
+      await dock.getByText('Descarga pendiente · 2 de 4 canciones guardadas',{exact:true}).waitFor();
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
       assert.equal(trace.length,0);
       await page.evaluate(()=>window.testReleaseExternalVersion());
@@ -621,7 +621,7 @@ try{
      if(priority){
       await page.waitForFunction(()=>sessionStorage.getItem('pulso-shell:download-intent:v1')===null);
       await page.evaluate(()=>{delete document.documentElement.dataset.testHoldTracks;document.dispatchEvent(new Event('visibilitychange'));window.testEmit();});
-      await dock.getByText('Descarga pendiente · 0 de 1 guardadas',{exact:true}).waitFor();
+      await dock.getByText('Descarga pendiente · 0 de 1 canción guardada',{exact:true}).waitFor();
       await page.waitForTimeout(400);
       assert.equal(await page.evaluate(account=>JSON.parse(localStorage.getItem('pulso:library-download:v1:'+account)).id,user),previousId);
       if(albumHandoff)assert.equal(trace.length,0);
@@ -634,7 +634,7 @@ try{
       if(abandonedAlbum){
        if(mode==='update-album-other-edition')await page.locator('.album-tracks').getByText('Pista del respaldo',{exact:true}).waitFor();
        await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
-       await handle.getByText('1 de 1 guardadas',{exact:true}).waitFor();
+       await handle.getByText('1 de 1 canción guardada',{exact:true}).waitFor();
        assert.deepEqual(trace.filter(event=>event.kind==='search').map(event=>event.title),['Pista 3','Pista 3']);
        assert.equal(await page.evaluate(()=>Number(sessionStorage.getItem('testonly-plays'))),0);
        assert.equal(await page.evaluate(account=>localStorage.getItem('pulso:library-download:v1:'+account),user),null);
@@ -649,7 +649,7 @@ try{
      if(mode==='update-auto-busy'){
       await page.evaluate(()=>{document.documentElement.dataset.testBusy='true';window.testEmit();});
       releaseStartupProbe();
-      await dock.getByText('Descarga pendiente · 2 de 4 guardadas',{exact:true}).waitFor();
+      await dock.getByText('Descarga pendiente · 2 de 4 canciones guardadas',{exact:true}).waitFor();
       assert.equal(await dock.getByText(/Biblioteca está ocupada/).count(),0);
       assert.equal(trace.length,0);
       await page.evaluate(()=>{delete document.documentElement.dataset.testBusy;window.testEmit();});
@@ -753,6 +753,7 @@ try{
      const start=singleMode?page.getByRole('button',{name:/^Escuchar Pista 3(, |$)/}):
       header.getByRole('button',{name:'Descargar playlist completa',exact:true});
      if(updating)pointer='new';
+     if(mode==='single'){await page.evaluate(()=>window.testDiagnostics.setEnabled(true));}
      await start.click();
      if(updating)await page.waitForURL(origin+next.entry);
     }
@@ -797,7 +798,7 @@ try{
       if(mode==='stop-reload'){
        await handle.click();
        await dock.getByRole('button',{name:'Detener',exact:true}).click();
-       await dock.getByText('Descarga pendiente · 2 de 4 guardadas',{exact:true}).waitFor();
+       await dock.getByText('Descarga pendiente · 2 de 4 canciones guardadas',{exact:true}).waitFor();
       }
       const stored=await page.evaluate(account=>JSON.parse(localStorage.getItem('pulso:library-download:v1:'+account)),user);
       assert.equal(stored.autoResume,mode!=='stop-reload');
@@ -820,7 +821,7 @@ try{
       await page.locator('.shell-nav').waitFor();
       assert.equal(await page.getByRole('heading',{name:'Playlist pendiente'}).count(),0);
       if(mode==='stop-reload'){
-       await dock.getByText('Descarga pendiente · 2 de 4 guardadas',{exact:true}).waitFor();
+       await dock.getByText('Descarga pendiente · 2 de 4 canciones guardadas',{exact:true}).waitFor();
        await dock.getByRole('button',{name:'Continuar',exact:true}).waitFor();
        assert.equal(await page.getByRole('button',{name:'Continuar',exact:true}).count(),1);
        await page.locator('.bot-providers-list li').first().waitFor({state:'attached'});
@@ -837,7 +838,7 @@ try{
      }else if(mode==='paused-hidden'){
       await page.waitForFunction(()=>window.testNotifications.some(notice=>!notice.silent));
       assert.deepEqual(await page.evaluate(()=>window.testNotifications.filter(n=>!n.silent).map(n=>n.body)),
-       ['2 de 4 guardadas · abre Pulso para continuar']);
+       ['2 de 4 canciones guardadas · abre Pulso para continuar']);
       assert.equal(await page.evaluate(account=>JSON.parse(localStorage.getItem('pulso:library-download:v1:'+account)).autoResume,user),false);
       assert.equal(thirdSearches(),1);
       assert.equal(await page.evaluate(()=>document.visibilityState),'hidden');
@@ -886,11 +887,30 @@ try{
     }
     const allSaved=channel||fallback||updating||['autoheal','cooldown','ack-lost','single'].includes(mode);
     const [reasonCount,reasonText]=reasons[mode]??reasons.invalid;
-    const summary=singleMode?'1 de 1 guardadas':allSaved?'4 de 4 guardadas':`3 de 4 guardadas · ${reasonCount}`;
+    const summary=singleMode?'1 de 1 canción guardada':allSaved?'4 de 4 canciones guardadas':`3 de 4 canciones guardadas · ${reasonCount}`;
     await handle.getByText(summary,{exact:true}).waitFor({timeout:45000});
     assert.equal(await handle.getAttribute('aria-expanded'),'false');
     await handle.evaluate(button=>button.click());
     await panel.getByText('Descarga finalizada',{exact:true}).waitFor();
+    if(mode==='single'){
+     // T57-H3: the last-song line names the bot that delivered (bot 101 failed, 102 delivered). The fixture labels bots by username.
+     const last=await panel.getByText(/^Última: /).first().innerText();
+     assert.match(last,/^Última: deezermusicbot · .* · 2 bots/,last);
+    {
+     // T57-H1: tapping an undownloaded playlist song downloads it and then plays it.
+     const mini=page.locator('.mini-player');
+     await mini.locator('.mini-player__title').filter({hasText:/^Pista 3$/}).waitFor({timeout:10000});
+     await mini.getByRole('button',{name:'Pausar',exact:true}).waitFor({timeout:10000});
+     assert.ok(await page.evaluate(()=>Number(sessionStorage.getItem('testonly-plays')))>=1,'play() was called');
+     await header.getByRole('button',{name:'Pausar playlist',exact:true}).waitFor({timeout:10000});
+     assert.equal(await page.locator('.library-detail .tracks progress').count(),0);
+     assert.equal(await page.getByText(/Copia guardada/).count(),0);
+     assert.equal(await page.getByRole('alert').count(),0);
+    }
+     // T57-H1: continuous advance fetches and plays the next song.
+     await page.locator('.mini-player__title').filter({hasText:/^Pista 4$/}).waitFor({timeout:45000});
+     await waitForWorker(()=>trace.some(event=>event.kind==='read'&&event.title==='Pista 4'));
+    }
     assert.equal(await panel.locator('li').count(),singleMode?1:4);
     assert.equal(await page.locator('.library-detail .download-dock, .library-detail [aria-label="Revisión de descarga"]').count(),0);
     for(const label of ['Ver canciones','Continuar descarga de Biblioteca']){
@@ -938,7 +958,7 @@ try{
       assert.ok(notices.some(notice=>notice.silent&&notice.body.includes('guardadas')));
       if(!backgroundModes.includes(mode)||mode==='wake-restore')
        assert.ok(notices.some(notice=>notice.body.includes((['reconnect','uncertain-send','wake-restore'].includes(mode)||suspending)?'Reconectando':'Telegram pide esperar')));
-      assert.deepEqual(notices.filter(notice=>!notice.silent).map(notice=>notice.body),['4 de 4 guardadas']);
+      assert.deepEqual(notices.filter(notice=>!notice.silent).map(notice=>notice.body),['4 de 4 canciones guardadas']);
       assert.ok(notices.every(notice=>notice.tag==='pulso-download-collection'));
      }
     }else if(fallback){
@@ -950,7 +970,7 @@ try{
      const notices=await page.evaluate(()=>window.testNotifications);
      assert.ok(notices.every(notice=>!notice.body.includes('Reconectando')&&!notice.body.includes('Telegram pide esperar')));
      assert.equal(restores,restoresBeforeResume,'healthy transport should not restore during an isolated bot failure');
-    }else assert.deepEqual(searches.map(e=>e.title),singleMode?['Pista 3','Pista 3']:mode==='parked'?['Pista 4']:mode==='ack-lost'?['Pista 3','Pista 4']:mode==='missing-metadata'?['Pista 1','Pista 2','Pista 4']:[...(fresh?['Pista 1','Pista 2']:[]),'Pista 3','Pista 3','Pista 4']);
+    }else assert.deepEqual(searches.map(e=>e.title),singleMode?(mode==='single'?['Pista 3','Pista 3','Pista 4']:['Pista 3','Pista 3']):mode==='parked'?['Pista 4']:mode==='ack-lost'?['Pista 3','Pista 4']:mode==='missing-metadata'?['Pista 1','Pista 2','Pista 4']:[...(fresh?['Pista 1','Pista 2']:[]),'Pista 3','Pista 3','Pista 4']);
     if(mode==='ack-lost'){
      const lost=await page.evaluate(()=>window.__TESTONLY_outcomes.filter(outcome=>outcome.type==='lost-ack'));
      assert.deepEqual(lost,[{type:'lost-ack',writeState:'published'}]);
@@ -1009,7 +1029,7 @@ try{
      assert.equal(complete,4);
     }
     const linked=copies.map(Boolean);
-    assert.deepEqual(linked,singleMode?[false,false,true,false]:[true,true,allSaved,true]);
+    assert.deepEqual(linked,singleMode?[false,false,true,mode==='single']:[true,true,allSaved,true]);
     if(singleMode)assert.equal(await page.evaluate(({user,id})=>localStorage.getItem('pulso:library-download-held:v1:'+user+':'+id),{user,id:ids[2]}),null);
     assert.equal(new Set(copies.filter(Boolean).map(copy=>copy.id)).size,linked.filter(Boolean).length);
     assert.deepEqual(copies.map((copy,index)=>copy?.digest??null),linked.map((saved,index)=>

@@ -1525,7 +1525,7 @@ async function checkCase(browser,engine,mode,repetition,origin,bundle){
    await page.locator('.shell-nav').waitFor();
   }
   const hasMissing=mode==='missing'||mode==='stale-checkpoint';
-  const expectedSummary=hasMissing?'9 de 10 guardadas · 1 no existe':'30 de 30 guardadas';
+  const expectedSummary=hasMissing?'9 de 10 canciones guardadas · 1 no existe':'30 de 30 canciones guardadas';
   const downloadState=page.getByRole('status').filter({hasText:mode==='full'?/^Descarga (finalizada|detenida|pendiente) ·/:/^Descarga (finalizada|detenida) ·/});
   await downloadState.waitFor({state:'attached',timeout:135000});
   const reportedState=await downloadState.textContent();
@@ -1741,7 +1741,7 @@ async function checkSpeed(browser,engine,origin,bundle,mode,delayMs,backend,coun
     const progress=document.querySelector('.download-dock progress');
     if(progress?.value>state.marks.length&&state.marks.length<count-1)state.marks.push(performance.now());
     const statuses=[...document.querySelectorAll('[role="status"]')].map(node=>node.textContent);
-    const final=`Descarga finalizada · ${count} de ${count} guardadas`;
+    const final=`Descarga finalizada · ${count} de ${count} canciones guardadas`;
     if(statuses.includes(final)&&state.marks.length===count-1)state.marks.push(performance.now());
     if(statuses.some(text=>/^Descarga (finalizada|detenida) ·/.test(text)&&text!==final))state.failed=true;
    }).observe(document,{subtree:true,childList:true,characterData:true,attributes:true});
@@ -1945,7 +1945,7 @@ async function checkTurnaround(browser,engine,origin,scenario){
     if(!dock)return;
     const progress=dock.querySelector('progress')?.value??0;
     if(progress>sample.marks.length)sample.marks.push(performance.now());
-    if([...document.querySelectorAll('[role="status"]')].some(node=>node.textContent.startsWith(`Descarga finalizada · ${saved} de ${total} guardadas`))){
+    if([...document.querySelectorAll('[role="status"]')].some(node=>node.textContent.startsWith(`Descarga finalizada · ${saved} de ${total} canciones guardadas`))){
      if(sample.marks.length<total)sample.marks.push(performance.now());
      sample.summary=dock.querySelector('.download-dock__handle')?.textContent;sample.endedAt??=performance.now();
     }

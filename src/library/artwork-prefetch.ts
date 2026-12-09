@@ -288,12 +288,14 @@ export class ArtworkPrefetcher {
      const wait=this.lastSpotifyAt+SPOTIFY_GAP_MS-this.now();
      if(wait>0){await this.sleep(wait);if(!this.current())return;if(!sameJob())continue;}
      this.lastSpotifyAt=this.now();
-     let release:{title?:string;artworkUrl?:string}|null=null,limited:RateLimited|null=null;
+     let release:{title?:string;artworkUrl?:string}|null=null,limited:RateLimited|null=null,unknown=false;
      try{release=await this.spotifyRelease!(job.spotifyTrackId,token.signal);}
-     catch(error){if(error instanceof RateLimited)limited=error;}
+     catch(error){if(error instanceof RateLimited)limited=error;else unknown=true;}
      if(!this.current())return;
      if(!sameJob())continue;
      if(limited){this.pausedUntil=Math.max(this.pausedUntil,this.now()+Math.max(SPOTIFY_PAUSE_MS,limited.retryAfterMs));continue;}
+     // A network failure or 5xx says nothing about the release: retry later, never write the negative cache.
+     if(unknown){this.attempts.set(job.key,(this.attempts.get(job.key)??0)+1);this.transient(job);continue;}
      this.spotifyTried.add(job.key);
      if(release?.artworkUrl){
       let blob:Blob|null=null;try{blob=await this.fetchCatalog(release.artworkUrl,this.cache);}catch{/* Fall back to iTunes. */}

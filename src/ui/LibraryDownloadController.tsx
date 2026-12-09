@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
+import {pickCapture} from '../library/capture-selection';
 import {savedProgressText} from '../library/plural';
 import {downloadNotifications} from '../pwa/download-notifications';
 import {createPortal} from 'react-dom';
@@ -204,7 +205,7 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
   }
   if(!p.client||!p.connected||phase!=='connected'){setNotice('Conecta Telegram y configura un bot para descargar en este dispositivo.');return 'deferred';}
   if(!p.bots||!providers.length){setNotice('Telegram está conectado. Configura un bot de música compatible.');return 'deferred';}
-  const attempt=(request.play?(saveOnly?p.capture:p.capturePlay):p.captureBatch??p.capture)?.(!!restore);
+  const attempt=pickCapture(p,request.play,saveOnly,!!restore);
   if(!attempt?.current()){
    if(automatic)autoArmed.current=true;
    else setNotice('Biblioteca está ocupada. Revisa Almacenamiento si hay una copia pendiente y vuelve a continuar.');
@@ -667,7 +668,7 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
    <button type="button" onClick={()=>{checking.current?.abort();setReview(null);}}>Cerrar revisión</button>
  </div>;
  return <>
-  <DownloadDock key={props.accountId} accountId={props.accountId} updateWait={props.updateWait} onStopUpdate={stopUpdate} message={notice}
+  <DownloadDock key={props.accountId} botLabels={orderedProviders(props.bots).map(provider=>provider.label)} accountId={props.accountId} updateWait={props.updateWait} onStopUpdate={stopUpdate} message={notice}
    queuedPauseReason={queuePause?.reason} onRetryQueued={queuePause&&navigator.onLine!==false?retryQueued:undefined} review={reviewContent} onReviewStorage={props.onReviewStorage}
    pendingDownload={pending?{saved:pending.saved??0,total:pending.trackIds.length,title:pending.title,reason:pending.pauseMessage,retaking,onContinue:()=>{
     autoArmed.current=false;void startChecked(resumeRequest(pending),pending);

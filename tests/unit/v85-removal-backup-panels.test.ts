@@ -434,7 +434,7 @@ export async function rejectedCheckpointDiscard(mode){
   const discard=await until(()=>button('Descartar selección pendiente'));
   const notice=document.querySelector('.pulso-visually-hidden[role="status"]');
   const noticeBefore=notice?.textContent;
-  assert(noticeBefore?.includes('Descarga pendiente · 1 de 2 guardadas'),'Pending notice before discard');
+  assert(noticeBefore?.includes('Descarga pendiente · 1 de 2 canciones guardadas'),'Pending notice before discard');
   Storage.prototype.removeItem=function(key){
    if(key===collectionQueueStorageKey(account)){
     queueWrites++;

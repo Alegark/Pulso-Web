@@ -764,16 +764,17 @@ function captureSongPlayback(purpose:'playback'|'download'|'batch'='playback',re
    const planned=slotsWithTrack&&chosenIdx>=0?planInitialCollectionQueue(slotsWithTrack,chosenIdx,id=>id===trackId||isContinuousTrackAvailable(id)):null;
    const orderedIds=planned?.queueTrackIds.length?planned.queueTrackIds:queueTrackIds&&queueTrackIds.length>1&&queueTrackIds.includes(trackId)?[...queueTrackIds]:[trackId];
    const startIndex=orderedIds.indexOf(trackId);
+   const settle=<T,>(result:T):T=>{if(context&&pendingCollectionContext===context)pendingCollectionContext=null;return result;};
    const activate=()=>{if(context&&slotsWithTrack&&chosenIdx>=0){activateCollection({queueEpoch:player.queueEpoch,kind:context.kind,slots:slotsWithTrack});pendingCollectionContext=null;}};
-   if(orderedIds.length>1&&player.entries.length===orderedIds.length&&player.entries.every((entry,index)=>entry.trackId===orderedIds[index])){if(player.index!==startIndex)player.select(startIndex,false);activate();return guardedPlay();}
-   if(orderedIds.length===1&&player.current?.trackId===trackId){activate();return guardedPlay();}
+   if(orderedIds.length>1&&player.entries.length===orderedIds.length&&player.entries.every((entry,index)=>entry.trackId===orderedIds[index])){if(player.index!==startIndex)player.select(startIndex,false);activate();return settle(await guardedPlay());}
+   if(orderedIds.length===1&&player.current?.trackId===trackId){activate();return settle(await guardedPlay());}
    queueing=true;
    const live=()=>current()&&caller();
    try{
     const before=player.queueEpoch;await queue(orderedIds,undefined,[],live,startIndex);
-    if(!live()||busy||copyRemovalBlocked()||player.queueEpoch===before||player.current?.trackId!==trackId)return 'failed' as const;
-    activate();return await guardedPlay();
-   }finally{queueing=false;}
+    if(!live()||busy||copyRemovalBlocked()||player.queueEpoch===before||player.current?.trackId!==trackId)return settle('failed' as const);
+    activate();return settle(await guardedPlay());
+   }catch(error){settle(null);throw error;}finally{queueing=false;}
   },
  });
 }
