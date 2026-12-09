@@ -28,15 +28,28 @@ export function copyLibraryMembership(value:unknown,trackId:string):LibraryMembe
  } catch {return null;}
 }
 
-/** At most 10,000 UUIDs per call; only the requested settings keys are read. */
+const membershipRange=()=>IDBKeyRange.bound(['library-membership',1],['library-membership',1,[]]);
+/** Two range reads, whatever the number of requested tracks; records absent from the range default to added. */
+export async function readMembershipRecords(store:Pick<IDBObjectStore,'getAll'|'getAllKeys'>,ids:readonly string[]):Promise<Set<string>> {
+ const range=membershipRange();
+ const [keys,values]=await Promise.all([request(store.getAllKeys(range)),request(store.getAll(range))]);
+ const records=new Map<string,unknown>();
+ keys.forEach((key,i)=>{if(Array.isArray(key)&&typeof key[2]==='string')records.set(key[2],values[i]);});
+ const result=new Set<string>();
+ for(const id of ids){
+  if(!records.has(id)){result.add(id);continue;}
+  const record=copyLibraryMembership(records.get(id),id);if(!record)throw invalid();if(record.added)result.add(id);
+ }
+ return result;
+}
+
+/** At most 10,000 UUIDs per call; membership is read by key range (constant number of requests). */
 export async function readLibraryTrackIds(trackIds:readonly string[],current:()=>boolean):Promise<ReadonlySet<string>> {
  if(!Array.isArray(trackIds)||trackIds.length>10000||!trackIds.every(uuid))throw invalid();
  check(current);const db=await openExistingDatabase();let tx:IDBTransaction|undefined;let done:Promise<void>|undefined;
  try {
   check(current);tx=admittedTransaction(db,'settings','readonly');done=transactionDone(tx);
-  const store=tx.objectStore('settings');const ids=[...new Set(trackIds)];
-  const values=await Promise.all(ids.map(async id=>{const key=libraryMembershipKey(id);const [value,present]=await Promise.all([request(store.get(key)),request(store.getKey(key))]);return {value,present};}));check(current);
-  const result=new Set<string>();ids.forEach((id,i)=>{const {value,present}=values[i];if(present===undefined){result.add(id);return;}const record=copyLibraryMembership(value,id);if(!record)throw invalid();if(record.added)result.add(id);});
+  const result=await readMembershipRecords(tx.objectStore('settings'),[...new Set(trackIds)]);check(current);
   await done;check(current);return result;
  } catch(error) {if(tx&&done){try{tx.abort();}catch{/* already settled */}try{await done;}catch{/* preserve primary error */}}throw error;}
  finally {closeDatabase(db);}

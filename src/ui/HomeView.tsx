@@ -2,14 +2,6 @@ import {songCount} from '../library/plural';
 import {CollectionCover} from './CollectionCover';
 import {MusicIcon} from './MusicIcon';
 
-export interface HomeTrack {
-  id: string;
-  title: string;
-  artist: string | null;
-  availability: string;
-  canPrepare: boolean;
-}
-
 export interface HomePlaylist {
   trackIds?: readonly string[];
   id: string;
@@ -25,7 +17,6 @@ export interface HomeViewProps {
   syncingPlaylists?: boolean;
   albums?: readonly HomeAlbum[];
   onOpenAlbum?: (key: string, opener: HTMLButtonElement) => void;
-  recent: readonly HomeTrack[];
   playlists: readonly HomePlaylist[];
   empty: boolean;
   canCreate: boolean;
