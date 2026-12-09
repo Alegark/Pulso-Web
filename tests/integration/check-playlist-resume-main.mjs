@@ -661,7 +661,7 @@ try{
      await page.locator('.library-grid button').filter({hasText:'Playlist pendiente'}).click();
      if(mode==='connected'||updating){
       releaseRestore();
-      await page.getByText('Cuenta autenticada en esta pestaña.',{exact:false}).waitFor({state:'attached'});
+      await page.getByText('Tu cuenta de Telegram está conectada.',{exact:false}).waitFor({state:'attached'});
       await page.locator('.bot-providers-list li').first().waitFor({state:'attached'});
      }
      let playsBefore=0;
@@ -669,8 +669,8 @@ try{
       await page.waitForFunction(id=>document.querySelector('meta[name="pulso-release"]')?.content===id,previous.id);
       assert.ok(pointerChecks>=2,'expected a startup probe on each old document');
       if(mode==='update-resume'){
-       await page.getByRole('button',{name:'Escuchar Pista 1',exact:true}).click();
-       await page.getByRole('button',{name:'Pausar desde minirreproductor'}).waitFor();
+       await page.getByRole('button',{name:/^Escuchar Pista 1(, |$)/}).click();
+       await page.locator('.mini-player').getByRole('button',{name:'Pausar',exact:true}).waitFor();
        playsBefore=await page.evaluate(()=>Number(sessionStorage.getItem('testonly-plays')));
        assert.ok(playsBefore>0);
       }
@@ -729,7 +729,7 @@ try{
       await page.waitForURL(origin+next.entry);
       assert.equal(await page.evaluate(()=>sessionStorage.getItem('testonly-update-notice')),'shown');
       await page.locator('.mini-player__title').filter({hasText:/^Pista [12]$/}).waitFor();
-      assert.equal(await page.getByRole('button',{name:'Pausar desde minirreproductor'}).count(),0);
+      assert.equal(await page.locator('.mini-player').getByRole('button',{name:'Pausar',exact:true}).count(),0);
       assert.equal(await page.evaluate(()=>Number(sessionStorage.getItem('testonly-plays'))),playsBefore);
       await page.waitForFunction(()=>sessionStorage.getItem('pulso-shell:download-intent:v1')===null);
      }
@@ -744,7 +744,7 @@ try{
       assert.equal(await dock.count(),0);
       await checkHeader(page,header,engine,screenshots);
      }
-     const start=singleMode?page.getByRole('button',{name:'Escuchar Pista 3',exact:true}):
+     const start=singleMode?page.getByRole('button',{name:/^Escuchar Pista 3(, |$)/}):
       header.getByRole('button',{name:'Descargar playlist completa',exact:true});
      if(updating)pointer='new';
      await start.click();

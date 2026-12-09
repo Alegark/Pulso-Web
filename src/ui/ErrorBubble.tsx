@@ -14,10 +14,12 @@ export interface ErrorBubbleProps {
   onRetry?: () => void;
   /** Height reserved by the caller's fixed dock; excluded when inside a dialog. */
   bottomOffset?: number;
+  /** Tapping the message also closes it. */
+  dismissOnTap?: boolean;
 }
 
-/** Controlled feedback: no timers, automatic retries, focus changes or logging. */
-export function ErrorBubble({notice,busy=false,onDismiss,onRetry,bottomOffset=0}:ErrorBubbleProps) {
+/** Controlled feedback: no automatic retries, focus changes or logging; closing on a timer belongs to the caller. */
+export function ErrorBubble({notice,busy=false,onDismiss,onRetry,bottomOffset=0,dismissOnTap=false}:ErrorBubbleProps) {
   const id=useId();
   const host=useRef<HTMLElement>(null);
   useLayoutEffect(()=>{
@@ -33,7 +35,7 @@ export function ErrorBubble({notice,busy=false,onDismiss,onRetry,bottomOffset=0}
   },[bottomOffset]);
   return <aside ref={host} className="error-bubble-host" aria-label="Avisos de error">
     <div role="alert" aria-atomic="true">
-      {notice&&<div id={id} className="error-bubble__message"><strong>{notice.title}</strong><p>{notice.message}</p></div>}
+      {notice&&<div id={id} className="error-bubble__message" onClick={dismissOnTap?onDismiss:undefined}><strong>{notice.title}</strong><p>{notice.message}</p></div>}
     </div>
     {notice&&<div className="error-bubble__actions">
       {onRetry&&<button type="button" aria-describedby={id} disabled={busy} onClick={onRetry}>{busy?'Reintentando…':'Reintentar'}</button>}

@@ -92,8 +92,8 @@ try {
  {id:'audio',kind:'audio',title:'Referencia fixture',subtitle:null,correlation:'reply',match:'compatible'},
  ];
  await host('set',{results,error:'No se confirmó la respuesta.',status:'Consulta detenida.',uncertain:true}); await host('clear');
- assert.ok(await page.getByText('Conflicto:',{exact:false}).isVisible());
- assert.ok(await page.getByText('Mensaje reciente;',{exact:false}).isVisible());
+ assert.ok(await page.getByText('no coinciden con tu búsqueda',{exact:false}).isVisible());
+ assert.ok(await page.getByText('Mensaje reciente del bot',{exact:false}).isVisible());
  assert.ok(await page.getByText('Resultado incierto:',{exact:false}).isVisible());
  await page.locator('[data-result-id=option] button').click(); assert.deepEqual(await calls(),[['result','option']]);
  assert.equal(await page.locator('[data-result-id=option] button').getAttribute('aria-pressed'),'false');

@@ -201,7 +201,7 @@ async function runEngine(engine,launcher,origin){
   stage='startup-queue';await page.getByRole('status').filter({hasText:'Cola lista y pausada.'}).waitFor({timeout:20000});
   await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();await page.getByRole('button',{name:'Playlists',exact:true}).click();
   stage='initial-track';await page.locator('.library-grid').getByRole('button',{name:/^T37 colección activa\b/}).click();
-  await page.getByRole('button',{name:'Escuchar T37 Aurora',exact:true}).click();
+  await page.getByRole('button',{name:/^Escuchar T37 Aurora(, |$)/}).click();
   await page.waitForFunction(()=>window.__v72.audios.length===1&&window.__v72.audio.readyState>=1&&window.__v72.audio.duration>15);
   await page.waitForFunction(()=>window.__v72.playing.length>0&&window.__v72.session.metadata?.title==='T37 Aurora',{},{timeout:20000});
   stage='v78-nexttrack-prewarmed';await page.waitForTimeout(2500);

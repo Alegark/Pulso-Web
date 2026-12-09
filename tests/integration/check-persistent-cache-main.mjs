@@ -297,8 +297,8 @@ try{
    offline=false;page=await closeAndReopen(page);await navigate(page,origin);
    await library(page,'Favoritos');
    const inventory=await inspect(page,{opfs:true});
-   const rowFor=title=>'.library-detail li:has(button[aria-label="Escuchar '+title+'"]) .collection-track-art img';
-   const openPlayer=()=>page.getByRole('button',{name:'Abrir reproductor desde minirreproductor'}).click();
+   const rowFor=title=>'.library-detail li:has(button[aria-label^="Escuchar '+title+'"]) .collection-track-art img';
+   const openPlayer=()=>page.locator('.mini-player').getByRole('button',{name:'Ampliar reproductor',exact:true}).click();
    const playerImg='.now-playing-view .artwork-panel img';
    const start=async()=>{
     await page.getByRole('button',{name:'Opciones de '+providerTitle,exact:true}).click();
@@ -306,7 +306,7 @@ try{
     await menu.getByText('Información de la canción',{exact:true}).click();
     await menu.getByText('Copia local presente; se comprobará al reproducir.',{exact:true}).waitFor();
     await menu.getByRole('button',{name:'Cerrar opciones de canción'}).click();
-    await page.getByRole('button',{name:'Escuchar '+providerTitle,exact:true}).click();
+    await page.getByRole('button',{name:'Escuchar '+providerTitle}).click();
     await page.locator('.mini-player__title').filter({hasText:providerTitle}).waitFor();
     await openPlayer();await page.locator(playerImg).waitFor({timeout:12000});
    };

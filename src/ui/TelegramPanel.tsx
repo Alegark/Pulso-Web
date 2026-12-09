@@ -14,7 +14,6 @@ import {createPortal} from 'react-dom';
 import type {Track,Playlist} from '../library/library';
 import {MusicSearchController} from './MusicSearchController';
 import type {Activity} from '../playback/ownership';
-import {TelegramSourcesPanel} from './TelegramSourcesPanel';
 import {BotProvidersController} from './BotProvidersController';
 import {TelegramSessionClient,type SourcesSnapshot,type BotsSnapshot,type BotSearchSnapshot} from '../telegram/session-client';
 import {initialSessionState,sessionErrorText,type SessionState} from '../telegram/session-protocol';
@@ -45,7 +44,7 @@ export function TelegramPanel({onContinuousPrefetchRunner,warmConnectionSignal,t
  const preference=useTelegramPhonePreference(accountId),phoneTouched=React.useRef(false);
  const phoneAttempt=React.useRef<{client:TelegramSessionClient;accountId:string;phone:string;scope:string}|null>(null);
  const [searchState,setSearchState]=React.useState<BotSearchSnapshot|null>(null);
- const [sources,setSources]=React.useState<SourcesSnapshot|null>(null);
+ const [,setSources]=React.useState<SourcesSnapshot|null>(null);
  const [bots,setBots]=React.useState<BotsSnapshot|null>(null);
  const [vault,setVault]=React.useState<{accountId?:string;state:'present'|'absent'|'unknown'}|null>(null);
  const savedSession=vault&&vault.accountId===accountId?vault.state:'checking';
@@ -170,7 +169,7 @@ export function TelegramPanel({onContinuousPrefetchRunner,warmConnectionSignal,t
  const submit=(event:React.FormEvent)=>{event.preventDefault();if(client.current!==actionClient||!sessionAction?.()||!actionCurrent()||!canConnect||pending||retrying)return;focusIntent.current=true;if(state.phase==='code'){client.current?.submit('code',code);setCode('');}else if(state.phase==='password'){client.current?.submit('password',password);setPassword('');}};
  const connection=<section ref={panel} className="telegram-panel" aria-label="Conexión a Telegram"><h2 ref={heading} tabIndex={-1}>Tu cuenta de Telegram</h2>
  {!setupNeeded&&<><p>Conecta tu propia cuenta. Pulso conserva la autorización de Telegram en este navegador para recuperar la conexión al volver. No guarda tu código ni tu contraseña. «Cerrar sesión en Telegram» elimina la autorización guardada de esta conexión; la música y las playlists se conservan.</p>
- <p>En Buscar puedes consultar sugerencias y enviar una consulta al bot elegido. Al elegir una opción musical puedes obtener su audio y obtener una copia de reproducción de hasta {formatStorageMB(AUDIO_FILE_MAX_BYTES)} en este navegador. Se elige automáticamente la mejor coincidencia; «Agregar canción» y «Añadir a playlist» son acciones aparte.</p></>}
+ <p>En Buscar puedes consultar sugerencias y enviar una consulta al bot elegido. Al elegir una opción musical puedes obtener su audio y obtener una copia de reproducción de hasta {formatStorageMB(AUDIO_FILE_MAX_BYTES)} en este navegador. Se elige automáticamente la mejor coincidencia; «Añadir a Biblioteca» y «Añadir a playlist» son acciones aparte.</p></>}
  {libraryPending&&<p role="status">Hay una comprobación pendiente de la biblioteca local. Puedes iniciar sesión en Telegram; los cambios en la biblioteca siguen en pausa.</p>}
  {!canConnect&&<div><p role="status">{telegramBlockText[blockedReason??'busy']}</p>{blockedReason==='no-control'&&<div className="controls">{onCheckControl&&<button onClick={onCheckControl}>Comprobar control</button>}{onRequestControl&&<button onClick={onRequestControl}>Usar en esta pestaña</button>}</div>}</div>}
  {(state.phase==='disconnected'||state.phase==='error')&&savedSession==='checking'&&<p role="status">Comprobando tu sesión guardada de Telegram…</p>}
@@ -184,7 +183,7 @@ export function TelegramPanel({onContinuousPrefetchRunner,warmConnectionSignal,t
  {state.phase==='qr'&&qrChallenge&&<TelegramQrLogin challenge={qrChallenge} disabled={!canConnect||pending||retrying||state.error==='rate-limit'&&state.retryAt===null} current={qrCurrent} onCheck={()=>{if(qrCurrent()){focusIntent.current=true;actionClient?.checkQr();}}}/>}
  {state.phase==='password'&&<form onSubmit={submit}><label>Contraseña de verificación en dos pasos<input ref={input} type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} maxLength={1024} required disabled={!canConnect||pending}/></label><button disabled={!canConnect||pending||retrying}>Verificar contraseña</button></form>}
  {pending&&<p role="status">{state.phase==='restoring'?'Recuperando tu sesión de Telegram…':state.phase==='sending-code'?'Conectando con Telegram…':state.phase==='disconnecting'?'Cerrando o eliminando la sesión de Telegram…':'Comprobando el acceso…'}</p>}
- {state.phase==='connected'&&!setupNeeded&&<><p role="status">Cuenta autenticada en esta pestaña. Los perfiles y las otras fuentes sólo se consultan cuando lo pides.</p>{client.current&&bots?.binding&&<BotProvidersController client={client.current} state={bots} canConnect={canConnect}/>}<details><summary>Otras fuentes de Telegram</summary>{client.current&&sources?.binding&&<TelegramSourcesPanel client={client.current} state={sources} canConnect={canConnect}/>}</details><button disabled={!canConnect||pending} onClick={()=>{if(actionCurrent()&&sessionAction?.()&&client.current===actionClient){resumeTried.current=actionClient;actionClient?.logout();}}}>Cerrar sesión en Telegram</button></>}
+ {state.phase==='connected'&&!setupNeeded&&<><p role="status">Tu cuenta de Telegram está conectada.</p>{client.current&&bots?.binding&&<BotProvidersController client={client.current} state={bots} canConnect={canConnect}/>}<button disabled={!canConnect||pending} onClick={()=>{if(actionCurrent()&&sessionAction?.()&&client.current===actionClient){resumeTried.current=actionClient;actionClient?.logout();}}}>Cerrar sesión en Telegram</button></>}
  {setupNeeded&&state.phase==='connected'&&(client.current&&bots?.binding?<><SetupBots client={client.current} state={bots} canConnect={canConnect} onFinish={finishSetup}/><button type="button" className="setup-secondary" disabled={!canConnect||!!bots.pending} onClick={()=>{if(actionCurrent()&&sessionAction?.()&&client.current===actionClient){resumeTried.current=actionClient;actionClient?.logout();}}}>Usar otra cuenta de Telegram</button></>:<p role="status">Preparando tus bots…</p>)}
  {preference.notice&&<p role="status">{preference.notice}</p>}
  {state.error&&<p role="alert">{sessionErrorText[state.error]}{retrying?` Podrás volver a intentarlo en ${Math.ceil((state.retryAt!-now)/1000)} segundos.`:''}</p>}

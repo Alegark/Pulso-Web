@@ -14,7 +14,7 @@ export function DownloadNotificationSettings(){
   :support==='unsupported'?'Este navegador no ofrece avisos de descargas.'
   :permission==='denied'?'El sistema tiene bloqueado el permiso. Puedes cambiarlo en los ajustes del dispositivo o del navegador.'
   :permission==='default'&&preferred?'Pulso conserva tu preferencia. El sistema vuelve a pedir permiso.'
-  :!preferred?'Avisos desactivados en Pulso.'
+  :!preferred?'Los avisos de descargas están desactivados.'
   :worker==='ready'?'Avisos activados.'
   :worker==='checking'?'Comprobando los avisos…'
   :'Preferencia guardada. Pulso espera a que el servicio de avisos esté disponible.';

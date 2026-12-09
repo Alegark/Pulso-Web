@@ -97,7 +97,7 @@ window.r7={diagnostics,control,refresh,savePosition,queue,player,workerHandlers:
  await panel(page).getByRole('button',{name:'Borrar registros (mantiene activación)',exact:true}).click();assert.equal(await count(page),0);assert.equal(await panel(page).getByLabel('JSON revisado').count(),0);assert.equal(await panel(page).getByRole('checkbox',{name:'Código',exact:true}).isChecked(),false);
  await page.getByLabel('Importar audios',{exact:true}).setInputFiles(file);await page.getByRole('status').filter({hasText:'1 importadas'}).waitFor();await idle(page);assert.equal(await count(page),0);
  const rows=page.locator('.tracks>li');assert.equal(await rows.count(),1);await rows.getByRole('button',{name:/^Escuchar /}).click();await page.getByRole('status').filter({hasText:'Cola lista y pausada'}).waitFor();await idle(page);
- await page.getByRole('button',{name:'Reproducir desde minirreproductor',exact:true}).click();await page.waitForFunction(()=>!window.r7.state().paused);
+ await page.locator('.mini-player').getByRole('button',{name:'Reproducir',exact:true}).click();await page.waitForFunction(()=>!window.r7.state().paused);
  const playing=await run(page,'state');
  await page.evaluate(()=>{window.r7Test.mode.write='quota';});
  for(let i=0;i<5;i++){await run(page,'savePosition');await idle(page);}assert.equal(await count(page),1);

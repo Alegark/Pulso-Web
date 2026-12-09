@@ -1,3 +1,4 @@
+import {songCount} from '../library/plural';
 import React from 'react';
 import {pageRange} from '../library/pagination';
 
@@ -14,7 +15,7 @@ export function useLibraryPage(total: number, scope: string) {
 
 export function LibraryPagination({page, pages, start, end, total, onPage}: ReturnType<typeof useLibraryPage>) {
  return <nav aria-label="Páginas de canciones">
-  <p id="library-page-position" role="status">{total ? `${start + 1}–${end} de ${total} canciones` : '0 de 0 canciones'} · Página {page + 1} de {pages}</p>
+  <p id="library-page-position" role="status">{total ? `${start + 1}–${end} de ${songCount(total)}` : '0 de 0 canciones'} · Página {page + 1} de {pages}</p>
   <button type="button" aria-disabled={page === 0} aria-describedby="library-page-position" onClick={() => {if(page > 0) onPage(page - 1);}}>Página anterior</button>
   <button type="button" aria-disabled={page === pages - 1} aria-describedby="library-page-position" onClick={() => {if(page < pages - 1) onPage(page + 1);}}>Página siguiente</button>
  </nav>;

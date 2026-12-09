@@ -148,7 +148,7 @@ try{
    },{width:1280,height:800});
    for(const font of [100,200])await check(`ux-v65-queue-compact-${font}`,async page=>{
     await seedQueue(page,origin);await page.goto(origin);await page.getByRole('status').filter({hasText:'Cola lista y pausada.'}).waitFor({state:'attached'});
-    await page.locator('.mini-player').getByRole('button',{name:'Abrir reproductor desde minirreproductor'}).click();
+    await page.locator('.mini-player').getByRole('button',{name:'Ampliar reproductor',exact:true}).click();
     await page.locator('.player-surface').getByRole('button',{name:'Cola',exact:true}).click();
     if(font===200)await page.evaluate(()=>{const sheet=[...document.styleSheets].find(s=>{try{return !!s.cssRules}catch{return false}});sheet.insertRule('html { font-size: 200% !important; }',sheet.cssRules.length);});
     const rows=page.locator('.player-queue ol > li');assert.equal(await rows.count(),3);

@@ -288,7 +288,7 @@ export function AlbumPageController(props:Props){
   {detail&&!props.metadataOnly&&<>
    <div className="album-actions">
     <button className="album-play-btn" type="button" disabled={!albumPlaying&&(inspecting||!detail.tracks.length||(otherDownloadBusy&&!canPlayLocalNow))} onClick={()=>{if(albumPlaying){props.trackMenuHost?.onTogglePlayPause();return;}if(otherDownloadBusy&&canPlayLocalNow){props.trackMenuHost!.onPlayTracks(availableTrackIds,false,0,collectionSlots);return;}const index=Math.max(0,queueSlots.findIndex(Boolean));props.onChoose(albumTrackChoice(detail.tracks[index],detail.edition.title),queueSlots,index,collectionSlots);}}>{albumPlaying?'❚❚ Pausar':'▶ Reproducir'}</button>
-    <button className="album-shuffle-btn" type="button" disabled={!availableTrackIds.length||!props.trackMenuHost||inspecting} onClick={()=>{if(!active()||inspecting)return;props.trackMenuHost?.onPlayTracks(availableTrackIds,true);}}>⇄ Aleatorio</button>
+    <button className="album-shuffle-btn" type="button" disabled={!availableTrackIds.length||!props.trackMenuHost||inspecting} onClick={()=>{if(!active()||inspecting)return;props.trackMenuHost?.onShuffleCollection(availableTrackIds,collectionSlots);}}>⇄ Aleatorio</button>
     <CollectionDownloadButton coordinator={props.coordinator} accountId={props.accountId} label={albumAction} collectionKey={albumDownloadKey(detail.edition.id)} showLabel={props.libraryView} complete={detail.tracks.length>0&&downloaded===detail.tracks.length} disabled={saving||inspecting} onStart={()=>void addAlbum()}/>
     <TrackActionsMenu title={detail.edition.title} artist={detail.edition.artist} label="Opciones del álbum" closeLabel="Cerrar opciones del álbum" active={props.visible&&!props.metadataOnly}>
      {!savedAlbum&&props.saveAlbum&&<button type="button" disabled={saving} data-menu-dismiss-after="true" onClick={()=>void addAlbum(false)}>Guardar álbum</button>}
@@ -297,7 +297,7 @@ export function AlbumPageController(props:Props){
     </TrackActionsMenu>
    </div>
    {saveNotice&&<p role="status">{saveNotice}</p>}
-   {inspecting&&<p role="status">Comprobando copias locales…</p>}
+   {inspecting&&<p className="pulso-visually-hidden" role="status">Comprobando copias locales…</p>}
    <h3 className="album-tracks-heading">Canciones</h3>
    <ol className="album-tracks">{detail.tracks.map((track,index)=>{
     const choice=albumTrackChoice(track,detail.edition.title),copy=effectiveCopy(choice.id,index),row=visibleRows?.[index];

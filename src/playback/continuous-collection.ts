@@ -18,6 +18,18 @@ export function planInitialCollectionQueue(slots:readonly CollectionSlot[],start
  for(let i=0;i<slots.length;i++){const id=slots[i].trackId,available=!!id&&isAvailable(id);if(i===startIndex){if(!available)return {queueTrackIds:[],startQueueIndex:-1};startQueueIndex=queueTrackIds.length;}if(available)queueTrackIds.push(id!);else if(i>=startIndex)break;}
  return {queueTrackIds,startQueueIndex};
 }
+/** Identity of the collection that last started playback: the queue generation plus the exact slots. */
+export interface CollectionMarker {queueEpoch:number;signature:string}
+export const collectionSignature=(slots:readonly CollectionSlot[])=>slots.map(slot=>slot.slotKey).join('\u0001');
+/** A collection is "playing" when its own context owns the queue and the current song is one of its songs. */
+export function isCollectionCurrent(marker:CollectionMarker|null,queueEpoch:number,slots:readonly CollectionSlot[],currentTrackId:string|null){
+ return !!marker&&currentTrackId!==null&&marker.queueEpoch===queueEpoch&&slots.length>0&&marker.signature===collectionSignature(slots)&&slots.some(slot=>slot.trackId===currentTrackId);
+}
+/** Random start for Shuffle; the generator is injectable for tests. */
+export function chooseShuffleStart(count:number,random:()=>number=Math.random){
+ if(!Number.isInteger(count)||count<=0)return 0;
+ const value=random();return Math.max(0,Math.min(count-1,Math.floor(Number.isFinite(value)?value*count:0)));
+}
 export function shouldTriggerPrefetch(s:PlayerSnapshot){return s.state==='playing'&&s.repeat!=='one'&&!s.shuffled&&!s.hasFollowingInQueue&&Number.isFinite(s.duration)&&s.duration>0&&Number.isFinite(s.currentTime)&&s.currentTime>=0&&(s.duration<=45||s.duration-s.currentTime<=45||s.currentTime/s.duration>=0.6);}
 export interface CollectionContext {queueEpoch:number;kind:'album'|'playlist'|'collection';slots:readonly CollectionSlot[];failedSlots:Set<string>;remoteBlocked:boolean;prefetchingSlotKey:string|null;repeat:'off'|'one'|'all'}
 export function nextPendingSlot(context:CollectionContext,currentTrackId:string|null,resolve:(slot:CollectionSlot)=>string|null,isAvailable:(id:string)=>boolean,entryTrackIds:readonly string[]=[]){
