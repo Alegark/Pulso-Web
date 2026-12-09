@@ -1,0 +1,51 @@
+# T58 — v91-B: rendimiento interno de la app, carga diferida y limpieza
+
+- **Estado:** implementado en local; sin publicar. Es una mejora interna: el comportamiento visible no cambia y no hay textos nuevos.
+- **Rama:** `fix/v91-rendimiento` (base: `1b214f6`, la v89 publicada más las portadas de Spotify y el orden de Buscar).
+- **Alcance:** solo rendimiento y limpieza. No toca `LibraryDownloadController`, `DownloadDock`, `TelegramPanel` ni el prefetcher de Spotify (trabajo paralelo de v90-A). No toca el SHA-256 del service worker (`sw.ts`): es una decisión deliberada de T38 que requiere la aprobación del propietario.
+
+## Problema
+
+1. Mientras suena música, la posición se guarda cada 2 s. Cada guardado abre y cierra una actividad (`Activity.begin/end`), y cada una avisa a React por `changed()` → `notify` → `emit()`. Resultado: unos 20 renders completos de `App` en 20 s.
+2. `refresh` recrea `tracks`, `availability`, `addedTrackIds`, `playlists`, alias y álbumes guardados aunque nada cambie. Eso recalcula los memos de agrupación, portadas y precarga (por ejemplo `libraryAlbumCards`) con solo marcar un favorito.
+3. `readLibraryTrackIds` hace 2 lecturas IndexedDB por pista (`get` + `getKey`).
+4. El bundle inicial pesa unos 389 KB gzip (JS + CSS) y carga paneles de Configuración, importadores y el panel de Telegram que casi nunca se usan al arrancar.
+5. `pilot.html` y `samples.html` (fixtures) entran en la build y en la caché del service worker de producción.
+6. `insertionPresentations` crece sin límite y `HomeView` recibe una prop `recent` que no usa.
+
+## Requisitos
+
+| Id | Requisito |
+| :--- | :--- |
+| P1 | El guardado periódico de posición usa actividades silenciosas (`Activity.begin(true)`): mantienen admisión y cesión de pestaña, pero no avisan a React. 20 s reproduciendo producen como mucho 2 renders de `App`. |
+| P2 | `refresh` reutiliza las filas que no cambian y devuelve los mismos objetos si nada cambió (`src/library/stable-rows.ts`). Las entradas de los memos de agrupación, portadas y claves de portada ignoran `favorite` y `revision`: alternar un favorito con 1.000 pistas da 0 recálculos de `libraryAlbumCards`. |
+| P3 | `readLibraryTrackIds` lee por rango de claves (`getAllKeys` + `getAll`): número constante de peticiones (≤3) con resultado idéntico. |
+| P4 | Carga diferida (`React.lazy` + `import()`, `Suspense` con hueco neutro) de `SpotifyPlaylistImport`, `StorageSettings`, `DiagnosticsPanel`, `LocalBatchPanel`, `OrganizationPanel`, `LocalCopiesController`, los importadores de Spotify y YouTube y, para llegar al presupuesto, `TelegramPanel`, `SavedArtistDetail`, `LyricsPanel`, `CollectionRemovalController`, `DownloadRemovalDialog` y `DownloadNotificationSettings`. Bundle inicial ≤300 KB gzip (JS + CSS, medido desde la build). El service worker precachea todos los chunks (`readdirSync` de `dist/assets`) y Configuración, Herramientas y el panel de importación abren sin conexión. |
+| P5 | `pilot.html` y `samples.html` solo se compilan con `PULSO_FIXTURE_PAGES=1`. La lista del service worker sale de la `dist` real. Los scripts de prueba que usan esas páginas ponen la variable. |
+| P6 | `insertionPresentations` borra cada entrada al terminar su operación y tiene un tope de 64. Se retira la prop `recent` de `HomeView`. |
+
+## Invariantes
+
+- **Misma funcionalidad:** ningún texto, mensaje ni flujo cambia. Los paneles diferidos se montan donde se montaban antes.
+- **Funciona sin conexión:** todos los chunks diferidos están en la caché del service worker.
+- **Integridad de datos:** no cambia ninguna escritura. La lectura de pertenencia sigue rechazando registros corruptos. Las filas reutilizadas se comparan por valor (igualdad estructural), nunca por `revision` solamente.
+
+## Matriz base `1b214f6` → head
+
+| Caso | Nivel | Qué verifica | Base `1b214f6` | Head |
+| :--- | :--- | :--- | :--- | :--- |
+| `T58-P1` | Navegador (Chromium + WebKit) `tests/integration/check-v91-render-offline.mjs` | Con contador `__PULSO_RENDER_STATS__` (`src/diagnostics/render-stats.ts`, solo existe si el entorno de prueba lo instala), 20 s reproduciendo dan ≤2 renders de `App` | FALLA: 20 renders | PASA: 0 renders |
+| `T58-P2` | Navegador (ambos motores), mismo arnés | Con 1.002 pistas, alternar un favorito da 0 recálculos de `libraryAlbumCards` | FALLA: 1 | PASA: 0 |
+| `T58-P2u` | Unitaria `tests/unit/stable-rows.test.ts` | Reutilización de filas, mapas, conjuntos y valores; un favorito no cambia las entradas de agrupación y un cambio de título sí | n/a (módulo nuevo) | PASA |
+| `T58-P3` | Unitaria `tests/unit/library-membership.test.ts` | Con 1.000 pistas, ≤3 peticiones, mismo resultado y rechazo de registro corrupto | ~2.000 peticiones | PASA: 2 |
+| `T58-P4a` | Build `tests/integration/check-v91-build.mjs` | Bundle inicial ≤300 KB gzip; chunks diferidos existen; cada chunk está en la lista del service worker | FALLA: 388,8 KB | PASA: 297,5 KB |
+| `T58-P4b` | Navegador (ambos motores), mismo arnés que P1 | Con el service worker activo y sin red, Configuración, Herramientas y el panel de importación abren sin errores ni peticiones fallidas | n/a | PASA |
+| `T58-P5` | Build, mismo script que P4a | Sin la variable, ni `dist` ni el service worker contienen las páginas; con ella, sí | FALLA | PASA |
+| `T58-P6` | Unitaria `tests/unit/insertion-presentations.test.ts` | Tope de 64 y borrado de entradas | n/a (módulo nuevo) | PASA |
+| `T58-REG` | Regresión | `npm run check`, `npm run typecheck:tests`, `npm run build`, `git diff --check` y arneses amplios en Chromium y WebKit | ver informe | ver informe |
+| `A1–E1` | iPhone físico (propietario) | 16 pruebas de `docs/guides/IPHONE-ACEPTACION.md` | PENDIENTES / NO EJECUTADAS | PENDIENTES / NO EJECUTADAS |
+
+## Notas
+
+- `TelegramQrLogin` se carga con `TelegramPanel` (que ahora es un chunk diferido); no se edita `TelegramPanel.tsx` para no pisar el trabajo de v90-A.
+- Cifras de bundle: JS 281,8 KB + CSS ~16 KB gzip en head, frente a JS 368,8 KB + CSS 19,9 KB en la base.
