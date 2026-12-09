@@ -1,8 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {readSpotifyRelease} from '../../src/playlists/spotify-catalog';
 import {RateLimited} from '../../src/http/rate-limit.mjs';
-import {ArtworkPrefetcher,artworkLimitsForJobs} from '../../src/library/artwork-prefetch';
+import {ArtworkPrefetcher,artworkLimitsForJobs,SPOTIFY_GAP_MS} from '../../src/library/artwork-prefetch';
 import {buildArtworkPrefetchJobs} from '../../src/library/artwork-prefetch-jobs';
 import {sharedArtworkKey} from '../../src/library/artwork-identity';
 import {PlayerArtworkCache} from '../../src/library/player-artwork-cache';
@@ -562,5 +563,106 @@ test('T56-C1-U4 · Spotify sin portada prueba iTunes y, si falla, registra el fa
   assert.deepEqual(h.misses.map(m=>m.key).sort(),[withQuery.key,withoutQuery.key].sort(),'ambos fallos quedan registrados');
   assert.ok(h.misses.find(m=>m.key===withoutQuery.key)!.signature.startsWith('v3s:'));
   prefetcher.dispose();cache.retire();
+ });
+});
+
+const worker502=(upstreamStatus:number|undefined,reason='upstream-response')=>new Response(JSON.stringify({error:'unavailable',reason,upstreamStatus}),{status:502,headers:{'content-type':'application/json'}});
+async function withWorker<T>(answer:(id:string)=>Response,run:()=>Promise<T>){
+ const original=globalThis.fetch;globalThis.fetch=(async(input:RequestInfo|URL)=>answer(String(input).split('/').pop()!)) as typeof fetch;
+ try{return await run();}finally{globalThis.fetch=original;}
+}
+const openSpotify=(h:{clock:()=>number;advance:(ms:number)=>void;calls:{id:string;at:number}[]},cache:PlayerArtworkCache,extra:Record<string,unknown>={})=>new ArtworkPrefetcher({cache,provider:fakeProvider(()=>({state:'miss',definitive:true})),readLocal:localUnrecorded(),online:()=>true,visible:()=>true,idle:()=>true,now:h.clock,sleep:async (ms:number)=>{h.advance(ms);},
+ fetchCatalog:async()=>image.blob,spotifyRelease:async (id:string)=>{h.calls.push({id,at:h.clock()});return readSpotifyRelease(id,new AbortController().signal);},...extra} as never);
+
+test('T57-H4-U3 · el 502 real con upstreamStatus 404 entra en la caché negativa; con 429 es transitorio',async()=>{
+ await withSpotifyHarness(async h=>{
+  const cache=new PlayerArtworkCache();cache.saveProviderMiss=async(key,miss)=>{h.misses.push({key,signature:miss.signature});};
+  const prefetcher=openSpotify(h,cache);
+  try{
+   await withWorker(()=>worker502(404),async()=>{prefetcher.schedule([spotifyJob(1,false)]);await prefetcher.resume();});
+   assert.deepEqual(h.misses.map(m=>m.key),['[spotify:1]'],'404 de Spotify: caché negativa');
+   await withWorker(()=>worker502(429),async()=>{prefetcher.schedule([spotifyJob(1,false),spotifyJob(2,false)]);await prefetcher.resume();});
+   assert.equal(h.misses.length,1,'429 de Spotify: nada nuevo en la caché negativa');
+   assert.notEqual(prefetcher.stats.outcomes['[spotify:2]'],'miss');
+  }finally{prefetcher.dispose();cache.retire();}
+ });
+});
+
+test('T57-H4-U4 · tras 3 fallos seguidos de Spotify se pausa solo Spotify: la pista con consulta pasa a iTunes y el resto espera',async()=>{
+ await withSpotifyHarness(async h=>{
+  const cache=new PlayerArtworkCache(),misses:string[]=[];cache.saveProviderMiss=async key=>{misses.push(key);};
+  const provider=fakeProvider(()=>({state:'hit',album:'Edición',image}));
+  const prefetcher=openSpotify(h,cache,{provider});
+  const jobs=[spotifyJob(1,false),spotifyJob(2,false),spotifyJob(3,false),spotifyJob(4,true),spotifyJob(5,false)];
+  try{
+   await withWorker(()=>worker502(429),async()=>{
+    prefetcher.schedule(jobs);await prefetcher.resume();
+    assert.equal(h.calls.length,3,'3 fallos y Spotify se pausa');
+    assert.equal(provider.calls,1,'la pista con consulta prueba iTunes mientras tanto');
+    assert.equal(prefetcher.stats.outcomes[jobs[3].key],'hit');
+    assert.equal(prefetcher.stats.outcomes[jobs[4].key],undefined,'la pista sin consulta espera');
+    assert.deepEqual(misses.filter(key=>!key.startsWith('compilation:')),[],'ningún fallo se guarda 7 días');
+    h.advance(61_000);await prefetcher.resume();
+    assert.ok(h.calls.length>3,'Spotify se reanuda tras el backoff');
+   });
+  }finally{prefetcher.dispose();cache.retire();}
+ });
+});
+
+test('T57-R2-U3 · un fallo negativo `v3:` heredado de v89 no bloquea la consulta a Spotify',async()=>{
+ await withSpotifyHarness(async h=>{
+  const cache=new PlayerArtworkCache(),row=spotifyJob(1,true);
+  cache.providerMisses=async keys=>new Map([...new Map([[row.key,{until:h.clock()+day,signature:'v3:'+JSON.stringify(row.query)}]])].filter(([key])=>keys.has(key)));
+  const saved:string[]=[],original=cache.saveProvider.bind(cache);cache.saveProvider=async(key,...rest)=>{saved.push(key);return original(key,...rest);};
+  const prefetcher=new ArtworkPrefetcher({cache,provider:fakeProvider(()=>({state:'miss'})),readLocal:localUnrecorded(),online:()=>true,visible:()=>true,idle:()=>true,now:h.clock,sleep:async ms=>{h.advance(ms);},
+   fetchCatalog:async()=>image.blob,spotifyRelease:async id=>{h.calls.push({id,at:h.clock()});return {title:'Álbum',artworkUrl:'https://i.scdn.co/image/'+'a'.repeat(40)};}});
+  try{prefetcher.schedule([row]);await prefetcher.resume();assert.equal(h.calls.length,1,'Spotify se consulta');assert.deepEqual(saved,[row.key]);}
+  finally{prefetcher.dispose();cache.retire();}
+ });
+});
+
+test('T57-R2-U4 · un fallo puntual de la imagen suma un intento y se reintenta, sin fallo negativo ni spotifyTried',async()=>{
+ await withSpotifyHarness(async h=>{
+  const cache=new PlayerArtworkCache(),misses:string[]=[];cache.saveProviderMiss=async key=>{misses.push(key);};
+  let imageFails=true;const row=spotifyJob(1,true),itunes=fakeProvider(()=>({state:'miss',definitive:true}));
+  const prefetcher=new ArtworkPrefetcher({cache,provider:itunes,readLocal:localUnrecorded(),online:()=>true,visible:()=>true,idle:()=>true,now:h.clock,sleep:async ms=>{h.advance(ms);},
+   fetchCatalog:async()=>imageFails?null:image.blob,spotifyRelease:async id=>{h.calls.push({id,at:h.clock()});return {title:'Álbum',artworkUrl:'https://i.scdn.co/image/'+'b'.repeat(40)};}});
+  try{
+   prefetcher.schedule([row]);await prefetcher.resume();
+   assert.equal(misses.length,0,'sin fallo negativo');assert.equal(itunes.calls,0,'sin iTunes: la fila no se da por perdida');
+   assert.equal(prefetcher.stats.attempts[row.key],1);assert.ok(prefetcher.stats.retryAt[row.key]>h.clock(),'reintento programado');
+   imageFails=false;h.advance(31_000);await prefetcher.resume();
+   assert.equal(prefetcher.stats.outcomes[row.key],'hit');assert.equal(h.calls.length,2,'Spotify se vuelve a consultar');
+  }finally{prefetcher.dispose();cache.retire();}
+ });
+});
+
+test('T57-R2-U5 · el precargador espera a la importación (0 pedidos) y mantiene ≥1 s entre pedidos',async()=>{
+ await withSpotifyHarness(async h=>{
+  assert.ok(SPOTIFY_GAP_MS>=1000);
+  const cache=new PlayerArtworkCache();let importing=true;
+  const prefetcher=new ArtworkPrefetcher({cache,provider:fakeProvider(()=>({state:'miss'})),readLocal:localUnrecorded(),online:()=>true,visible:()=>true,idle:()=>!importing,now:h.clock,sleep:async ms=>{h.advance(ms);},
+   fetchCatalog:async()=>image.blob,spotifyRelease:async id=>{h.calls.push({id,at:h.clock()});return {title:'Álbum',artworkUrl:'https://i.scdn.co/image/'+'c'.repeat(40)};}});
+  try{
+   prefetcher.schedule([1,2,3].map(n=>spotifyJob(n,false)));await prefetcher.resume();
+   assert.equal(h.calls.length,0,'con una importación activa: 0 pedidos');
+   importing=false;await prefetcher.resume();assert.equal(h.calls.length,3);
+   for(let i=1;i<3;i++)assert.ok(h.calls[i].at-h.calls[i-1].at>=1000,'≥1 s entre pedidos');
+  }finally{prefetcher.dispose();cache.retire();}
+ });
+});
+
+test('T57-R2-U6 · cada portada de Spotify se guarda una sola vez, en la fila, sin copia de catálogo',async()=>{
+ await withSpotifyHarness(async h=>{
+  const cache=new PlayerArtworkCache(),saved:string[]=[],args:number[]=[];
+  const original=cache.saveProvider.bind(cache);cache.saveProvider=async(key,...rest)=>{saved.push(key);return original(key,...rest);};
+  let catalogWrites=0;const loadCatalog=cache.loadCatalog.bind(cache);cache.loadCatalog=((...rest:Parameters<typeof loadCatalog>)=>{catalogWrites++;return loadCatalog(...rest);}) as typeof cache.loadCatalog;
+  const prefetcher=new ArtworkPrefetcher({cache,provider:fakeProvider(()=>({state:'miss'})),readLocal:localUnrecorded(),online:()=>true,visible:()=>true,idle:()=>true,now:h.clock,sleep:async ms=>{h.advance(ms);},
+   fetchCatalog:(async(...a:unknown[])=>{args.push(a.length);return image.blob;}) as never,spotifyRelease:async id=>({title:'Álbum '+id,artworkUrl:'https://i.scdn.co/image/'+'d'.repeat(40)})});
+  try{
+   const jobs=[1,2,3].map(n=>spotifyJob(n,false));prefetcher.schedule(jobs);await prefetcher.resume();
+   assert.deepEqual(saved.sort(),jobs.map(job=>job.key).sort(),'1 escritura por portada');
+   assert.deepEqual(args,[1,1,1],'se descarga con la caché transitoria por defecto');assert.equal(catalogWrites,0);
+  }finally{prefetcher.dispose();cache.retire();}
  });
 });

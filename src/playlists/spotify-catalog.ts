@@ -140,12 +140,18 @@ async function saveRelease(track:Track,release:CatalogRelease,accountId:string,l
 
 /** Network failure or 5xx: the answer is unknown, so callers must not record it as "not found". */
 export class SpotifyUnavailable extends Error {constructor(){super('Spotify no respondió.');}}
-/** `null` means Spotify answered with no usable release (404, other 4xx or no match); transient failures throw. */
+/** `null` means Spotify answered with no usable release (a 502 whose upstreamStatus is 404/410 or whose reason is metadata-format, other 4xx or no match); transient failures throw. */
 export async function readSpotifyRelease(id:string,signal:AbortSignal):Promise<SpotifyRelease|null>{
  if(!/^[A-Za-z0-9]{22}$/.test(id))return null;
  try{
   const response=await fetch('/api/spotify-track/'+id,{signal,credentials:'omit',cache:'no-store'});
   if(response.status===429)throw new RateLimited(response);
+  if(response.status===502){
+   // The Worker never sends 404: it wraps Spotify's answer in a 502 with {reason,upstreamStatus}.
+   const body=await response.json().catch(()=>null) as {reason?:unknown;upstreamStatus?:unknown}|null;
+   if(body?.reason==='metadata-format'||body?.upstreamStatus===404||body?.upstreamStatus===410)return null;
+   throw new SpotifyUnavailable();
+  }
   if(response.status>=500)throw new SpotifyUnavailable();
   if(!response.ok)return null;
   const release=copyCatalogRelease(await response.json());

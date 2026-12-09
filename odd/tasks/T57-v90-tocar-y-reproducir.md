@@ -46,3 +46,11 @@ Base `1b214f6` (v89 publicada más T56). Rama `fix/v90-mejoras`. Aceptación fí
 - `check-playlist-resume-main.mjs` completo: 91 casos pasan; `single` repetido tras el último ajuste en Chromium y WebKit.
 - `check-download-feedback.mjs` Chromium y WebKit pasan. `check-v90-spotify-covers.mjs`: 23/24 filas con imagen en ambos motores.
 - `npm run check`: 1.333 unitarias y 91 de servidor pasan; `typecheck:tests`, `build` y `git diff --check` pasan. Registros en `.local/tmp/v90h/`.
+
+## Segunda ronda
+
+Base `f625cec` → head: este commit (rama `fix/v90-mejoras`). Aceptación física en iPhone: **NO EJECUTADA**.
+
+- **H1 (navegador).** `check-playlist-resume-main.mjs` modo `single` exige además que «Pista 4» suene (`testonly-plays` ≥ 2). Corrección BAJA: `pendingCollectionContext` se limpia cuando una petición de reproducir termina sin llegar a `attempt.play` (`settlePlayRequest`, enganchado en el `start` de `LibraryDownloadController`). Prueba: `T57-R2-U1` (`v90-tocar-y-reproducir.test.ts`).
+- **H3.** La etiqueta del bot ganador se guarda al medir la canción (`winningBotLabel(songSeq)`, memoria de las últimas 50) en lugar de resolver `winningBotSlot` con el orden actual del dock. Prueba: `T57-R2-U2` (`ordered-bot-acquisition.test.ts`): al reordenar los bots la etiqueta no cambia.
+- **H4.** Corregido contra el 502 real del Worker: ver «Segunda ronda» de T56 (`T57-H4-U1` reescrita, `T57-H4-U3`, `T57-H4-U4`).

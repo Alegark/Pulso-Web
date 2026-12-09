@@ -17,7 +17,7 @@ interface PrefetchDependencies {
  provider:Pick<PlayerArtworkProvider,'loadDetailed'>;
  readLocal?:(trackId:string)=>Promise<LocalArtwork>;
  readLocalBatch?:(trackIds:readonly string[])=>Promise<Map<string,LocalArtwork>>;
- fetchCatalog?:(url:string,cache:PlayerArtworkCache)=>Promise<Blob|null>;
+ fetchCatalog?:(url:string,cache?:PlayerArtworkCache)=>Promise<Blob|null>;
  spotifyRelease?:(id:string,signal:AbortSignal)=>Promise<{title?:string;artworkUrl?:string}|null>;
  sleep?:(ms:number)=>Promise<void>;
  online?:()=>boolean;
@@ -28,8 +28,10 @@ interface PrefetchDependencies {
 const missTtl=7*24*60*60*1000;
 const retries=[30_000,120_000,600_000];
 // T56 · Spotify metadata gap and 429 pause. Writes only to the T26 artwork cache.
-export const SPOTIFY_GAP_MS=600,SPOTIFY_PAUSE_MS=60_000;
-export const jobSignature=(job:PrefetchJob):string|undefined=>job.query?'v3:'+JSON.stringify(job.query):job.spotifyTrackId?'v3s:'+job.spotifyTrackId:undefined;
+// The Worker allows 120 requests/min per IP and the playlist import shares that budget: stay well under it.
+export const SPOTIFY_GAP_MS=1000,SPOTIFY_PAUSE_MS=60_000,SPOTIFY_FAILURES_BEFORE_PAUSE=3,SPOTIFY_BACKOFF_MIN_MS=60_000,SPOTIFY_BACKOFF_MAX_MS=600_000;
+// A Spotify row also carries its track id: negative results saved by v89 (iTunes only) share the plain `v3:` signature.
+export const jobSignature=(job:PrefetchJob):string|undefined=>job.query?'v3:'+JSON.stringify(job.query)+(job.spotifyTrackId?'|s:'+job.spotifyTrackId:''):job.spotifyTrackId?'v3s:'+job.spotifyTrackId:undefined;
 
 export function artworkLimitsForJobs(jobs:readonly PrefetchJob[]):ArtworkLimits{
  const needed=new Set(jobs.flatMap(job=>[job.key,...job.aliasKeys])).size;
@@ -49,6 +51,8 @@ export class ArtworkPrefetcher {
  private readonly sleep:NonNullable<PrefetchDependencies['sleep']>;
  private spotifyTried=new Set<string>();
  private lastSpotifyAt=0;
+ private spotifyFailures=0;
+ private spotifyPausedUntil=0;
  private readonly online:()=>boolean;
  private readonly visible:()=>boolean;
  private readonly idle:()=>boolean;
@@ -285,6 +289,10 @@ export class ArtworkPrefetcher {
     const signature=jobSignature(job);
     if(!this.jobSignatures.has(job.key)||signature!==this.querySignatures.get(job.key))continue;
     if(job.spotifyTrackId&&this.spotifyRelease&&!this.spotifyTried.has(job.key)&&(this.missUntil(job.key)??0)<=this.now()){
+     if(this.now()<this.spotifyPausedUntil){
+      // Spotify alone is paused: a row with a query goes to iTunes meanwhile, any other waits for the pause to end.
+      if(!job.query){this.retryAt.set(job.key,this.spotifyPausedUntil);continue;}
+     }else{
      const wait=this.lastSpotifyAt+SPOTIFY_GAP_MS-this.now();
      if(wait>0){await this.sleep(wait);if(!this.current())return;if(!sameJob())continue;}
      this.lastSpotifyAt=this.now();
@@ -295,12 +303,23 @@ export class ArtworkPrefetcher {
      if(!sameJob())continue;
      if(limited){this.pausedUntil=Math.max(this.pausedUntil,this.now()+Math.max(SPOTIFY_PAUSE_MS,limited.retryAfterMs));continue;}
      // A network failure or 5xx says nothing about the release: retry later, never write the negative cache.
-     if(unknown){this.attempts.set(job.key,(this.attempts.get(job.key)??0)+1);this.transient(job);continue;}
-     this.spotifyTried.add(job.key);
+     if(unknown){
+      this.spotifyFailures++;
+      if(this.spotifyFailures>=SPOTIFY_FAILURES_BEFORE_PAUSE){
+       const backoff=Math.min(SPOTIFY_BACKOFF_MAX_MS,SPOTIFY_BACKOFF_MIN_MS*2**(this.spotifyFailures-SPOTIFY_FAILURES_BEFORE_PAUSE));
+       this.spotifyPausedUntil=this.now()+backoff;
+      }
+      this.attempts.set(job.key,(this.attempts.get(job.key)??0)+1);this.transient(job);continue;
+     }
+     this.spotifyFailures=0;
      if(release?.artworkUrl){
-      let blob:Blob|null=null;try{blob=await this.fetchCatalog(release.artworkUrl,this.cache);}catch{/* Fall back to iTunes. */}
+      // Download without a catalog copy (transient default cache): the cover is stored once, under the row key.
+      let blob:Blob|null=null;try{blob=await this.fetchCatalog(release.artworkUrl);}catch{/* Treated like a null image below. */}
       if(!this.current())return;
       if(!sameJob())continue;
+      // A network failure, timeout or the download cap says nothing about the release: retry, never record a miss.
+      if(!blob){this.attempts.set(job.key,(this.attempts.get(job.key)??0)+1);this.transient(job);continue;}
+      this.spotifyTried.add(job.key);
       if(blob){
        try{
         const validated=await validateArtwork(blob);
@@ -313,6 +332,7 @@ export class ArtworkPrefetcher {
        if(!this.current())return;
        if(!sameJob())continue;
       }
+     }else this.spotifyTried.add(job.key);
      }
     }
     if(!job.query||signature===undefined){
@@ -378,7 +398,7 @@ export class ArtworkPrefetcher {
      if(refreshCompilation)await fillCompilationAliases();
      if(!live())continue;
      this.done.set(job.key,'miss');this.retryAt.delete(job.key);
-     if(outcome.definitive&&!refreshCompilation){
+     if(outcome.definitive&&!refreshCompilation&&!(job.spotifyTrackId&&this.spotifyRelease&&!this.spotifyTried.has(job.key))){
       const time=this.now(),miss={until:time+missTtl,signature};
       this.misses.set(job.key,miss);
       const save=this.cache.saveProviderMiss(job.key,miss,time);
