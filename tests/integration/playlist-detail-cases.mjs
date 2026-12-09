@@ -57,7 +57,7 @@ export async function runPlaylistDetail({browser,origin,engine,check,report,run,
    const row=detail.locator('.tracks>li').first();await row.locator('.track-actions-trigger').click();await row.locator('.track-actions-playlist>summary').click();await row.getByLabel('Playlist de destino').selectOption({label:'Para después'});await row.getByRole('button',{name:'Añadir a playlist',exact:true}).click();
    await row.getByRole('button',{name:'Todas las opciones',exact:false}).click();await row.locator('.track-actions-order>summary').click();await row.getByRole('button',{name:/Bajar Todo a su tiempo/}).click();await page.waitForFunction(()=>document.querySelector('.collection-track-main strong')?.textContent==='Antes de salir');
    const moved=detail.locator('.tracks>li').nth(1);await moved.getByRole('button',{name:'Todas las opciones',exact:false}).click();await moved.getByRole('button',{name:'Quitar de playlist',exact:true}).click();await page.waitForFunction(()=>document.querySelectorAll('.library-detail .tracks>li').length===3);
-   await page.locator('.mini-player').getByRole('button',{name:'Abrir reproductor desde minirreproductor'}).click();const player=page.locator('.player-surface');await player.getByRole('button',{name:'Cola',exact:true}).click();assert.equal(await player.locator('.player-queue ol>li').count(),4);await player.getByRole('button',{name:'Cerrar reproductor'}).click();
+   await page.locator('.mini-player').getByRole('button',{name:'Ampliar reproductor',exact:true}).click();const player=page.locator('.player-surface');await player.getByRole('button',{name:'Cola',exact:true}).click();assert.equal(await player.locator('.player-queue ol>li').count(),4);await player.getByRole('button',{name:'Cerrar reproductor'}).click();
    assert.equal(await page.evaluate(()=>window.__audio.length===1&&!window.__audio[0].paused),true);
    await back();await page.locator('.library-grid button').filter({hasText:'Para después'}).click();await detail.locator('.collection-track-main').getByText('Todo a su tiempo',{exact:true}).waitFor();
   });
@@ -69,7 +69,7 @@ export async function runPlaylistDetail({browser,origin,engine,check,report,run,
    await rows.nth(1).click();await page.waitForFunction(()=>!document.querySelector('.collection-play').disabled);
    assert.equal(await page.evaluate(()=>window.__playCalls),calls);assert.equal(await page.evaluate(()=>window.__audio[0].paused),true);
    await rows.nth(1).click();await page.waitForFunction(()=>window.__audio.length===1&&!window.__audio[0].paused&&window.__audio[0].currentTime>0);
-   assert.equal(await rows.nth(1).evaluate(e=>e.closest('li').getBoundingClientRect().height),rowHeight);const title=label.replace(/^Escuchar /,'');assert.equal(await page.locator('.mini-player__title').innerText(),title);
+   assert.equal(await rows.nth(1).evaluate(e=>e.closest('li').getBoundingClientRect().height),rowHeight);const title=label.replace(/^Escuchar /,'').replace(/, [^,]*$/,'');assert.equal(await page.locator('.mini-player__title').innerText(),title);
    const src=await page.evaluate(()=>window.__audio[0].currentSrc);await rows.nth(1).dblclick();assert.equal(await page.evaluate(()=>window.__audio[0].currentSrc),src);
    await page.locator('.mini-player__expand').click();await page.locator('.player-surface').getByRole('button',{name:'Cola',exact:true}).click();assert.equal(await page.locator('.player-queue ol>li').count(),3);await page.getByRole('button',{name:'Cerrar reproductor',exact:true}).click();
    await back();await page.locator('.library-grid button').filter({hasText:'Para después'}).click();
@@ -170,6 +170,19 @@ export async function runPlaylistPartial({browser,origin,engine,check,report,tem
    assert.equal(await title(),'Después de la lluvia');
    assert.equal(await detail.getByRole('button',{name:'Reproducción aleatoria'}).getAttribute('aria-pressed'),'true');
    await detail.getByRole('button',{name:'Pausar playlist'}).waitFor();
+  });
+  await check(`${engine}: v89 B4 natural labels, artist in row labels, filter message and search shortcuts`,async()=>{
+   const mini=page.locator('.mini-player');
+   await mini.getByRole('button',{name:'Abrir reproductor',exact:true}).waitFor();await mini.getByRole('button',{name:'Ampliar reproductor',exact:true}).waitFor();
+   await mini.getByRole('button',{name:'Pausar',exact:true}).waitFor();
+   assert.equal(await page.getByRole('button',{name:/desde minirreproductor|desde título/}).count(),0);
+   await mini.getByRole('button',{name:'Pausar',exact:true}).click();await mini.getByRole('button',{name:'Reproducir',exact:true}).waitFor();
+   assert.equal(await detail.getByRole('button',{name:/^Escuchar Antes de salir, Luna Norte$/}).count(),1);
+   assert.equal(await detail.locator('.tracks>li').first().evaluate(row=>{const style=getComputedStyle(row);return [style.userSelect||style.webkitUserSelect,style.getPropertyValue('-webkit-touch-callout')||'none'].join();}),'none,none');
+   await page.locator('.shell-nav').getByRole('button',{name:'Buscar',exact:true}).click();
+   const discovery=page.locator('.catalog-discovery');await discovery.getByRole('button',{name:/Álbumes/}).click();
+   assert.equal(await discovery.getByRole('button',{name:/Álbumes/}).getAttribute('aria-pressed'),'true');
+   assert.equal(await page.evaluate(()=>document.activeElement?.matches('input[type=search]')),true);
   });
  }finally{await context?.close();}
 }

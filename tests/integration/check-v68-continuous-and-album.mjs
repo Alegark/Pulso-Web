@@ -126,7 +126,7 @@ try{
      assert.equal(await page.evaluate(()=>window.__v68Log.search.length),1);
     }else if(scenario==="02b-next"||scenario==="02b-pause"){
      await page.waitForFunction(()=>window.__v68Log.download.length===1);const next=page.getByRole("button",{name:"Siguiente",exact:true});assert.equal(await next.isEnabled(),true);await next.click();await page.getByText("Preparando siguiente canción…").first().waitFor({state:"attached"}).catch(async e=>{console.error(await page.evaluate(()=>({log:window.__v68Log,body:document.body.innerText.slice(-1800)})));throw e;});
-     if(scenario==="02b-pause")await page.getByRole("button",{name:"Pausar desde minirreproductor"}).click();
+     if(scenario==="02b-pause")await page.locator('.mini-player').getByRole("button",{name:"Pausar",exact:true}).click();
      await page.evaluate(()=>window.__v68ReleaseDownload());
      if(scenario==="02b-next")await page.waitForFunction(()=>document.querySelector(".collection-track-main[aria-current=true]")?.getAttribute("aria-label")==="Escuchar Sintética 1").catch(async e=>{console.error(await page.evaluate(()=>({log:window.__v68Log,current:document.querySelector(".collection-track-main[aria-current=true]")?.getAttribute("aria-label"),body:document.body.innerText.slice(-1200)})));throw e;});
      else{await page.waitForTimeout(500);assert.notEqual(await page.locator(".collection-track-main[aria-current=true]").getAttribute("aria-label"),"Escuchar Sintética 1");}

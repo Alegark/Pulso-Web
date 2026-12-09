@@ -186,7 +186,7 @@ async function runEngine(engine,launcher,origin,scenario,backend){
   await page.getByRole('button',{name:'Playlists',exact:true}).click();
   await page.locator('.library-grid').getByRole('button',{name:/^T36 continuidad\b/}).click();
   stage='select-track';if(scenario)await page.evaluate(()=>window.__v71.setVisibility('hidden'));
-  await page.getByRole('button',{name:'Escuchar T36 Aurora',exact:true}).click();
+  await page.getByRole('button',{name:/^Escuchar T36 Aurora(, |$)/}).click();
   await page.waitForFunction(()=>window.__v71.audios.length===1&&window.__v71.audio.readyState>=1&&window.__v71.audio.duration>16);
   await page.waitForFunction(()=>window.__v71.playing.length>=1,{timeout:20000});
   if(scenario){stage=scenario;await runBackgroundCase(page,scenario,fixture);assert.deepEqual(outside,[]);return;}
@@ -239,7 +239,7 @@ async function runEngine(engine,launcher,origin,scenario,backend){
 
   // C is IDB-backed. Pause aborts its ready prewarm; a fresh selection hits the damaged bytes and returns 409.
   stage='corrupt-next';
-  await page.getByRole('button',{name:'Escuchar T36 Camino',exact:true}).click();
+  await page.getByRole('button',{name:/^Escuchar T36 Camino(, |$)/}).click();
   await page.waitForFunction(()=>window.__v71.session.metadata?.title==='T36 Camino');
   expectCorruptError=true;
   const freshSource=await page.evaluate(async()=>{

@@ -44,7 +44,7 @@ export async function runSingleGroups(e){
    if(action==='playback'){await input().fill('MUSIC_FLOW Song');await panel().locator('[data-catalog-kind="track"]').first().click();await playing();api.hold=true;}
    await search(action==='playback'?'MUSIC_FLOW Single':'MUSIC_FLOW Album');const rpc=report.rpc.length,plays=await e.page().evaluate(()=>MUSIC_FLOW.playCalls);await pending().evaluate(el=>{const k=Object.keys(el).find(k=>k.startsWith('__reactProps$'));MUSIC_FLOW.saved.singleClick=el[k].onClick;});
    await pending().click();await wait(()=>api.held.length===1);if(report.readinessProbe&&action!=='playback')assert.equal(await e.page().evaluate(()=>globalThis.__MUSIC_FLOWupdateWorkPending()),true,'pending single must block automatic updates');await e.page().evaluate(()=>{const fn=MUSIC_FLOW.saved.singleClick;fn({currentTarget:document.body});fn({currentTarget:document.body});});assert.equal(api.held.length,1);
-   if(action==='cancel')await button('Cancelar consulta').click();else if(action==='edit')await input().fill('Another Query');else await button('Pausar desde minirreproductor').click();
+   if(action==='cancel')await button('Cancelar consulta').click();else if(action==='edit')await input().fill('Another Query');else await button('Pausar').click();
    await api.release();await e.page().waitForTimeout(300);if(report.readinessProbe&&action!=='playback')assert.equal(await e.page().evaluate(()=>globalThis.__MUSIC_FLOWupdateWorkPending()),false,'cancelled single releases update blocker');assert.equal(report.rpc.length,rpc);assert.equal(await e.page().evaluate(()=>MUSIC_FLOW.playCalls),plays);assert.equal((await state()).assets.length,action==='playback'?1:0);if(action==='playback')assert((await observe()).audio[0].paused);outcomes.push(action);
   }
   return {lateMetadataRejected:outcomes,telegram:0,playback:0};
@@ -113,7 +113,7 @@ export async function runSingleGroups(e){
    else await wait(()=>fixture.pendingCount===1);
    await e.nav('Inicio').click();await e.nav('Biblioteca').click();
    if(action.startsWith('cancel-')){await e.nav('Buscar').click();await panel().locator('.selected-song-actions').getByRole('button',{name:'Cancelar',exact:true}).click();}
-   else if(action==='pause')await button('Pausar desde minirreproductor').click();
+   else if(action==='pause')await button('Pausar').click();
    else if(action==='other'){const previous=(await observe()).audio[0].src;await e.page().locator('.mini-player').getByRole('button',{name:'Siguiente',exact:true}).click();await e.page().waitForFunction(previous=>!MUSIC_FLOW.audio[0].paused&&MUSIC_FLOW.audio[0].src!==previous,previous);}
    else if(action==='stop'){await button('Configuración').click();const account=e.page().locator('.settings-group').filter({has:e.page().locator('summary').filter({hasText:'Cuenta y fuentes'})}).first();if(await account.getAttribute('open')===null)await account.locator('summary').first().click();await button('Detener conexión local').click();}
    else if(action==='database')await e.page().evaluate(()=>{const db=MUSIC_FLOW.dbs.find(d=>d.name==='pulso-web-local-v1'&&typeof d.onversionchange==='function');db.dispatchEvent(new Event('close'));});

@@ -197,14 +197,14 @@ async function runEngine(engine,launcher,origin){
   stage='startup-queue';await page.getByRole('status').filter({hasText:'Cola lista y pausada.'}).waitFor({timeout:20000});
   await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();await page.getByRole('button',{name:'Playlists',exact:true}).click();
   stage='initial-track';await page.locator('.library-grid').getByRole('button',{name:/^T37 colección activa\b/}).click();
-  await page.getByRole('button',{name:'Escuchar T37 Aurora',exact:true}).click();
+  await page.getByRole('button',{name:/^Escuchar T37 Aurora(, |$)/}).click();
   await page.waitForFunction(()=>window.__v72.audios.length===1&&window.__v72.audio.readyState>=1&&window.__v72.audio.duration>15);
   await page.waitForFunction(()=>window.__v72.playing.length>0&&window.__v72.session.metadata?.title==='T37 Aurora',{},{timeout:20000});
   await page.evaluate(()=>{window.__v72.audio.playbackRate=.5;window.__v72.watchQueueReplacement=true;window.__v72.queueWatchPauseCount=0;});
   stage='queue-replacement';await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();await page.getByRole('button',{name:'Playlists',exact:true}).click();
   await page.locator('.library-grid').getByRole('button',{name:/^T37 colección nueva\b/}).click();
   const bindCountBeforeArtwork=assertBindOrdering(await page.evaluate(()=>window.__v72.timeline));
-  await page.getByRole('button',{name:'Escuchar T37 Portada',exact:true}).click();
+  await page.getByRole('button',{name:/^Escuchar T37 Portada(, |$)/}).click();
   await page.locator('.mini-player__title').filter({hasText:'T37 Portada'}).waitFor();
   await page.waitForFunction(()=>window.__v72.session.metadata?.title==='T37 Portada'&&window.__v72.playing.length>=2,undefined,{timeout:20000});
   await page.evaluate(()=>{window.__v72.audio.playbackRate=.1;});
@@ -216,7 +216,7 @@ async function runEngine(engine,launcher,origin){
   assert.ok(!replacement.events.some(event=>event.kind==='position'&&event.value===null),'sin setPositionState(undefined) intermedio');
   // Asynchronous artwork arrives after playback and must reinstall all track controls.
   stage='async-artwork';
-  await page.getByRole('button',{name:'Abrir reproductor desde título',exact:true}).click();
+  await page.locator('.mini-player').getByRole('button',{name:'Abrir reproductor',exact:true}).click();
   await page.waitForFunction(()=>window.__v72.session.metadata?.artwork?.length===1,undefined,{timeout:20000});
   const artwork=await page.evaluate(()=>{
    const events=window.__v72.timeline,artIndex=events.findLastIndex(event=>event.kind==='metadata'&&event.value?.artwork?.length===1);
@@ -233,7 +233,7 @@ async function runEngine(engine,launcher,origin){
   // Track D starts with saved duration 0; its reported media duration is NaN until loadedmetadata.
   stage='durationchange';await page.getByRole('button',{name:'Cerrar reproductor'}).click();
   await page.evaluate(()=>{window.__v72.startDurationScenario();window.__v72.holdPlay=true;});
-  await page.getByRole('button',{name:'Escuchar T37 Duración',exact:true}).click();
+  await page.getByRole('button',{name:/^Escuchar T37 Duración(, |$)/}).click();
   await page.locator('.mini-player__title').filter({hasText:'T37 Duración'}).waitFor();
   await page.waitForFunction(()=>window.__v72.loadedmetadata.some(event=>event.scenario&&event.duration!=='NaN'&&event.src===window.__v72.audio.src),undefined,{timeout:20000});
   const loaded=await page.evaluate(()=>({initialSource:window.__v72.timeline.findLast(event=>event.kind==='source')?.duration,metadata:window.__v72.loadedmetadata.at(-1),state:window.__v72.session.playbackState,positions:window.__v72.timeline.filter(event=>event.kind==='position').length,clock:Date.now()}));

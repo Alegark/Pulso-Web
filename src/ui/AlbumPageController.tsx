@@ -297,7 +297,7 @@ export function AlbumPageController(props:Props){
     </TrackActionsMenu>
    </div>
    {saveNotice&&<p role="status">{saveNotice}</p>}
-   {inspecting&&<p role="status">Comprobando copias locales…</p>}
+   {inspecting&&<p className="pulso-visually-hidden" role="status">Comprobando copias locales…</p>}
    <h3 className="album-tracks-heading">Canciones</h3>
    <ol className="album-tracks">{detail.tracks.map((track,index)=>{
     const choice=albumTrackChoice(track,detail.edition.title),copy=effectiveCopy(choice.id,index),row=visibleRows?.[index];

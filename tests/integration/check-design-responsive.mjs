@@ -70,12 +70,12 @@ for(const [engine,launcher] of [['chromium',chromium],['webkit',webkit]]){
   });
   await check(engine,'actual Player progress and source survive open/close',async()=>{
     await page.setViewportSize({width:390,height:664});await page.goto(origin+'/tests/integration/design-responsive.html');await page.locator('.mini-player').waitFor();
-    await page.getByRole('button',{name:'Reproducir desde minirreproductor'}).click();await page.waitForFunction(()=>window.designFixture.audio.currentTime>.1&&!window.designFixture.audio.paused);
+    await page.locator('.mini-player').getByRole('button',{name:'Reproducir',exact:true}).click();await page.waitForFunction(()=>window.designFixture.audio.currentTime>.1&&!window.designFixture.audio.paused);
     const before=await page.evaluate(()=>({generation:window.designFixture.player.generation,starts:window.designFixture.starts,src:window.designFixture.audio.src,time:window.designFixture.audio.currentTime}));
     await page.locator('.mini-player__expand').click();await page.getByRole('button',{name:'Cerrar reproductor'}).click();
     const after=await page.evaluate(()=>({generation:window.designFixture.player.generation,starts:window.designFixture.starts,src:window.designFixture.audio.src,time:window.designFixture.audio.currentTime,paused:window.designFixture.audio.paused}));
     assert(before.generation===after.generation&&before.src===after.src&&before.starts===after.starts&&!after.paused&&after.time>=before.time,'Expansion changed playback lifetime');
-    await page.getByRole('button',{name:'Pausar desde minirreproductor'}).click();
+    await page.locator('.mini-player').getByRole('button',{name:'Pausar',exact:true}).click();
   });
   for(const [path,width,height]of [['directions',390,664],['mobile',390,664],['mobile',728,1100],['phone',390,664],['phone',390,844],['phone',844,390],['phone',320,568]]){
     await page.setViewportSize({width,height});await page.goto(origin+'/prototype-'+path+'.html');

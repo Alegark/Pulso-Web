@@ -95,3 +95,12 @@
 .library-detail .tracks .collection-track-art-wrap { position:relative; width:48px; height:48px; border-radius:.3rem; }
 .library-detail .tracks li[data-track-pending="true"] .collection-track-main { opacity:.65; }
 .collection-track-download { width:13px; height:13px; vertical-align:-2px; margin-inline-end:.25rem; }
+
+/* iOS: a long press on a song or collection opens our menu, never the system image/text menu. */
+.collection-card, .collection-card *, .tracks > li, .tracks > li *, .album-tracks > li, .album-tracks > li *,
+.collection-track-art-wrap, .collection-track-art, .collection-track-art img, .collection-header__art, .collection-header__art img,
+.album-art, .album-art img, .collection-cover, .collection-cover img, .home-albums button, .home-albums button *, .home-playlists button, .home-playlists button *, .mini-cata-art, .mini-catalog-art, .mini-catalog-art img {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}

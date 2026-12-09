@@ -29,9 +29,9 @@ if(mode==='iphone-update'){
  await page.evaluate(()=>{window.__permission='granted';window.dispatchEvent(new Event('focus'));});
  await status(active).waitFor();
  await settings.getByRole('button',{name:'Desactivar avisos en Pulso'}).click();
- await status('Avisos desactivados en Pulso.').waitFor();
+ await status('Los avisos de descargas están desactivados.').waitFor();
  await page.reload();
- await status('Avisos desactivados en Pulso.').waitFor();
+ await status('Los avisos de descargas están desactivados.').waitFor();
  assert.deepEqual(await flags(),{preference:'disabled',permission:'granted',calls:0,shown:0});
  await settings.getByRole('button',{name:'Activar avisos de descargas'}).click();
  assert.deepEqual(await flags(),{preference:'enabled',permission:'granted',calls:0,shown:0});

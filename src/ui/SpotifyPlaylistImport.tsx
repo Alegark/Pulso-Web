@@ -1,3 +1,4 @@
+import {songCount} from '../library/plural';
 import {useEffect,useRef,useState} from 'react';
 import {readSpotifyPlaylist,spotifyPlaylistId,type SpotifyImportResult} from '../playlists/spotify-import';
 import {loadYoutubePlaylist,parsePlaylistId,youtubeFailureText,youtubeItemsToSongs} from '../library/youtube-playlist';
@@ -29,7 +30,7 @@ export function SpotifyPlaylistImport({canImport,canDownload,onImport,onImportYo
   if(!read.ok){setStatus(read.reason==='cancelled'?'':youtubeFailureText[read.reason]);return;}
   const {songs,ignored}=youtubeItemsToSongs(read.value.items);
   if(!songs.length){setStatus('La playlist no tiene canciones que Pulso pueda importar.');return;}
-  setStatus(`Guardando ${songs.length} canciones en Biblioteca…`);
+  setStatus(`Guardando ${songCount(songs.length)} en Biblioteca…`);
   const saved=await onImportYoutube!({listId,name:read.value.name,songs},current);
   if(!current())return;
   setYoutube(saved?{...saved,ignored,truncated:read.value.truncated}:null);
@@ -75,7 +76,7 @@ export function SpotifyPlaylistImport({canImport,canDownload,onImport,onImportYo
    {result&&<div className="spotify-import__result">
     <h4>{result.playlist.name}</h4>
     <p>Pulso busca los álbumes y las portadas en segundo plano. Puedes seguir el progreso en Biblioteca.</p>
-    <p>{result.playlist.entries.length} canciones · {result.reused} {result.reused===1?'ficha reutilizada':'fichas reutilizadas'} · {result.available} {result.available===1?'disponible':'disponibles'} en este dispositivo.</p>
+    <p>{songCount(result.playlist.entries.length)} · {result.reused} {result.reused===1?'ficha reutilizada':'fichas reutilizadas'} · {result.available} {result.available===1?'disponible':'disponibles'} en este dispositivo.</p>
     {result.available<result.playlist.entries.length&&<p>Las canciones sin copia se pueden buscar desde Biblioteca con un bot de Telegram si tienen metadatos suficientes.</p>}
     {(result.repeated>0||result.omitted>0)&&<p>{result.repeated} {result.repeated===1?'entrada repetida':'entradas repetidas'} · {result.omitted} {result.omitted===1?'entrada omitida':'entradas omitidas'}.</p>}
     {!result.complete&&<p>{result.limited?'Se leyeron hasta 100 entradas. ':''}Spotify no confirmó que se haya leído la playlist completa.</p>}
@@ -83,7 +84,7 @@ export function SpotifyPlaylistImport({canImport,canDownload,onImport,onImportYo
    </div>}
    {youtube&&<div className="spotify-import__result">
     <h4>{youtube.playlist.name}</h4>
-    <p>{youtube.playlist.entries.length} canciones · {youtube.reused} {youtube.reused===1?'ficha reutilizada':'fichas reutilizadas'} · {youtube.available} {youtube.available===1?'con copia local':'con copias locales'} · {youtube.missingTrackIds.length} pendientes de copia local{youtube.updated?' · lista actualizada':''}.</p>
+    <p>{songCount(youtube.playlist.entries.length)} · {youtube.reused} {youtube.reused===1?'ficha reutilizada':'fichas reutilizadas'} · {youtube.available} {youtube.available===1?'con copia local':'con copias locales'} · {youtube.missingTrackIds.length} pendientes de copia local{youtube.updated?' · lista actualizada':''}.</p>
     {youtube.missingTrackIds.length>0
      ?<p>Puedes abrir la playlist y escuchar las copias disponibles, o solicitar las descargas pendientes.</p>
      :<p>Todas las canciones tienen una copia local disponible.</p>}

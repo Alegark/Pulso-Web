@@ -161,7 +161,7 @@ try{
    await page.goto(origin);await favorites(page);
    return ids;
   };
-  const rowArt=title=>`.library-detail .tracks>li:has(button[aria-label="Escuchar ${title}"]) .collection-track-art img`;
+  const rowArt=title=>`.library-detail .tracks>li:has(button[aria-label^="Escuchar ${title}"]) .collection-track-art img`;
   const playerArt='.now-playing-view .artwork-panel img',miniArt='.mini-player__cover img';
   const start=async(page,title)=>{
    await page.getByRole('button',{name:'Opciones de '+title,exact:true}).click();
@@ -169,10 +169,10 @@ try{
    await menu.getByText('Información de la canción',{exact:true}).click();
    await menu.getByText('Copia local presente; se comprobará al reproducir.',{exact:true}).waitFor();
    await menu.getByRole('button',{name:'Cerrar opciones de canción'}).click();
-   await page.getByRole('button',{name:'Escuchar '+title,exact:true}).click();
+   await page.getByRole('button',{name:'Escuchar '+title}).click();
    await page.locator('.mini-player__title').filter({hasText:title}).waitFor();
   };
-  const open=page=>page.getByRole('button',{name:'Abrir reproductor desde minirreproductor'}).click();
+  const open=page=>page.locator('.mini-player').getByRole('button',{name:'Ampliar reproductor',exact:true}).click();
   const close=page=>page.getByRole('button',{name:'Cerrar reproductor',exact:true}).click();
   const requests=()=>report.requests.slice().filter(req=>req.engine===engine);
   const disconnect=page=>page.evaluate(()=>{window.fixtureOffline=true;window.dispatchEvent(new Event('offline'));});

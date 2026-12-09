@@ -52,7 +52,7 @@ export function DiagnosticsPanel({session,capabilities,advanceTrace}:{session:Di
  <button onClick={()=>{advanceTrace?.clear();session.clear();}}>Borrar registros (mantiene activación)</button>
  <p>{snapshot.events.length} registros de hasta 100 / {formatStorageMB(64*1024)}. Descartados: {snapshot.droppedRecords}. Rechazados: {snapshot.rejectedRecords}.</p>
  {advanceTrace&&<PlaybackTrace trace={advanceTrace}/>}
- <p>Modo local; SDK Telegram no integrado. Evidencia web parcial; iPhone físico pendiente. La presencia de una API no confirma permisos, persistencia ni funcionamiento offline.</p>
+ <p>Estos datos son solo para diagnóstico y no incluyen tu música ni tus mensajes. La disponibilidad de una función en el navegador no garantiza que funcione sin conexión.</p>
  <dl>{Object.entries(capabilities).map(([key,value])=><React.Fragment key={key}><dt>{key}</dt><dd>{value}</dd></React.Fragment>)}</dl>
  <p>Selecciona los campos que deseas revisar. Todos comienzan desmarcados.</p>
  {(Object.keys(fieldSets) as Dataset[]).map(dataset=><fieldset key={dataset}><legend>{labels[dataset]}</legend>{fieldSets[dataset].map(field=><label key={field}><input type="checkbox" checked={selection[dataset]?.includes(field)??false} onChange={()=>toggle(dataset,field)}/>{labels[field]??field}</label>)}</fieldset>)}
