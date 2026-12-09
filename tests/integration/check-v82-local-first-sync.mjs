@@ -116,8 +116,9 @@ async function checkEngine(engine,origin){
   await context.route(origin+'/seed',route=>route.fulfill({contentType:'text/html',body:'<title>seed</title>'}));
   await context.route(origin+'/telegram-config.json',route=>route.fulfill({json:{}}));
   let cloud={accountId,revision:2,document:library};
-  let gets=0,puts=0,premature=0,waitingForSession=false;
+  let gets=0,puts=0,premature=0,waitingForSession=false,failGets=0;
   await context.route(origin+'/api/account-library',route=>{
+   if(route.request().method()==='GET'&&failGets>0){failGets--;return route.fulfill({status:503,json:{}});}
    if(route.request().method()==='GET'){
     gets++;
     if(waitingForSession)premature++;
@@ -132,7 +133,6 @@ async function checkEngine(engine,origin){
   const playlist=name=>page.locator('.home-playlists button').filter({hasText:name});
   const savedAlbum=page.locator('.home-albums button').filter({hasText:album});
   const sync=page.getByRole('region',{name:'Sincronización de biblioteca'});
-  const revision=value=>sync.getByText(new RegExp(`· rev\\. ${value}$`));
   const showLocalLists=()=>Promise.all(names.slice(0,2).map(name=>playlist(name).waitFor({timeout:3000})));
   async function checkDownloadGroup(){
    const group=page.locator('.storage-groups button').filter({hasText:names[0]});
@@ -148,7 +148,7 @@ async function checkEngine(engine,origin){
   await savedAlbum.waitFor();
   await button('Configuración').click();
   await sync.getByText(ack,{exact:true}).waitFor();
-  await sync.getByText('En este dispositivo: 2 playlists · 1 canción · rev. 2',{exact:true}).waitFor();
+  await sync.getByText('En este dispositivo: 2 playlists · 1 canción',{exact:true}).waitFor();
   await checkDownloadGroup();
   const original=await stored(page);
   assert.equal(original.revision,2);
@@ -173,14 +173,14 @@ async function checkEngine(engine,origin){
   await button('Configuración').click();
   await sync.getByText(/Protección activa: se ignoró una respuesta remota vacía/).waitFor();
   assert.equal(await sync.getByText(ack,{exact:true}).count(),0);
-  await sync.getByText('En este dispositivo: 2 playlists · 1 canción · rev. 2',{exact:true}).waitFor();
+  await sync.getByText('En este dispositivo: 2 playlists · 1 canción',{exact:true}).waitFor();
   await checkDownloadGroup();
   assert.deepEqual(await stored(page),original);
   assert.equal(await page.evaluate(()=>window.__droppedLists),false);
 
   cloud={accountId,revision:3,document:expanded};
   await button('Sincronizar biblioteca').click();
-  await revision(3).waitFor();
+  await sync.getByText(ack,{exact:true}).waitFor();
   await button('Cerrar configuración').click();
   await Promise.all(names.map(name=>playlist(name).waitFor()));
   assert.equal(await page.evaluate(()=>window.__droppedLists),false);
@@ -212,10 +212,31 @@ async function checkEngine(engine,origin){
   assert.equal(premature,0);
   await button('Configuración').click();
   await sync.getByText(ack,{exact:true}).waitFor();
-  await revision(3).waitFor();
   assert.equal(gets,getsBefore+1);
   assert.equal(puts,0);
   console.log(`${engine} T47-B2 PASS`);
+
+  // T54-A1: a sync that coincides with a local import (writer lock held) never warns.
+  const warning=page.getByText('No pudimos sincronizar',{exact:false});
+  await page.evaluate(()=>new Promise(ready=>{navigator.locks.request('pulso-web:local:asset-writer',()=>new Promise(release=>{window.__releaseWriter=release;ready();}));}));
+  await button('Sincronizar biblioteca').click();
+  await delay(1200);
+  assert.equal(await warning.count(),0);
+  assert.equal(await sync.getByRole('status').count(),1);
+  await page.evaluate(()=>window.__releaseWriter());
+  await sync.getByText(ack,{exact:true}).waitFor();
+  assert.equal(await warning.count(),0);
+  // One real failure stays quiet; the second consecutive one shows a single message.
+  failGets=2;
+  await button('Sincronizar biblioteca').click();
+  await delay(800);
+  assert.equal(await sync.getByText('El servidor de biblioteca no está disponible.',{exact:false}).count(),0);
+  assert.equal(await sync.getByRole('status').count(),1);
+  await button('Sincronizar biblioteca').click();
+  await sync.getByRole('status').filter({hasText:'El servidor de biblioteca no está disponible'}).waitFor();
+  assert.equal(await sync.getByRole('status').count(),1);
+  assert.equal(await sync.getByText('rev.',{exact:false}).count(),0);
+  console.log(`${engine} T54-A1 PASS`);
  }finally{
   releaseSession();
   await context?.close();
@@ -238,12 +259,8 @@ try{
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
  const origin=`http://127.0.0.1:${server.address().port}`;
  const engines=['chromium','webkit'];
- const results=await Promise.allSettled(engines.map(engine=>checkEngine(engine,origin)));
- for(const [index,result] of results.entries()){
-  if(result.status==='rejected'){
-   console.error(engines[index],result.reason);
-   process.exitCode=1;
-  }
+ for(const engine of engines){
+  try{await checkEngine(engine,origin);}catch(error){console.error(engine,error);process.exitCode=1;}
  }
 }finally{
  if(server.listening)await new Promise(resolve=>server.close(resolve));

@@ -117,9 +117,9 @@ test('T46-U5 resumes retries on visibility and honors cooldown and terminal stat
    [503,{},'unavailable'],
    [429,{'Retry-After':'60'},'rateLimited'],
   ] as const){
-   let calls=0;
+   let calls=0;const failFor=status==='unavailable'?2:1;
    const {sync}=fixture({remote:async(id,signal)=>{
-    if(++calls===1){
+    if(++calls<=failFor){
      return accountLibraryRequest(id,signal,undefined,async()=>new Response(null,{status:httpStatus,headers}));
     }
     return response;
@@ -127,27 +127,28 @@ test('T46-U5 resumes retries on visibility and honors cooldown and terminal stat
    try{
     if(status==='rateLimited')page.visibilityState='hidden';
     await sync.sync();
+    if(status==='unavailable'){assert.equal(sync.getSnapshot(),'idle');t.mock.timers.tick(61_000);await sync.sync();}
     assert.equal(sync.getSnapshot(),status);
     page.visibilityState='hidden';
-    t.mock.timers.tick(status==='unavailable'?61_000:10_000);
-    assert.equal(calls,1);
+    t.mock.timers.tick(status==='unavailable'?121_000:10_000);
+    assert.equal(calls,failFor);
     page.visibilityState='visible';
     sync.nudge();
     if(status==='rateLimited'){
      assert.equal(sync.getSnapshot(),'rateLimited');
      t.mock.timers.tick(49_999);
-     assert.equal(calls,1);
+     assert.equal(calls,failFor);
      assert.equal(sync.getSnapshot(),'rateLimited');
      t.mock.timers.tick(1);
     }
     assert.equal(sync.getSnapshot(),'syncing');
     await sync.sync();
-    assert.equal(calls,2);
+    assert.equal(calls,failFor+1);
     assert.equal(sync.getSnapshot(),'saved');
     for(let i=0;i<5;i++)sync.nudge();
     t.mock.timers.tick(5_000);
     await Promise.resolve();
-    assert.equal(calls,2);
+    assert.equal(calls,failFor+1);
    }finally{sync.dispose();}
   }
   for(const [httpStatus,code,status] of [

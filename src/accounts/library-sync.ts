@@ -26,6 +26,9 @@ export class LibraryRevisionRegression extends Error {
  constructor(reason:LibraryRevisionRegression['reason']){super(reason);this.reason=reason;}
 }
 class UnrecognizedLibrary extends Error{}
+/** A local operation closed the admission gate or held the writer lock: try again soon, without counting a failure. */
+export class LibrarySyncDeferred extends Error{constructor(){super('sync-deferred');}}
+const visibleFailureThreshold=2;
 export const librarySyncMessage={idle:'Biblioteca guardada en este dispositivo.',syncing:'Sincronizando biblioteca…',saved:'Biblioteca sincronizada con tu cuenta.',pending:'Cambios guardados en este dispositivo. Se sincronizarán al recuperar la conexión.',conflict:'La biblioteca cambió en otro dispositivo. Pulsa Sincronizar para combinar los cambios.',unavailable:'No pudimos sincronizar. Tus datos locales se conservan.',rateLimited:rateLimitedMessage+' Tus cambios siguen guardados en este dispositivo.',tooLarge:'La biblioteca supera el límite de sincronización. Quita elementos de la biblioteca o de tus listas para volver a sincronizar.',invalid:'Algunos datos de la biblioteca no se pueden sincronizar. Tus cambios siguen guardados en este dispositivo.',reloadRequired:'Esta versión de Pulso no reconoce la biblioteca de tu cuenta. Recarga la app para volver a sincronizar.'};
 const pollMs=20*60_000,debounceMs=700;
 const offline=()=>typeof navigator!=='undefined'&&navigator.onLine===false;
@@ -91,6 +94,8 @@ export function createLibrarySync(host:LibrarySyncHost){
     lastReason=tooLarge?'too-large':'invalid';publish(tooLarge?'tooLarge':'invalid');
    }else if(error instanceof RateLimited){
     lastReason='rate-limited';retryAt=Date.now()+error.retryAfterMs;publish('rateLimited');
+   }else if(error instanceof LibrarySyncDeferred){
+    queued=true;readinessRetries=0;
    }else if(!(error instanceof LibraryRevisionRegression)&&offline()){
     lastReason='offline';retryAt=0;publish('pending');
    }else{
@@ -103,7 +108,10 @@ export function createLibrarySync(host:LibrarySyncHost){
     else if(error instanceof LibrarySyncAuthError)lastReason='http-401';
     else if(error instanceof LibrarySyncHttpError&&error.status>=500)lastReason='http-5xx';
     else lastReason='network';
-    publish(lastReason==='conflict'?'conflict':'unavailable');
+    // Network, 5xx and 401 only warn after consecutive real failures; the first one retries quietly.
+    const real=lastReason==='network'||lastReason==='http-5xx'||lastReason==='http-401';
+    if(real&&failures<visibleFailureThreshold){queued=true;publish('idle');}
+    else publish(lastReason==='conflict'?'conflict':'unavailable');
    }
   }})().finally(()=>{
    run=null;
@@ -126,7 +134,7 @@ export function createLibrarySync(host:LibrarySyncHost){
    account=id;lastRevision=null;lastReason=null;blockedEmptyCount=0;readinessRetries=0;epoch++;abort?.abort();failures=0;retryAt=0;queued=id!==null;publish('idle');schedule();
   },
   changed(){if(!account)return;queued=true;if(rejected())publish('idle');schedule();},
-  retry(){if(status==='conflict'||status==='unavailable')retryAt=0;return sync();},
+  retry(){if(status==='conflict'||status==='unavailable'||failures>0)retryAt=0;return sync();},
   startPolling(){if(poll===null)poll=setInterval(()=>{if(visible())void sync();},pollMs);},
   nudge,
   sessionConfirmed(){

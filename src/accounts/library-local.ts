@@ -1,5 +1,5 @@
 import {admittedTransaction,openDatabase,openExistingDatabase,closeDatabase,request,readRecord} from '../storage/database';
-import {LibraryRevisionRegression} from './library-sync';
+import {LibraryRevisionRegression,LibrarySyncDeferred} from './library-sync';
 import {transactionDone} from '../storage/transaction-done';
 import {WRITER_LOCK} from '../storage/asset-reader';
 import {validImportOperation,type ImportOperation} from '../storage/import-operations';
@@ -16,7 +16,7 @@ export async function readAccountLibraryRevisionFrom(store:IDBObjectStore,accoun
  const raw=await request(store.get(revisionKey(accountId)));
  return validRevision(raw)?raw:null;
 }
-const check=(current:()=>boolean)=>{if(!current())throw Error('account-changed');};
+const check=(current:()=>boolean)=>{if(!current())throw new LibrarySyncDeferred();};
 export async function activeLibraryAccount():Promise<string|undefined>{const value=await readRecord<unknown>('settings',ACTIVE_LIBRARY_ACCOUNT);return libraryUuid(value)?value:undefined;}
 async function write<T>(current:()=>boolean,fn:(tx:IDBTransaction)=>Promise<T>,create=false):Promise<T>{
  check(current);return navigator.locks.request(WRITER_LOCK,async()=>{check(current);const db=await (create?openDatabase():openExistingDatabase());let tx:IDBTransaction|undefined;let done:Promise<void>|undefined;

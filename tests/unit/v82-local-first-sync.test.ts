@@ -93,10 +93,12 @@ test('T47-U5 confirms a remembered profile only from a live session and recovers
  let response=new Response(null,{status:401});
  setRemote((id,signal)=>accountLibraryRequest(id,signal,undefined,async()=>response));
  await sync.sync();
+ assert.equal(sync.getSnapshot(),'idle');
+ await sync.retry();
  assert.equal(sync.getSnapshot(),'unavailable');
  assert.equal(sync.getDiagnostics().lastReason,'http-401');
  await sync.sync();
- assert.equal(calls.remote,1);
+ assert.equal(calls.remote,2);
  const remote:AccountLibraryRemote={accountId:id,revision:5,document:base};
  response=Response.json(remote);
  const stateBefore=account.getSnapshot();
@@ -107,12 +109,12 @@ test('T47-U5 confirms a remembered profile only from a live session and recovers
  assert.deepEqual(confirmations,[true]);
  assert.equal(sync.getSnapshot(),'syncing');
  await sync.sync();
- assert.equal(calls.remote,2);
+ assert.equal(calls.remote,3);
  assert.equal(sync.getSnapshot(),'saved');
  await account.load();
  assert.equal(observed.length,notificationsBefore);
  assert.deepEqual(confirmations,[true,true]);
- assert.equal(calls.remote,2);
+ assert.equal(calls.remote,3);
 
  response=new Response(null,{status:429,headers:{'Retry-After':'37'}});
  await sync.sync();
@@ -120,11 +122,11 @@ test('T47-U5 confirms a remembered profile only from a live session and recovers
  sync.sessionConfirmed();
  t.mock.method(Date,'now',()=>now+36_999);
  await sync.sync();
- assert.equal(calls.remote,3);
+ assert.equal(calls.remote,4);
  t.mock.method(Date,'now',()=>now+37_000);
  response=Response.json(remote);
  await sync.sync();
- assert.equal(calls.remote,4);
+ assert.equal(calls.remote,5);
  assert.equal(sync.getSnapshot(),'saved');
 
  const reconfirmed=new Promise<void>(resolve=>{
