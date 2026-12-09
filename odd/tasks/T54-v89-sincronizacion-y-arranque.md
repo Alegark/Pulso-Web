@@ -63,3 +63,15 @@ Base `ba8ff62` → head `62dc729` (más el commit de pruebas de textos). Cada pr
 ### Desviación en A3
 
 El encargo pedía llamar solo en la rama `libraryMode!=='cache'`. En la aplicación todas las descargas de bots (canciones, playlists, álbumes) se guardan con `libraryMode:'cache'` (`main.tsx`, `captureBotAudioImport('cache',…)`), de modo que esa rama nunca se ejecuta con descargas reales. La solicitud, que ya es única por dispositivo, se hace tras cualquier importación confirmada. Las importaciones de archivos locales no existen en el hilo principal (el lote local verifica, no importa).
+
+## 2026-12-09 · Publicación de v89
+
+Workers Free (USD 0) sirve [v89](https://pulso-web.pruebassoftware.workers.dev/releases/481c4663947c1df9.html) (entrada `/releases/481c4663947c1df9.html`), código `c78e7e06577074a16e6a1b989902639192711608` (rama `fix/v89-mejoras`), deployment `30ba1b42-1d20-4c47-bde7-39ba75c318c5`, versión `38d251c9-66c2-4193-b4f1-6d1605738c51` (93), tráfico 100 %, creado `2026-12-09T09:29:34.646Z`.
+
+- **Batería local (una sola vez, sobre `c78e7e0`):** `npm run check` PASA (1.322/1.322 unitarias, 91/91 Cloudflare, 10/10 Python), `typecheck:tests` y `build` PASAN; matrices de navegador `test:browser` + `test:browser:run` PASAN 16/16 casos en Chromium y 16/16 en WebKit, sin casos fallidos. Al no haber fallos, no hizo falta comparar módulos con v88 (`711e9fe`).
+- **Cloudflare por MCP:** módulo de 342.769 bytes, SHA-256 `a9836d732f29db8c6c624bef5fe95eedbae44ac2b3a31d257f9a2cbfe3df2ef0` (distinto del de v88, 341.173 bytes: el Worker cambia en v89); 14 bindings y 15 reglas (`run_worker_first`) conservados, sin `serve_directly`, sin cambios de infraestructura.
+- **Cloudflare por HTTPS:** `latest.json` apunta a la entrada nueva; raíz 307/200 con `pulso-release` `481c4663947c1df9`; 53 rutas estáticas por bytes/SHA, incluida la nueva `/theme-boot.js`; CSP y clave Turnstile coherentes con el binding; 401 anónimo en perfil, biblioteca y playlist de YouTube; `sw.js` de 59.027 bytes, SHA-256 `1755141df7b485fd28afb7520b29876e5960f7a33ad3b7c8b10a8d5ea8fa7c37`. Retiradas 4 rutas de v88 (1.486.906 bytes).
+- **Chromium contra la web publicada** (1280×800 y 390×844): meta nuevo, service worker activo y 0 errores de consola o de página.
+- **Manifiesto promovido:** 10.040 bytes, SHA-256 `da75dda2a6fdcb66c4db5ba93af12f74f55cc5b164b39a0cd87ea340810986f8`; recibos en `.local/test-evidence/publish-v89/` (fuera de Git).
+- **Prueba autenticada con Telegram real: la ejecuta el orquestador.**
+- **iPhone: NO EJECUTADA** (las 16 pruebas físicas A1–E1 siguen PENDIENTES; P0-W permanece abierto).
