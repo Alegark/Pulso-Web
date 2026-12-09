@@ -1,4 +1,5 @@
 import {elapsedMs,type ImportTiming} from '../diagnostics/download-timing';
+import {requestPersistenceOnce} from '../storage/persistence-request';
 import {expectedAudioTagMismatch,expectedAudioDurationMismatch,verifiedCompoundAudioTitle,type ExpectedAudioMetadata} from './expected-audio-metadata';
 import {activeLibraryAccount} from '../accounts/library-local';
 import {extractLocalAlbumMetadata,type Mp4AlbumTag} from './album-metadata';
@@ -233,6 +234,7 @@ export async function importFileDetailed(file:File,signal:AbortSignal,progress:(
  const mark:MarkTiming=next=>{if(!timing)return;if(phase)timing[phase]+=elapsedMs(started);phase=next;started=performance.now();};
  try{
  const result=await importFileCore(file,signal,progress,options,attempt,mark,timing);
+ if(options.libraryMode!=='cache')void requestPersistenceOnce();
  return {kind:'confirmed',result,outcome:attempt.confirmed()};
  }catch(error){
  attempt.failure(fromKnownError(error,{phase:null,backend:attempt.backend,cancelRequested:signal.aborted}));
