@@ -97,10 +97,16 @@
 .collection-track-download { width:13px; height:13px; vertical-align:-2px; margin-inline-end:.25rem; }
 
 /* iOS: a long press on a song or collection opens our menu, never the system image/text menu. */
-.collection-card, .collection-card *, .tracks > li, .tracks > li *, .album-tracks > li, .album-tracks > li *,
+.collection-card, .collection-card *:not(input):not(textarea):not(select):not([contenteditable]), .tracks > li, .tracks > li *:not(input):not(textarea):not(select):not([contenteditable]), .album-tracks > li, .album-tracks > li *:not(input):not(textarea):not(select):not([contenteditable]),
 .collection-track-art-wrap, .collection-track-art, .collection-track-art img, .collection-header__art, .collection-header__art img,
-.album-art, .album-art img, .collection-cover, .collection-cover img, .home-albums button, .home-albums button *, .home-playlists button, .home-playlists button *, .mini-cata-art, .mini-catalog-art, .mini-catalog-art img {
+.album-art, .album-art img, .collection-cover, .collection-cover img, .home-albums button, .home-albums button *:not(input):not(textarea):not(select):not([contenteditable]), .home-playlists button, .home-playlists button *:not(input):not(textarea):not(select):not([contenteditable]), .mini-cata-art, .mini-catalog-art, .mini-catalog-art img {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
+}
+/* Editable fields inside those rows (for example the identification dialog) must stay editable and selectable. */
+.tracks input, .tracks textarea, .tracks select, .tracks [contenteditable],
+.album-tracks input, .album-tracks textarea, .album-tracks select, .album-tracks [contenteditable] {
+  -webkit-user-select: text;
+  user-select: text;
 }

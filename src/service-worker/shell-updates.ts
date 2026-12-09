@@ -21,10 +21,11 @@ export async function cachedAppDocument(cache:Cache,path:string,documents:readon
 function shellRecoveryDocument():Response{
  return new Response('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>Abrir Pulso</title><main><h1>No se pudo abrir Pulso</h1><p>No se pudo cargar la aplicación y su copia local no está disponible. Comprueba la conexión y vuelve a intentarlo.</p><p>Este intento no ha borrado tu sesión ni tus descargas.</p><p><a href="/">Volver a intentar abrir Pulso</a></p></main></html>',{status:503,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}});
 }
-async function cachedDocumentWithin(cached:()=>Promise<Response|undefined>,timeoutMs:number):Promise<Response|undefined>{
+export const SHELL_CACHE_WAIT_MS=2000;
+async function cachedDocumentWithin(cached:()=>Promise<Response|undefined>,waitMs:number=SHELL_CACHE_WAIT_MS):Promise<Response|undefined>{
  let expired=false,timer:ReturnType<typeof setTimeout>|undefined;
  const pending=Promise.resolve().then(cached).then(response=>{if(expired&&response)void response.body?.cancel().catch(()=>{});return response;},()=>undefined);
- try{return await Promise.race([pending,new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),Math.max(1,Math.min(timeoutMs,2000)));})]);}
+ try{return await Promise.race([pending,new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),Math.max(1,waitMs));})]);}
  finally{expired=true;clearTimeout(timer);}
 }
 
@@ -64,7 +65,7 @@ export async function freshShellDocument(request:Request,cached:()=>Promise<Resp
  try{return await Promise.race([network,stopped]);}
  catch(error){
   if(request.signal.aborted)throw error;
-  try{const fallback=await cachedDocumentWithin(cached,timeoutMs);if(fallback&&!request.signal.aborted)return cachedShellResponse(fallback);}catch{/* The browser may have purged or denied the shell cache. */}
+  try{const fallback=await cachedDocumentWithin(cached);if(fallback&&!request.signal.aborted)return cachedShellResponse(fallback);}catch{/* The browser may have purged or denied the shell cache. */}
   if(request.signal.aborted)throw error;
   return shellRecoveryDocument();
  }finally{clearTimeout(timer);request.signal.removeEventListener('abort',abort);controller.signal.removeEventListener('abort',onStop);}

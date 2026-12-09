@@ -34,3 +34,17 @@ test('B3: informational states are never visible',()=>{
  assert.equal(renderToStaticMarkup(<PlaybackNotice notice={visiblePlaybackNotice(idle)}/>),'');
  assert.doesNotMatch(renderToStaticMarkup(<PlaybackNotice notice={null}/>),/Cola lista|Preparando/);
 });
+
+test('R2-B3: a queue failure never hides newer notices and is stale once playing',()=>{
+ const queueFailure='No se pudo leer el audio.';
+ assert.match(JSON.stringify(visiblePlaybackNotice({...idle,queueFailure,playerState:'error',playerError:'Toca Reproducir para continuar.'})),/Falta un toque/);
+ assert.match(JSON.stringify(visiblePlaybackNotice({...idle,queueFailure,playerState:'error',playerError:'No se pudo leer el audio.'})),/La reproducción se detuvo/);
+ assert.equal(visiblePlaybackNotice({...idle,queueFailure,playerState:'playing'}),null);
+ assert.match(JSON.stringify(visiblePlaybackNotice({...idle,queueFailure})),/No se pudo preparar la cola/);
+});
+
+test('R2-B3: with the full player open the notice is placed at the top',()=>{
+ const notice={title:'T',message:'M'};
+ assert.match(renderToStaticMarkup(<PlaybackNotice notice={notice} top/>),/error-bubble-host--top/);
+ assert.doesNotMatch(renderToStaticMarkup(<PlaybackNotice notice={notice}/>),/error-bubble-host--top/);
+});

@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
+import {savedProgressText} from '../library/plural';
 import {downloadNotifications} from '../pwa/download-notifications';
 import {createPortal} from 'react-dom';
 import {announceDownloadMessage,CollectionDownloadButton,DownloadDock,openDownloadDock,useAlbumDownloadState} from './DownloadDock';
@@ -272,7 +273,7 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
   if(collection)abort.signal.addEventListener('abort',dismiss,{once:true});
   let pauseMessage:string|undefined;
   let readyId:string|null=null,finished=false,preserveHeld=false,confirmed=0,wasWaiting=false;
-  const summary=()=>`${confirmed} de ${tracks.length} guardadas`;
+  const summary=()=>savedProgressText(confirmed,tracks.length);
   const notify=(body:string,pause=false)=>downloadNotifications.notify('collection',run,run.title,body,false,noticeCurrent,pause,account);
   return downloadLibrarySelection({tracks,attempt,client:p.client,providers,revision:p.bots.revision,signal:abort.signal,current,onManualPause:manualPause,
    checkpoint,saveCheckpoint:account&&checkpoint?next=>{

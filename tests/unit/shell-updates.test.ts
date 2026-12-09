@@ -38,3 +38,9 @@ test('activation keeps the current and previous complete shells and leaves forei
  await pruneShellCaches(storage,current);
  assert.deepEqual(deleted,[older,incomplete]);
 });
+
+test('R2-A2 the cache read keeps its fixed 2 s wait even with a 1.5 s network wait',async()=>{
+ const slow=async()=>{await new Promise(resolve=>setTimeout(resolve,1700));return document();};
+ const result=await freshShellDocument(new Request('https://pulso.test/'),slow,async()=>{throw Error('offline');},1500);
+ assert.match(await result.text(),/index-old/);
+});

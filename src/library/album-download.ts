@@ -1,4 +1,4 @@
-import {songWord} from './plural';
+import {savedProgressText} from './plural';
 import type {AlbumDetail} from './album-catalog';
 import type {CatalogId} from './catalog-id';
 import {acquireAlbum,albumTrackChoice,type AlbumRow,type AlbumProgress} from './album-acquisition';
@@ -82,7 +82,7 @@ export async function runAlbumDownload(p:{
     rows=value.rows;
     coordinator.rows.set(editionId,{key,rows:rows.map(row=>({...row})),message:value.message});
     coordinator.notice={title,titles,progress:value};notifyAlbumDownload(coordinator);
-    downloadNotifications.notify('album',run,title,`${rows.filter(row=>row.confirmed).length} de ${rows.length} ${songWord(rows.length)} guardadas`,false,current);
+    downloadNotifications.notify('album',run,title,savedProgressText(rows.filter(row=>row.confirmed).length,rows.length),false,current);
    }});
   if(outcome==='completed'&&!abort.signal.aborted&&p.saved&&p.saveAlbum&&current()){
    const failures=new Set(p.saved.failedTracks);
@@ -102,7 +102,7 @@ export async function runAlbumDownload(p:{
    if(coordinator.active===run){
     try{
      const confirmed=rows.filter(row=>row.confirmed).length;
-     downloadNotifications.notify('album',run,title,confirmed===detail.tracks.length?'Álbum guardado.':`Descarga detenida: ${confirmed} de ${detail.tracks.length} ${songWord(detail.tracks.length)} guardadas.`,true,()=>attempt.current()&&(!coordinator.active||coordinator.active===run)&&(!boundSession||boundSession()));
+     downloadNotifications.notify('album',run,title,confirmed===detail.tracks.length?'Álbum guardado.':`Descarga detenida: ${savedProgressText(confirmed,detail.tracks.length)}.`,true,()=>attempt.current()&&(!coordinator.active||coordinator.active===run)&&(!boundSession||boundSession()));
     }finally{
      coordinator.active=undefined;coordinator.running=false;
      notifyAlbumDownload(coordinator);

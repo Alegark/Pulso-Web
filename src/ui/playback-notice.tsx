@@ -20,10 +20,11 @@ const TAP_TO_CONTINUE:ErrorNotice={title:'Falta un toque',message:'Toca Reproduc
  */
 export function visiblePlaybackNotice(input:PlaybackNoticeInput):ErrorNotice|null {
   const {playerState,playerError,continuousError,queueFailure}=input;
-  if(queueFailure)return {title:'No se pudo preparar la cola',message:queueFailure};
   if(playerError&&/Toca Reproducir|esperando permiso para continuar/.test(playerError))return TAP_TO_CONTINUE;
   if(playerState==='error'&&playerError)return {title:'La reproducción se detuvo',message:playerError};
   if(continuousError)return {title:'No se pudo continuar',message:continuousError};
+  // Lowest priority, and stale once playback is running: it must never hide newer notices.
+  if(queueFailure&&playerState!=='playing')return {title:'No se pudo preparar la cola',message:queueFailure};
   return null;
 }
 
@@ -33,8 +34,8 @@ function dockHeight():number {
   return read('--nav-height')+read('--mini-height');
 }
 
-/** Discreet visible notice: closes by itself or when tapped, and sits above the player controls. */
-export function PlaybackNotice({notice,autoDismissMs=8000}:{notice:ErrorNotice|null;autoDismissMs?:number}) {
+/** Discreet visible notice: closes by itself or when tapped, and sits above the player controls, or at the top while the full player is open. */
+export function PlaybackNotice({notice,autoDismissMs=8000,top=false}:{notice:ErrorNotice|null;autoDismissMs?:number;top?:boolean}) {
   const key=notice?notice.title+'\u0001'+notice.message:null;
   const [dismissed,setDismissed]=useState<string|null>(null);
   useEffect(()=>{
@@ -44,5 +45,5 @@ export function PlaybackNotice({notice,autoDismissMs=8000}:{notice:ErrorNotice|n
     return()=>clearTimeout(timer);
   },[key,dismissed,autoDismissMs]);
   if(!notice||key===dismissed)return null;
-  return <ErrorBubble notice={notice} dismissOnTap bottomOffset={dockHeight()} onDismiss={()=>setDismissed(key)}/>;
+  return <ErrorBubble notice={notice} dismissOnTap bottomOffset={top?0:dockHeight()} placement={top?'top':'bottom'} onDismiss={()=>setDismissed(key)}/>;
 }

@@ -137,3 +137,18 @@ test('T47-U5 confirms a remembered profile only from a live session and recovers
  await reconfirmed;
  assert.equal(account.getSnapshot().confirmed,true);
 });
+
+test('R2-A1 a confirmed session retries at once after a first silent 401',async t=>{
+ const {sync,calls,setRemote}=fixture(t,5,5,base,base,base);
+ const now=Date.now();
+ t.mock.method(Date,'now',()=>now);
+ setRemote((accountId,signal)=>accountLibraryRequest(accountId,signal,undefined,async()=>new Response(null,{status:401})));
+ await sync.sync();
+ assert.equal(sync.getSnapshot(),'idle');
+ assert.equal(calls.remote,1);
+ setRemote(async()=>({accountId:id,revision:5,document:base}));
+ sync.sessionConfirmed();
+ await sync.sync();
+ assert.equal(calls.remote,2);
+ assert.equal(sync.getSnapshot(),'saved');
+});
