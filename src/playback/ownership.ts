@@ -22,11 +22,12 @@ export class Activity {
   block(key: string, blocked: boolean) { const resolved=this.resolved,idle=this.idle;
     if (blocked) this.unresolved.add(key); else this.unresolved.delete(key);
     if(resolved!==this.resolved||idle!==this.idle)this.changed(); }
-  begin(): ActivityToken | null {
+  /** A silent activity keeps admission and handoff control but never notifies observers (periodic work). */
+  begin(silent = false): ActivityToken | null {
     if (!this.accepting) return null;
-    const generation = this.generation, id = Symbol(); this.active.add(id); this.changed();
+    const generation = this.generation, id = Symbol(); this.active.add(id); if (!silent) this.changed();
     return {current: () => generation === this.generation,
-      end: () => { if (this.active.delete(id)) this.changed(); }};
+      end: () => { if (this.active.delete(id) && !silent) this.changed(); }};
   }
 }
 const playbackLock = 'pulso-web:local:playback';

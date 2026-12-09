@@ -56,6 +56,8 @@ import {createSongResolver,readSongAlias,readSongAliasesFrom,readSongDisplayArti
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {Ownership} from './playback/ownership';
+import {reuseRows,reuseMap,reuseSet,sameForGrouping,stableList} from './library/stable-rows';
+import {countRender} from './diagnostics/render-stats';
 import {createInsertionPresentations} from './playback/insertion-presentations';
 import {Player,type PlaybackContinuation} from './playback/player';
 import {createAdvanceTrace,type AdvanceTrace} from './playback/advance-trace';
@@ -879,8 +881,9 @@ function refresh(force=false,updateQueueTitles=true,parent?:Handle|null,failureP
  if(!current())return;
  if(accountId&&preparedLibraryAccount!==accountId){await prepareAccountLibrary(accountId,current);if(!current())return;preparedLibraryAccount=accountId;}
  const accountTracks=(await all<Track>('tracks')).filter(t=>!accountId||t.accountId===accountId).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.id.localeCompare(b.id));
- const nextTracks=accountId?await tracksWithSpotifyReleases(accountTracks,accountId).catch(()=>accountTracks):accountTracks;
- const nextAddedTrackIds=await readLibraryTrackIds(nextTracks.map(t=>t.id),current);const nextPlaylists=(await all<Playlist>('playlists')).filter(p=>!accountId||p.accountId===accountId);const nextOperations=(await importOperations()).filter(job=>!accountId||job.accountId===accountId);const nextProblems=await importIssues();
+ const loadedTracks=accountId?await tracksWithSpotifyReleases(accountTracks,accountId).catch(()=>accountTracks):accountTracks;
+ const nextTracks=reuseRows(tracks,loadedTracks) as Track[];
+ const nextAddedTrackIds=reuseSet(addedTrackIds,await readLibraryTrackIds(nextTracks.map(t=>t.id),current));const nextPlaylists=reuseRows(playlists,(await all<Playlist>('playlists')).filter(p=>!accountId||p.accountId===accountId)) as Playlist[];const nextOperations=(await importOperations()).filter(job=>!accountId||job.accountId===accountId);const nextProblems=await importIssues();
  const artistRevision=savedArtistRevision,albumRevision=savedAlbumRevision;
  const organization=accountId?await readLibraryOrganization(accountId).catch(()=>null):{artists:[],albums:[],aliases:new Map(),revision:null};
  if(!current())return;
@@ -921,7 +924,7 @@ function refresh(force=false,updateQueueTitles=true,parent?:Handle|null,failureP
  songAliases=organization?.aliases??null;
  diagnosticCapabilities=Object.freeze({...diagnosticCapabilities,storageOperation:'succeeded'});
  storedAssets=[...assets.values()].filter(validAsset);tracks=nextTracks;addedTrackIds=nextAddedTrackIds;playlists=nextPlaylists;operations=nextOperations;importProblems=nextProblems;storageEstimate=estimate;
- availability=nextAvailability;libraryLoadedFor=accountId;
+ availability=reuseMap(availability,nextAvailability) as typeof availability;libraryLoadedFor=accountId;
  if(firstFailure){
   diagnostics.complete(diagnostic,failurePhase?{...firstFailure,phase:failurePhase}:firstFailure,parent===undefined?'primary':'refresh');
   availabilityNotice=`No se pudo comprobar la copia local de ${unknown===1?'una canción':songCount(unknown)}. Vuelve a comprobar el almacenamiento.`;
@@ -1130,11 +1133,11 @@ async function evictFromQueue(trackIds:readonly string[],assetIds:readonly strin
 }
 const playbackCheckpointKey=()=>`${accountEpoch}:${scopeId}:${player.queueRevision}`;
 let saveFailureBurst=false;let saveFailureScope=diagnostics.scope();
-function saveLatestQueue(caller:()=>boolean=()=>true,allowEmpty=false):Promise<'saved'|'not-saved'>{
+function saveLatestQueue(caller:()=>boolean=()=>true,allowEmpty=false,silent=false):Promise<'saved'|'not-saved'>{
  const raw=captureRemovalRaw(),review=sourceReview.captureCurrent();
  const current=()=>{try{return raw()&&review()&&caller()&&!copyRemovalBlocked()&&!queueInsertionUncertain;}catch{return false;}};
  if(!current())return Promise.resolve('not-saved');
- const operation=control.activity.begin();if(!operation)return Promise.resolve('not-saved');++queueSaveTokens;
+ const operation=control.activity.begin(silent);if(!operation)return Promise.resolve('not-saved');++queueSaveTokens;
  const diagnostic=beginDiagnostic('save-position'),diagnosticScope=diagnostics.scope();
  const guard=()=>operation.current()&&current();
  const work=writes.then(async():Promise<'saved'|'not-saved'>=>{
@@ -1167,7 +1170,7 @@ function savePosition(){
  if(!control.owner||busy||configuring||insertionCommitInProgress||copyRemovalBlocked()||queueInsertionUncertain)return;
  if(!suspendedSnapshot&&!player.entries.length&&!savedCheckpoint?.key.startsWith(`${accountEpoch}:${scopeId}:`))return;
  lastPositionSave=Date.now();positionSaving=true;
- void saveLatestQueue(undefined,true).finally(()=>{positionSaving=false;});
+ void saveLatestQueue(undefined,true,true).finally(()=>{positionSaving=false;});
 }
 function schedulePositionSave(change:'state'|'progress'){
  if(!control.owner||busy||configuring||insertionCommitInProgress)return;
@@ -1428,6 +1431,7 @@ accountBoundary();void accountController.load();reuseInstalledWindow(window);
 const prefetchCardKey=(card:PrefetchCard)=>albumArtworkKey({editionId:card.editionId,album:card.label,artist:card.artist});
 
 function App(){
+ countRender('app');
  const account=React.useSyncExternalStore(accountController.subscribe,accountController.getSnapshot);
  const [setupReadyFor,setSetupReadyFor]=React.useState<string|null>(null);
  const onSetupReady=React.useCallback((ready:boolean)=>setSetupReadyFor(ready?account.user?.id??null:null),[account.user?.id]);
@@ -1677,7 +1681,11 @@ function App(){
  React.useEffect(()=>{setViews(old=>{let changed=false;const next={...old};for(const route of ['buscar','biblioteca']as const){if(old[route].listId&&!playlists.some(l=>l.id===old[route].listId)){next[route]={...old[route],listId:''};changed=true;}}return changed?next:old;});},[playlists]);
  const selected=playlists.find(l=>l.id===listId);
  const libraryTracks=React.useMemo(()=>tracks.filter(t=>addedTrackIds.has(t.id)),[tracks,addedTrackIds]);
- const libraryAlbums=React.useMemo(()=>libraryAlbumCards(libraryTracks,savedAlbums,songAliases,tracks),[libraryTracks,savedAlbums,songAliases,tracks]);
+ // Favorites and revisions never reach grouping or covers: keep these inputs stable across such edits.
+ const groupingRef=React.useRef<{tracks:readonly Track[];library:readonly Track[]}>({tracks:[],library:[]});
+ groupingRef.current={tracks:stableList(groupingRef.current.tracks,tracks,sameForGrouping),library:stableList(groupingRef.current.library,libraryTracks,sameForGrouping)};
+ const groupingTracks=groupingRef.current.tracks as Track[],groupingLibraryTracks=groupingRef.current.library as Track[];
+ const libraryAlbums=React.useMemo(()=>{countRender('libraryAlbumCards');return libraryAlbumCards(groupingLibraryTracks,savedAlbums,songAliases,groupingTracks);},[groupingLibraryTracks,savedAlbums,songAliases,groupingTracks]);
  const looseLibraryAlbums=React.useMemo(()=>libraryAlbums.filter(group=>!group.saved),[libraryAlbums]);
  const albumCoverTracks=(ids:readonly string[])=>{
   return [...new Set(ids)].sort((a,b)=>Number(availability.get(b)?.state==='available')-Number(availability.get(a)?.state==='available')).slice(0,6);
@@ -1685,8 +1693,8 @@ function App(){
  const homeLists=React.useMemo(()=>homePlaylists(playlists),[playlists]);
  const albumArtwork=React.useMemo(()=>{
   const covers=new Map<string,string>(),editions=new Map<string,string|number>();
-  for(const track of tracks){const url=trackCatalogRelease(track)?.artworkUrl;if(url)covers.set(track.id,url);}
-  const resolve=createSongResolver(tracks,songAliases);
+  for(const track of groupingTracks){const url=trackCatalogRelease(track)?.artworkUrl;if(url)covers.set(track.id,url);}
+  const resolve=createSongResolver(groupingTracks,songAliases);
   for(const album of savedAlbums){
    for(const {trackId} of resolvedAlbumTracks(album,resolve))if(trackId){
     if(!covers.has(trackId)&&album.edition.artworkUrl)covers.set(trackId,album.edition.artworkUrl);
@@ -1701,9 +1709,9 @@ function App(){
    }
   }
   return {covers,editions};
- },[tracks,savedAlbums,songAliases,libraryAlbums]);
+ },[groupingTracks,savedAlbums,songAliases,libraryAlbums]);
  const catalogCovers=albumArtwork.covers;
- const artworkKeys=React.useMemo(()=>new Map(tracks.map(track=>[track.id,sharedArtworkKey(track,albumArtwork.editions.get(track.id))])),[tracks,albumArtwork]);
+ const artworkKeys=React.useMemo(()=>new Map(groupingTracks.map(track=>[track.id,sharedArtworkKey(track,albumArtwork.editions.get(track.id))])),[groupingTracks,albumArtwork]);
  const artworkIdentity=React.useMemo(()=>({keys:artworkKeys,revision:artworkRefreshToken}),[artworkKeys,artworkRefreshToken]);
  React.useEffect(()=>{mediaSessionArtworkKeys=artworkKeys;},[artworkKeys]);
  const artworkProvider=React.useMemo(()=>new PlayerArtworkProvider((...args)=>fetch(...args)),[accountEpoch,account.user?.id]);
