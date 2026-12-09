@@ -28,17 +28,20 @@ async function cachedDocumentWithin(cached:()=>Promise<Response|undefined>,timeo
  finally{expired=true;clearTimeout(timer);}
 }
 
+/** With poor coverage the saved document is better than a long wait. Good networks answer well within this. */
+export const SHELL_NETWORK_WAIT_MS=1500;
+
 /** All known app entry URLs open the current root document. Fetch it as a
  * same-origin GET, without inheriting navigation's manual redirect mode or
  * following another host. The caller's address is preserved by respondWith. */
-export async function freshShellDocument(request:Request,cached:()=>Promise<Response|undefined>,fetcher:typeof fetch=fetch,timeoutMs=5000):Promise<Response>{
+export async function freshShellDocument(request:Request,cached:()=>Promise<Response|undefined>,fetcher:typeof fetch=fetch,timeoutMs=SHELL_NETWORK_WAIT_MS,online:()=>boolean=()=>typeof navigator==='undefined'||navigator.onLine!==false):Promise<Response>{
  const controller=new AbortController(),abort=()=>controller.abort();
  let rejectStop!:(error:Error)=>void;const stopped=new Promise<never>((_,reject)=>{rejectStop=reject;});
  const onStop=()=>rejectStop(new DOMException('Consulta cancelada.','AbortError'));
  controller.signal.addEventListener('abort',onStop,{once:true});
  request.signal.addEventListener('abort',abort,{once:true});if(request.signal.aborted)abort();
  const timer=setTimeout(abort,timeoutMs);
- const network=Promise.resolve().then(()=>fetcher(new URL('/',request.url).href,{method:'GET',mode:'same-origin',credentials:'same-origin',headers:{Accept:'text/html'},referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:controller.signal})).then(async response=>{
+ const network=Promise.resolve().then(()=>{if(!online())throw Error('shell-offline');return fetcher(new URL('/',request.url).href,{method:'GET',mode:'same-origin',credentials:'same-origin',headers:{Accept:'text/html'},referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:controller.signal});}).then(async response=>{
   if(controller.signal.aborted){void response.body?.cancel().catch(()=>{});throw new DOMException('Consulta cancelada.','AbortError');}
   if(!response.ok||!response.headers.get('content-type')?.startsWith('text/html')||response.url&&new URL(response.url).origin!==new URL(request.url).origin){void response.body?.cancel().catch(()=>{});throw Error('shell-network');}
   const headers=new Headers(response.headers);
