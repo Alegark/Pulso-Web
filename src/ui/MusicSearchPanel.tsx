@@ -49,7 +49,7 @@ function SearchTrackRow({row,props,choose}:{row:MusicSearchSuggestionRow;props:M
  const playing=!!trackId&&!!props.playingTrackIds?.has(trackId),localAvailable=!!trackId&&!!props.localAvailableTrackIds?.has(trackId);
  return <li className="catalog-track-row" {...longPress}>
   <button type="button" className="collection-track-main" data-suggestion-id={row.id} data-catalog-kind="track" aria-pressed={(props.suggestionFeedback?.id??props.selectedSuggestionId)===row.id} onClick={event=>choose(row,event.currentTarget)}>
-   <span className="catalog-art-wrap"><CatalogArtwork className="catalog-art catalog-art--track" url={row.artworkUrl} trackId={trackId} fallback="♪"/>{playing&&<PlaybackIndicator variant="overlay"/>}</span>
+   <span className="catalog-art-wrap"><CatalogArtwork className="catalog-art catalog-art--track" url={row.artworkUrl} trackId={trackId} fallback={props.suggestionsPending&&!row.artworkUrl?null:"♪"}/>{playing&&<PlaybackIndicator variant="overlay"/>}</span>
    <span className="catalog-row-copy"><strong title={row.title} className={playing?'catalog-track-playing':undefined}><bdi dir="auto">{row.title}</bdi></strong><span className="catalog-row-meta">Canción{row.subtitle&&<> · <bdi dir="auto">{row.subtitle}</bdi></>}</span></span>
   </button>
   <TrackActionsMenu title={row.title} artist={row.subtitle??undefined} active={props.resultsVisible&&props.current()} openSignal={menuSignal}>
@@ -86,14 +86,12 @@ export function MusicSearchPanel(props:MusicSearchPanelProps){
   if(keepEditing)input.current?.focus({preventScroll:true});
   else {input.current?.blur();heading.current?.focus({preventScroll:true});}
  };
- // Only order the presentation. IDs, membership, matching and source priority
- // still belong to the controller; preserve relative order within each kind.
- const rank=(row:MusicSearchSuggestionRow)=>row.title.trim().localeCompare(props.query.trim(),'es',{sensitivity:'base'})===0?-1:({artist:0,album:1,track:2} as const)[row.kind];
- const rows=props.suggestions.filter(row=>filter==='all'||row.kind===filter).map((row,index)=>({row,index})).sort((a,b)=>rank(a.row)-rank(b.row)||a.index-b.index).map(item=>item.row);
+ // The order comes from rankMusicChoices; the panel only applies the category filter.
+ const rows=props.suggestions.filter(row=>filter==='all'||row.kind===filter);
  const card=(row:MusicSearchSuggestionRow)=><button type="button"
   data-suggestion-id={row.id} data-catalog-kind={row.kind}
   aria-pressed={(props.suggestionFeedback?.id??props.selectedSuggestionId)===row.id} onClick={event=>choose(row,event.currentTarget)}>
-  <CatalogArtwork className={`catalog-art catalog-art--${row.kind}`} url={row.artworkUrl} trackId={row.trackId} fallback={row.kind==='artist'?Array.from(row.title.trim())[0]?.toLocaleUpperCase('es')??'♪':row.kind==='album'?'◉':'♪'}/>
+  <CatalogArtwork className={`catalog-art catalog-art--${row.kind}`} url={row.artworkUrl} trackId={row.trackId} fallback={row.kind==='artist'?Array.from(row.title.trim())[0]?.toLocaleUpperCase('es')??'♪':props.suggestionsPending&&!row.artworkUrl?null:row.kind==='album'?'◉':'♪'}/>
   <span className="catalog-row-copy"><strong title={row.title}><bdi dir="auto">{row.title}</bdi></strong>
   <span className="catalog-row-meta">{kindLabels[row.kind]}{row.subtitle&&<> · <bdi dir="auto">{row.subtitle}</bdi></>}</span></span><span className="catalog-chevron" aria-hidden="true">›</span>
   {row.trackId&&props.playingTrackIds?.has(row.trackId)&&<PlaybackIndicator/>}

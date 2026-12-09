@@ -1,4 +1,5 @@
 import {dateOrder,isCompilationAlbumName,shortRelease,special} from "./player-artwork-provider";
+import {rankMusicChoices} from './music-search-rank';
 import type {CatalogId} from './catalog-id';
 import type {Track} from './library';
 import type {MusicSuggestion} from './music-suggestions';
@@ -173,5 +174,5 @@ export function musicSearchCatalog(query:string,local:readonly Track[],remote:re
  const artistChoices:MusicCatalogChoice[]=artists.filter(a=>relevance(q,[a.name],true)>0).map(a=>Object.freeze({id:(typeof a.id==='string'?'musicbrainz:artist:':'itunes:artist:')+a.id,kind:'artist',artistId:a.id,title:a.name,artist:null,album:null,duration:null,source:typeof a.id==='string'?'musicbrainz':'itunes'}));
  const hintKeys=new Set(hints.filter(h=>albumMatches(q,h.title,h.artist)).map(h=>JSON.stringify([musicCatalogKey(h.artist??''),musicCatalogKey(h.title)])));
  const concreteKeys=new Set(editions.filter(e=>albumMatches(q,e.title,e.artist)).map(e=>JSON.stringify([musicCatalogKey(e.artist),musicCatalogKey(e.title)])));
- return Object.freeze([...ranked,...pendingSingles,...editionChoices,...[...albums.entries()].filter(([key,value])=>value.kind==='album'&&value.editionId!==undefined?!editions.some(e=>e.id===value.editionId||typeof e.id==='string'&&e.trackCount!==1&&musicCatalogKey(e.title)===musicCatalogKey(value.title)&&musicCatalogKey(e.artist)===musicCatalogKey(value.artist??'')):!concreteKeys.has(key)&&!hintKeys.has(key)).map(([,value])=>value).sort((a,b)=>score(q,b.title,b.artist,null)-score(q,a.title,a.artist,null)),...artistChoices]);
+ return Object.freeze(rankMusicChoices(q,[...ranked,...pendingSingles,...editionChoices,...[...albums.entries()].filter(([key,value])=>value.kind==='album'&&value.editionId!==undefined?!editions.some(e=>e.id===value.editionId||typeof e.id==='string'&&e.trackCount!==1&&musicCatalogKey(e.title)===musicCatalogKey(value.title)&&musicCatalogKey(e.artist)===musicCatalogKey(value.artist??'')):!concreteKeys.has(key)&&!hintKeys.has(key)).map(([,value])=>value).sort((a,b)=>score(q,b.title,b.artist,null)-score(q,a.title,a.artist,null)),...artistChoices]));
 }

@@ -39,7 +39,7 @@ const mb='musicbrainz:11111111-1111-4111-8111-111111111111' as const;
 const detail=(id:AlbumEdition['id']=42):AlbumDetail=>({edition:edition(1,id),tracks:[{...hint,releaseId:id,trackId:typeof id==='string'?'musicbrainz:22222222-2222-4222-8222-222222222222':81}]});
 const request=()=>({signal:new AbortController().signal,current:()=>true});
 test('MusicBrainz single is a song candidate while multi-track release remains an album; resolution keeps namespace and credits',async()=>{
- const rows=musicSearchCatalog('Release',[],[],[edition(1,mb),edition(17,'musicbrainz:33333333-3333-4333-8333-333333333333')]);assert.equal(rows[0].kind,'track');assert.equal(rows[1].kind,'album');
+ const rows=musicSearchCatalog('Release',[],[],[edition(1,mb),edition(17,'musicbrainz:33333333-3333-4333-8333-333333333333')]);assert.equal(rows[0].kind,'album');assert.equal(rows[1].kind,'track');
  const result=await resolveSearchSingle({load:async()=>({ok:true,value:detail(mb)})},mb,request());assert.equal(result.state,'song');if(result.state!=='song')return;assert.equal(result.choice.id,'musicbrainz:11111111-1111-4111-8111-111111111111:1:1:22222222-2222-4222-8222-222222222222');assert.equal(result.choice.artist,hint.artist);assert.equal(result.choice.searchArtist,'Artist');assert(songChoiceKey(result.choice));
 });
 test('single resolution rejects contradictory totals, missing rows, foreign release, positions and late cancellation',async()=>{
