@@ -127,4 +127,49 @@ export async function runPlaylistDetail({browser,origin,engine,check,report,run,
    await page.setViewportSize({width:390,height:664});await page.evaluate(()=>{document.documentElement.style.fontSize='100%';document.documentElement.dataset.theme='dark'});await page.screenshot({path:`${run}/${engine}-playlist-dark.png`,fullPage:true});
   });
  }finally{await context?.close();}
+ await runPlaylistPartial({browser,origin,engine,check,report,temporary});
+}
+
+// v89 B1/B2: a playlist whose third song is not downloaded still behaves as one playing collection.
+export async function runPlaylistPartial({browser,origin,engine,check,report,temporary}){
+ let context;
+ try{
+  context=engine==='webkit'?await webkit.launchPersistentContext(`${temporary}/webkit-partial-profile`,{headless:true,viewport:{width:390,height:844},serviceWorkers:'block'}):await browser.newContext({viewport:{width:390,height:844},serviceWorkers:'block'});context.setDefaultTimeout(8000);
+  await context.route('**/*',route=>{const u=new URL(route.request().url());if(u.origin===origin||['blob:','data:'].includes(u.protocol))return route.continue();if(['https://itunes.apple.com','https://lrclib.net'].includes(u.origin))return route.fulfill({status:200,headers:{'access-control-allow-origin':'*','content-type':'application/json'},body:JSON.stringify(u.origin==='https://lrclib.net'?[]:{resultCount:0,results:[]})});report.external.push({engine,origin:u.origin});return route.abort();});
+  await installRequiredAccountFixture(context,origin);
+  await context.addInitScript(()=>{try{delete Navigator.prototype.serviceWorker}catch{};window.__audio=[];const A=window.Audio;window.Audio=class extends A{constructor(...args){super(...args);window.__audio.push(this)}};});
+  const page=await context.newPage();page.on('pageerror',error=>report.errors.push({engine,error:String(error)}));
+  await page.goto(origin+'/tests/integration/collection-removal-final-main-fixture.html');await page.waitForFunction(()=>!!window.setupPlaylistPartialFixture);await page.evaluate(()=>window.setupPlaylistPartialFixture());await page.goto(origin);await page.locator('.shell-nav').waitFor();
+  const detail=page.locator('.library-detail:visible');
+  const openList=async()=>{await page.locator('.shell-nav').getByRole('button',{name:'Biblioteca',exact:true}).click();await page.locator('.library-grid button').filter({hasText:'Cuando baja el ruido'}).click();await detail.getByRole('heading',{name:'Cuando baja el ruido',exact:true}).waitFor();};
+  const title=()=>page.locator('.mini-player__title').innerText();
+  await check(`${engine}: v89 B1 playlist with a missing song shows Pause, resumes in place and allows Shuffle`,async()=>{
+   await openList();assert.equal(await detail.locator('.tracks>li').count(),4);
+   assert.equal(await detail.getByRole('button',{name:'Reproducción aleatoria'}).isEnabled(),true);
+   await detail.getByRole('button',{name:'Reproducir playlist'}).click();
+   await page.waitForFunction(()=>window.__audio.length===1&&!window.__audio[0].paused&&window.__audio[0].currentTime>0);
+   const first=await title();
+   await detail.getByRole('button',{name:'Pausar playlist'}).waitFor();
+   await page.waitForFunction(()=>window.__audio[0].currentTime>0.3);
+   await detail.getByRole('button',{name:'Pausar playlist'}).click();assert.equal(await page.evaluate(()=>window.__audio[0].paused),true);
+   const paused=await page.evaluate(()=>({src:window.__audio[0].currentSrc,time:window.__audio[0].currentTime}));
+   await detail.getByRole('button',{name:'Reproducir playlist'}).click();
+   await page.waitForFunction(()=>!window.__audio[0].paused);
+   const resumed=await page.evaluate(()=>({src:window.__audio[0].currentSrc,time:window.__audio[0].currentTime,count:window.__audio.length}));
+   assert.equal(resumed.src,paused.src);assert.equal(resumed.count,1);assert.ok(resumed.time>=paused.time-0.05,JSON.stringify({paused,resumed}));assert.equal(await title(),first);
+   assert.equal(await detail.getByRole('button',{name:'Reproducción aleatoria'}).isEnabled(),true);
+   await detail.getByRole('button',{name:'Reproducción aleatoria'}).click();assert.equal(await detail.getByRole('button',{name:'Reproducción aleatoria'}).getAttribute('aria-pressed'),'true');
+   assert.equal(await page.evaluate(()=>window.__audio[0].paused),false);assert.equal(await title(),first);
+   await detail.getByRole('button',{name:'Reproducción aleatoria'}).click();assert.equal(await detail.getByRole('button',{name:'Reproducción aleatoria'}).getAttribute('aria-pressed'),'false');
+  });
+  await check(`${engine}: v89 B2 Shuffle on an idle playlist starts in shuffle mode at a random available song`,async()=>{
+   await page.addInitScript(()=>{Math.random=()=>0.99;});
+   await page.reload();await page.locator('.shell-nav').waitFor();await openList();
+   await detail.getByRole('button',{name:'Reproducción aleatoria'}).click();
+   await page.waitForFunction(()=>window.__audio.length>=1&&!window.__audio.at(-1).paused&&window.__audio.at(-1).currentTime>0);
+   assert.equal(await title(),'Después de la lluvia');
+   assert.equal(await detail.getByRole('button',{name:'Reproducción aleatoria'}).getAttribute('aria-pressed'),'true');
+   await detail.getByRole('button',{name:'Pausar playlist'}).waitFor();
+  });
+ }finally{await context?.close();}
 }
