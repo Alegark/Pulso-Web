@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {acquireFromOrderedBots,orderedProviders,type CollectionBotProgress} from '../../src/library/ordered-bot-acquisition';
+import {acquireFromOrderedBots,orderedProviders,winningBotLabel,type CollectionBotProgress} from '../../src/library/ordered-bot-acquisition';
 import {acquireAlbum,type AlbumProgress} from '../../src/library/album-acquisition';
 import {sessionBotHealth} from '../../src/library/bot-health';
 import {downloadSong} from '../../src/library/download-song';
@@ -429,4 +429,15 @@ test('T53-U2: metadata rejections fall back per song while Bot 1 stays first',as
  }
  assert.equal((await acquireSingle(f.client,undefined,{...target,title:'Third song'})).state,'audio');
  assert.deepEqual(f.searches,['one','two','one','two','one']);
+});
+
+test('T57-R2-U2 · la etiqueta del bot ganador se guarda con la medición y no cambia si se reordenan los bots',async()=>{
+ const f=fixture(['empty','success']),abort=new AbortController();
+ const values:Record<string,unknown>={songSeq:4242,winningBotSlot:null,botsTried:0,candidatesTried:0,candidatesDownloaded:0,candidatesRejected:0,timeoutCount:0,rejections:{}};
+ const measurement={values,bot(){},candidate(){},rejection(){},network(){},finish(){}} as never;
+ const result=await acquireFromOrderedBots({client:f.client,providers,revision:4,target,signal:abort.signal,current:()=>true,networkCurrent:f.client.captureBotsCurrent(),progress:()=>{},measurement});
+ assert.equal(result.state,'audio');assert.equal(values.winningBotSlot,1);
+ const reordered=[...providers].reverse();
+ assert.equal(reordered[values.winningBotSlot as number].label,'One','resolver con el orden actual daría el bot equivocado');
+ assert.equal(winningBotLabel(4242),'Two');
 });

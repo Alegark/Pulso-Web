@@ -910,6 +910,8 @@ try{
      // T57-H1: continuous advance fetches and plays the next song.
      await page.locator('.mini-player__title').filter({hasText:/^Pista 4$/}).waitFor({timeout:45000});
      await waitForWorker(()=>trace.some(event=>event.kind==='read'&&event.title==='Pista 4'));
+     // «Pista 4» no solo se descarga: llega a sonar (Pista 3 y Pista 4 → al menos 2 play()).
+     await page.waitForFunction(()=>Number(sessionStorage.getItem('testonly-plays'))>=2,null,{timeout:45000});
     }
     assert.equal(await panel.locator('li').count(),singleMode?1:4);
     assert.equal(await page.locator('.library-detail .download-dock, .library-detail [aria-label="Revisión de descarga"]').count(),0);

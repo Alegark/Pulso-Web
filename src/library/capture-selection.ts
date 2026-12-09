@@ -8,3 +8,13 @@ export type CaptureSource={capture?:Capture;capturePlay?:Capture;captureBatch?:C
 export function pickCapture(p:CaptureSource,play:boolean|undefined,saveOnly:boolean|undefined,restore:boolean):SongPlaybackAttempt|null|undefined{
  return play?(saveOnly?p.capture?.():p.capturePlay?.()):p.captureBatch?p.captureBatch(restore):p.capture?.();
 }
+
+/** A play request that ended without reaching playback drops the pending playlist context it left behind. */
+let abandonHandler:(()=>void)|undefined;
+export function setPlayAbandonedHandler(handler:(()=>void)|undefined){abandonHandler=handler;}
+export function notifyPlayAbandoned(){abandonHandler?.();}
+/** Called when a download request settles: a play request that never reached `attempt.play` clears the context it left. */
+export function settlePlayRequest(request:{id:string;play?:boolean},reached:Set<string>,saveOnly:boolean,automatic:boolean){
+ const played=reached.delete(request.id);
+ if(request.play&&!played&&!saveOnly&&!automatic)notifyPlayAbandoned();
+}

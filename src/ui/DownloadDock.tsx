@@ -1,3 +1,4 @@
+import {winningBotLabel} from '../library/ordered-bot-acquisition';
 import {savedProgressText} from '../library/plural';
 import {appDiagnosticSession} from '../diagnostics/session';
 import {useEffect,useId,useLayoutEffect,useReducer,useRef,useState,useSyncExternalStore,type KeyboardEvent,type PointerEvent,type ReactNode} from 'react';
@@ -58,7 +59,7 @@ function readPosition():Point|null{
  return null;
 }
 
-export function DownloadDock({botLabels,accountId,message,review,onReviewStorage,updateWait,onStopUpdate,pendingDownload,queuedPauseReason,onRetryQueued}:{botLabels?:readonly string[];accountId?:string;updateWait?:'checking'|'updating'|null;onStopUpdate?:()=>void;queuedPauseReason?:string;onRetryQueued?:()=>void;pendingDownload?:{saved:number;total:number;title?:string;reason?:string;retaking:boolean;onContinue:()=>void};message?:{text:string}|null;review?:ReactNode;onReviewStorage?:()=>void}){
+export function DownloadDock({accountId,message,review,onReviewStorage,updateWait,onStopUpdate,pendingDownload,queuedPauseReason,onRetryQueued}:{accountId?:string;updateWait?:'checking'|'updating'|null;onStopUpdate?:()=>void;queuedPauseReason?:string;onRetryQueued?:()=>void;pendingDownload?:{saved:number;total:number;title?:string;reason?:string;retaking:boolean;onContinue:()=>void};message?:{text:string}|null;review?:ReactNode;onReviewStorage?:()=>void}){
  const {active:activeRun,notice,queued,queueAccount,removeQueued}=useAlbumDownloadState();
  const scoped=(run:AlbumCoordinator['active'])=>run?.accountId===undefined||run.accountId===accountId?run:undefined;
  const active=scoped(activeRun),running=!!active;
@@ -243,7 +244,7 @@ export function DownloadDock({botLabels,accountId,message,review,onReviewStorage
       {!pendingBatch&&currentNotice&&<p>{running?summary:finished?.stopped?'Descarga detenida':'Descarga finalizada'}</p>}
       {running&&currentIndex>=0&&<p><bdi dir="auto">{currentNotice?.titles?.[currentIndex]??`Canción ${currentIndex+1}`}</bdi></p>}
       {detailMessage&&<p>{detailMessage}</p>}
-      {song&&<p>Última: {song.winningBotSlot!==null&&botLabels?.[song.winningBotSlot]?`${botLabels[song.winningBotSlot]} · `:''}{seconds(song.totalMs)} s · {song.botsTried} {song.botsTried===1?'bot':'bots'} · {song.candidatesTried} {song.candidatesTried===1?'opción':'opciones'}
+      {song&&<p>Última: {winningBotLabel(song.songSeq)?`${winningBotLabel(song.songSeq)} · `:''}{seconds(song.totalMs)} s · {song.botsTried} {song.botsTried===1?'bot':'bots'} · {song.candidatesTried} {song.candidatesTried===1?'opción':'opciones'}
        {song.candidatesRejected>0&&` (${song.candidatesRejected} ${song.candidatesRejected===1?'rechazada':'rechazadas'}${mismatches?': '+mismatches:''})`}
        {song.firstBotReplyMs>0&&` · bot ${seconds(song.firstBotReplyMs)} s`}{song.callbackPollMs>0&&` · callback ${seconds(song.callbackPollMs)} s`}
        {song.transferMs>0&&` · red ${seconds(song.transferMs)} s`}{song.importMs>0&&` · guardado ${seconds(song.importMs)} s`}

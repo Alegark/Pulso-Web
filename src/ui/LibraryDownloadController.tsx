@@ -1,3 +1,4 @@
+import {settlePlayRequest} from '../library/capture-selection';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {pickCapture} from '../library/capture-selection';
 import {savedProgressText} from '../library/plural';
@@ -187,7 +188,15 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
    if(admission.current===check){admission.current=null;setRetaking(false);wake(value=>value+1);}
   }
  }
+ // A tap that asked to play but never reached `attempt.play` must not leave its playlist context for the next unrelated play.
+ const playReached=useRef(new Set<string>());
  async function start(request:LibraryDownloadRequest,restore?:LibraryDownloadCheckpoint,reviewed?:HeldDownload|null,saveOnly=false,automatic=false,queued=false):Promise<CollectionDownloadOutcome>{
+  try{return await startInner(request,restore,reviewed,saveOnly,automatic,queued);}
+  finally{
+   settlePlayRequest(request,playReached.current,saveOnly,automatic);
+  }
+ }
+ async function startInner(request:LibraryDownloadRequest,restore?:LibraryDownloadCheckpoint,reviewed?:HeldDownload|null,saveOnly=false,automatic=false,queued=false):Promise<CollectionDownloadOutcome>{
   const p=latest.current;
   if(automatic&&p.accountId&&(downloadHandoffInProgress(p.accountId)||pendingDownloadAfterUpdate(p.accountId)))return 'deferred';
   if(flight.current||albumCoordinator.running||albumCoordinator.songFlight||albumCoordinator.dispatching&&!queued){
@@ -327,6 +336,7 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
      finished?confirmed:Math.max(confirmed,checkpoint?.saved??0),tracks.length,noticeCurrent,account);
    }
    if(request.play&&!saveOnly&&readyId&&current()&&!abort.signal.aborted){
+    playReached.current.add(request.id);
     const result=await attempt.play(readyId,()=>current()&&!abort.signal.aborted,abort.signal);
     if(result==='gesture-required')setNotice('Copia guardada. Pulsa Reproducir para escucharla.');
    }
@@ -668,7 +678,7 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
    <button type="button" onClick={()=>{checking.current?.abort();setReview(null);}}>Cerrar revisión</button>
  </div>;
  return <>
-  <DownloadDock key={props.accountId} botLabels={orderedProviders(props.bots).map(provider=>provider.label)} accountId={props.accountId} updateWait={props.updateWait} onStopUpdate={stopUpdate} message={notice}
+  <DownloadDock key={props.accountId} accountId={props.accountId} updateWait={props.updateWait} onStopUpdate={stopUpdate} message={notice}
    queuedPauseReason={queuePause?.reason} onRetryQueued={queuePause&&navigator.onLine!==false?retryQueued:undefined} review={reviewContent} onReviewStorage={props.onReviewStorage}
    pendingDownload={pending?{saved:pending.saved??0,total:pending.trackIds.length,title:pending.title,reason:pending.pauseMessage,retaking,onContinue:()=>{
     autoArmed.current=false;void startChecked(resumeRequest(pending),pending);
