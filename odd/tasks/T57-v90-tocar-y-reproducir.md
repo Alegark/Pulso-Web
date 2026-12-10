@@ -54,3 +54,12 @@ Base `f625cec` → head: este commit (rama `fix/v90-mejoras`). Aceptación físi
 - **H1 (navegador).** `check-playlist-resume-main.mjs` modo `single` exige además que «Pista 4» suene (`testonly-plays` ≥ 2). Corrección BAJA: `pendingCollectionContext` se limpia cuando una petición de reproducir termina sin llegar a `attempt.play` (`settlePlayRequest`, enganchado en el `start` de `LibraryDownloadController`). Prueba: `T57-R2-U1` (`v90-tocar-y-reproducir.test.ts`).
 - **H3.** La etiqueta del bot ganador se guarda al medir la canción (`winningBotLabel(songSeq)`, memoria de las últimas 50) en lugar de resolver `winningBotSlot` con el orden actual del dock. Prueba: `T57-R2-U2` (`ordered-bot-acquisition.test.ts`): al reordenar los bots la etiqueta no cambia.
 - **H4.** Corregido contra el 502 real del Worker: ver «Segunda ronda» de T56 (`T57-H4-U1` reescrita, `T57-H4-U3`, `T57-H4-U4`).
+
+## Tercera ronda
+
+Base `b7e1651` -> head (este commit).
+
+| Hallazgo | Prueba | Base | Head |
+|---|---|---|---|
+| MEDIO: tocar mientras Telegram arranca perdía el contexto de playlist (el `finally` de `start` lo limpiaba con la petición aparcada en `waiting.current`) | `T56-R3-U3` (`settleUnlessParked`); se limpia al soltar la petición aparcada sin reproducir | FALLA | PASA |
+| BAJO: `songSeq` reiniciado heredaba la etiqueta del bot de otra canción | `T57-R3-U1` | FALLA | PASA |

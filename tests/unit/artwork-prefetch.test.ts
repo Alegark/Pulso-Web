@@ -666,3 +666,31 @@ test('T57-R2-U6 · cada portada de Spotify se guarda una sola vez, en la fila, s
   }finally{prefetcher.dispose();cache.retire();}
  });
 });
+
+test('T56-R3-U1 · una fila de Spotify ya guardada no vuelve a Spotify ni a la imagen en las sesiones siguientes',async()=>{
+ await withSpotifyHarness(async h=>{
+  const cache=new PlayerArtworkCache(),stored=new Map<string,ProviderMiss>();
+  cache.providerMisses=async keys=>new Map([...stored].filter(([key])=>keys.has(key)));
+  cache.saveProviderMiss=async(key,value)=>{stored.set(key,value);};
+  const row=spotifyJob(1,true);let images=0;
+  const open=()=>new ArtworkPrefetcher({cache,provider:fakeProvider(()=>({state:'miss'})),readLocal:localUnrecorded(),online:()=>true,visible:()=>true,idle:()=>true,now:h.clock,sleep:async ms=>{h.advance(ms);},
+   fetchCatalog:async()=>{images++;return image.blob;},spotifyRelease:async id=>{h.calls.push({id,at:h.clock()});return {title:'Álbum',artworkUrl:'https://i.scdn.co/image/'+'d'.repeat(40)};}});
+  for(let session=0;session<3;session++){const prefetcher=open();try{prefetcher.schedule([row]);await prefetcher.resume();}finally{prefetcher.dispose();}}
+  try{assert.equal(h.calls.length,1,'1 pedido a Spotify en 3 sesiones');assert.equal(images,1,'1 imagen en 3 sesiones');}finally{cache.retire();}
+ });
+});
+
+test('T56-R3-U2 · tras 2 fallos de imagen de Spotify en la misma fila, la fila con consulta prueba iTunes',async()=>{
+ await withSpotifyHarness(async h=>{
+  const cache=new PlayerArtworkCache(),itunes=fakeProvider(()=>({state:'hit',album:'Álbum',image}));let imageCalls=0;
+  const row=spotifyJob(1,true);
+  const prefetcher=new ArtworkPrefetcher({cache,provider:itunes,readLocal:localUnrecorded(),online:()=>true,visible:()=>true,idle:()=>true,now:h.clock,sleep:async ms=>{h.advance(ms);},
+   fetchCatalog:async()=>{imageCalls++;return null;},spotifyRelease:async id=>{h.calls.push({id,at:h.clock()});return {title:'Álbum',artworkUrl:'https://i.scdn.co/image/'+'e'.repeat(40)};}});
+  try{
+   prefetcher.schedule([row]);await prefetcher.resume();
+   assert.equal(itunes.calls,0,'el primer fallo solo se reintenta');
+   h.advance(31_000);await prefetcher.resume();
+   assert.equal(imageCalls,2);assert.equal(itunes.calls,1,'al segundo fallo prueba iTunes');assert.equal(prefetcher.stats.outcomes[row.key],'hit');
+  }finally{prefetcher.dispose();cache.retire();}
+ });
+});

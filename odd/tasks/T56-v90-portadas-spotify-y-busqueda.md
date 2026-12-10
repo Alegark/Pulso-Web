@@ -73,3 +73,14 @@ Hallazgos de la revisión independiente de la v90 y su prueba (cada una falla en
 | Pruebas | Navegador: 24/24 filas con imagen tras esperar a que cesen los pedidos; 502/404 definitivo, 502/429 reintentado, fallo de imagen y v89 → v90. | `check-v90-spotify-covers.mjs` (Chromium y WebKit). |
 
 Desviación: `T56-C1-U3` no usa una caché con cuenta en Node (no hay IndexedDB); la persistencia en T26 se ejercita en el navegador (reinicio sin red con las portadas conservadas).
+
+## Tercera ronda
+
+Base `b7e1651` -> head (este commit).
+
+| Hallazgo | Prueba | Base | Head |
+|---|---|---|---|
+| ALTO: fila de Spotify guardada se vuelve a pedir en cada arranque (`artwork-prefetch.ts`, comprobación de compilación omitida si la fila usa Spotify) | `T56-R3-U1` (3 sesiones: 1 pedido y 1 imagen); `check-v90-spotify-covers.mjs`: en la recarga con red solo vuelve a Spotify la fila que faltaba | FALLA | PASA |
+| BAJO: 2 fallos de imagen de Spotify en la misma fila, con consulta, prueban iTunes | `T56-R3-U2` | FALLA | PASA |
+
+Nota: en base el navegador falla antes (tiempo agotado esperando filas tras la recarga), no en la aserción nueva.

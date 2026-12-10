@@ -1,4 +1,4 @@
-import {settlePlayRequest} from '../library/capture-selection';
+import {settlePlayRequest,settleUnlessParked} from '../library/capture-selection';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {pickCapture} from '../library/capture-selection';
 import {savedProgressText} from '../library/plural';
@@ -190,10 +190,13 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
  }
  // A tap that asked to play but never reached `attempt.play` must not leave its playlist context for the next unrelated play.
  const playReached=useRef(new Set<string>());
+ // Dropping a parked request without running it resolves it without playing.
+ function abandonParked(){const parked=waiting.current;waiting.current=null;if(parked)settlePlayRequest(parked.request,playReached.current,parked.saveOnly,false);}
  async function start(request:LibraryDownloadRequest,restore?:LibraryDownloadCheckpoint,reviewed?:HeldDownload|null,saveOnly=false,automatic=false,queued=false):Promise<CollectionDownloadOutcome>{
   try{return await startInner(request,restore,reviewed,saveOnly,automatic,queued);}
   finally{
-   settlePlayRequest(request,playReached.current,saveOnly,automatic);
+   // A request parked while Telegram starts keeps its playlist context; it settles when the parked request runs again.
+   settleUnlessParked(request,waiting.current?.request.id,playReached.current,saveOnly,automatic);
   }
  }
  async function startInner(request:LibraryDownloadRequest,restore?:LibraryDownloadCheckpoint,reviewed?:HeldDownload|null,saveOnly=false,automatic=false,queued=false):Promise<CollectionDownloadOutcome>{
@@ -419,7 +422,7 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
  },[]);
  useEffect(()=>{
   autoArmed.current=true;cleanedOrphan.current=false;pausedHead.current=null;queueRelaunches.current=null;setRetaking(false);
-  waiting.current=null;setNotice('');setPending(null);setReview(null);
+  abandonParked();setNotice('');setPending(null);setReview(null);
   try{publishQueue(props.accountId);}catch{albumCoordinator.queued=[];notifyAlbumDownload(albumCoordinator);setNotice('No se pudo leer la cola de descargas.');}
   if(props.accountId)try{setPending(readLibraryDownloadCheckpoint(props.accountId));}catch{setNotice('No se pudo leer el progreso guardado de la descarga.');}
   return()=>{
@@ -702,7 +705,7 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
      setNotice('No se pudo descartar el progreso de la selección.');
      return;
     }
-    waiting.current=null;
+    abandonParked();
     setPending(readLibraryDownloadCheckpoint(props.accountId));
     setNotice('');
    }catch{setNotice('No se pudo descartar el progreso de la selección.');}

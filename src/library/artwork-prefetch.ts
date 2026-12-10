@@ -67,6 +67,7 @@ export class ArtworkPrefetcher {
  private priorityJobs:PrefetchJob[]=[];
  private retryAt=new Map<string,number>();
  private misses=new Map<string,ProviderMiss>();
+ private spotifyImageFails=new Map<string,number>();
  private compilationChecks=new Map<string,ProviderMiss>();
  private querySignatures=new Map<string,string>();
  private jobTokens=new Map<string,AbortController>();
@@ -238,7 +239,7 @@ export class ArtworkPrefetcher {
        const existing=await this.cache.peekProvider(job.key);
        if(!this.current())return;
        if(!sameJob())continue;
-       if(existing&&job.query?.album===null&&job.query.editionId===undefined&&this.compilationChecks.get(job.key)?.signature!==this.querySignatures.get(job.key)){refreshCompilation=true;}
+       if(existing&&!(job.spotifyTrackId&&this.spotifyRelease)&&job.query?.album===null&&job.query.editionId===undefined&&this.compilationChecks.get(job.key)?.signature!==this.querySignatures.get(job.key)){refreshCompilation=true;}
        else if(!missingAliases.length){this.done.set(job.key,'cached');this.retryAt.delete(job.key);continue;}
       }
      }
@@ -318,7 +319,12 @@ export class ArtworkPrefetcher {
       if(!this.current())return;
       if(!sameJob())continue;
       // A network failure, timeout or the download cap says nothing about the release: retry, never record a miss.
-      if(!blob){this.attempts.set(job.key,(this.attempts.get(job.key)??0)+1);this.transient(job);continue;}
+      if(!blob){
+       const fails=(this.spotifyImageFails.get(job.key)??0)+1;this.spotifyImageFails.set(job.key,fails);
+       // Two image failures on one row: stop hammering the relay and let iTunes try, when the row has a query.
+       if(fails<2||!job.query){this.attempts.set(job.key,(this.attempts.get(job.key)??0)+1);this.transient(job);continue;}
+       this.spotifyTried.add(job.key);
+      }else{
       this.spotifyTried.add(job.key);
       if(blob){
        try{
@@ -331,6 +337,7 @@ export class ArtworkPrefetcher {
        }catch{/* Invalid image: fall back to iTunes. */}
        if(!this.current())return;
        if(!sameJob())continue;
+      }
       }
      }else this.spotifyTried.add(job.key);
      }

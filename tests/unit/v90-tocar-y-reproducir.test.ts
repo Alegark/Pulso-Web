@@ -49,3 +49,15 @@ test('T57-R2-U1 · una petición de reproducir que no llegó a sonar limpia el c
   assert.equal(cleared,1,'ni descargas sin reproducción, ni solo guardar, ni automáticas');
  }finally{setPlayAbandonedHandler(undefined);}
 });
+
+test('T56-R3-U3 · una petición aparcada mientras Telegram arranca conserva el contexto de playlist',async()=>{
+ const {settleUnlessParked}=await import('../../src/library/capture-selection');
+ let cleared=0;setPlayAbandonedHandler(()=>{cleared++;});
+ try{
+  const reached=new Set<string>();
+  settleUnlessParked({id:'p',play:true},'p',reached,false,false);
+  assert.equal(cleared,0,'aparcada: el contexto sigue ahí cuando Telegram conecte');
+  settleUnlessParked({id:'p',play:true},undefined,reached,false,false);
+  assert.equal(cleared,1,'resuelta sin sonar: se limpia');
+ }finally{setPlayAbandonedHandler(undefined);}
+});

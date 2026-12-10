@@ -18,3 +18,7 @@ export function settlePlayRequest(request:{id:string;play?:boolean},reached:Set<
  const played=reached.delete(request.id);
  if(request.play&&!played&&!saveOnly&&!automatic)notifyPlayAbandoned();
 }
+/** A request still parked (waiting for Telegram to start) keeps its playlist context: it settles when it runs again or is dropped. */
+export function settleUnlessParked(request:{id:string;play?:boolean},parkedId:string|undefined,reached:Set<string>,saveOnly:boolean,automatic:boolean){
+ if(parkedId!==request.id)settlePlayRequest(request,reached,saveOnly,automatic);
+}

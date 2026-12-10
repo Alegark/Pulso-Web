@@ -83,6 +83,8 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
  const {client}=p,target={...p.target},network=p.networkCurrent,current=p.current,revision=p.revision,collection=p.collection;
  let deadline=performance.now()+SONG_SEARCH_MS;
  const ownMeasurement=!p.accept&&!p.measurement,measurement=p.measurement??(ownMeasurement?beginSongAggregate():undefined);
+ // songSeq restarts when diagnostics are reactivated: a song never inherits the label a former song left under its number.
+ if(measurement)winners.delete(measurement.values.songSeq);
  const seen=new Set<string>(),providers=p.providers.filter(provider=>{if(seen.has(provider.providerRef))return false;seen.add(provider.providerRef);return true;}).slice(0,5).map((provider,i)=>({...provider,i}));
  const health=p.accept?sessionBotHealth(client,client.botsSnapshot().scopeKey):undefined;
  const order=health?.order(providers)??providers;

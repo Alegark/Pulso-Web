@@ -441,3 +441,13 @@ test('T57-R2-U2 · la etiqueta del bot ganador se guarda con la medición y no c
  assert.equal(reordered[values.winningBotSlot as number].label,'One','resolver con el orden actual daría el bot equivocado');
  assert.equal(winningBotLabel(4242),'Two');
 });
+
+test('T57-R3-U1 · una canción fallida no hereda la etiqueta de otra con el mismo songSeq tras reactivar el diagnóstico',async()=>{
+ const mk=()=>({songSeq:7777,winningBotSlot:null,botsTried:0,candidatesTried:0,candidatesDownloaded:0,candidatesRejected:0,timeoutCount:0,rejections:{}} as Record<string,unknown>);
+ const run1=fixture(['empty','success']),values1=mk();
+ await acquireFromOrderedBots({client:run1.client,providers,revision:4,target,signal:new AbortController().signal,current:()=>true,networkCurrent:run1.client.captureBotsCurrent(),progress:()=>{},measurement:{values:values1,bot(){},candidate(){},rejection(){},network(){},finish(){}} as never});
+ assert.equal(winningBotLabel(7777),'Two');
+ const run2=fixture(['empty','empty']),values2=mk();
+ const failed=await acquireFromOrderedBots({client:run2.client,providers,revision:4,target,signal:new AbortController().signal,current:()=>true,networkCurrent:run2.client.captureBotsCurrent(),progress:()=>{},measurement:{values:values2,bot(){},candidate(){},rejection(){},network(){},finish(){}} as never});
+ assert.notEqual(failed.state,'audio');assert.equal(winningBotLabel(7777),undefined,'la fallida no muestra el bot de la anterior');
+});

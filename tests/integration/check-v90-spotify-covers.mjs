@@ -124,12 +124,15 @@ async function runEngine(engine,launcher,origin){
    });}finally{db.close();}
   },accountA);
   report.legacyMisses=legacy;report.itunes=calls.itunes;assert.ok(legacy>=1,'había un fallo negativo guardado para la fila sin portada (itunes='+calls.itunes+')');
-  notFound=false;const before=calls.spotify.filter(row=>row.id===sid(NOT_FOUND)).length;
+  notFound=false;const before=calls.spotify.filter(row=>row.id===sid(NOT_FOUND)).length,reloadStart=calls.spotify.length;
   await page.reload();
   await page.locator('.library-grid button').filter({hasText:'Spotify importada'}).click();
   await page.getByRole('heading',{name:'Spotify importada',exact:true}).waitFor();
   await page.waitForFunction(({need})=>[...document.querySelectorAll('.library-detail .tracks>li')].filter(row=>row.querySelector('.collection-track-art img')).length>=need,{need:COUNT+1},{timeout:60000});
   assert.ok(calls.spotify.filter(row=>row.id===sid(NOT_FOUND)).length>before,'el fallo v89 no bloquea a Spotify');
+  // Third-round: a row already saved never goes back to Spotify; only the missing one is asked again.
+  report.reloadSpotifyIds=[...new Set(calls.spotify.slice(reloadStart).map(row=>row.id))];
+  assert.deepEqual(report.reloadSpotifyIds,[sid(NOT_FOUND)],'en la recarga con red solo vuelve a Spotify la fila que faltaba');
   report.rowsWithImage=await withImage();
   const need=COUNT+1;
   report.spotifyCalls=calls.spotify.length;report.images=calls.image.length;
