@@ -68,3 +68,94 @@ test('T60 E3: a different account or context cancels the queue, even mid-drain',
  await queue.drain('account-2',async intent=>{ran.push((intent as {trackId:string}).trackId);queue.bind('account-3');return true;});
  assert.deepEqual(ran,['t4']);assert.equal(queue.size,0);
 });
+
+// R2-3: the queue survives a reload, per account, with a time limit.
+import {ORGANIZATION_INTENT_MAX_AGE_MS,readStoredIntents,writeStoredIntents} from '../../src/library/organization-intents.ts';
+const memory=()=>{const map=new Map<string,string>();return {getItem:(k:string)=>map.get(k)??null,setItem:(k:string,v:string)=>{map.set(k,v);},removeItem:(k:string)=>{map.delete(k);},map};};
+test('R2-3: save, reload and apply: the restored queue replays with the live revision',async()=>{
+ const storage=memory(),now=1_000_000;
+ const first=new OrganizationIntentQueue();
+ first.onPersist=items=>writeStoredIntents('acct-1',items,storage);
+ first.enqueue('c1',fav('t1',true),now);first.enqueue('c1',{kind:'playlist-add',playlistId:'p',trackId:'t1'},now+1);first.enqueue('c1',fav('t1',false),now+2);
+ assert.equal(storage.map.size,1);
+ // "Reload": a new queue, a new context string, the saved copy of the same account.
+ const second=new OrganizationIntentQueue();
+ second.bind('c2');second.restore('c2',readStoredIntents('acct-1',now+10,storage));
+ assert.deepEqual(second.snapshot(),[fav('t1',false),{kind:'playlist-add',playlistId:'p',trackId:'t1'}]);
+ const ran:OrganizationIntent[]=[];
+ second.onPersist=items=>writeStoredIntents('acct-1',items,storage);
+ await second.drain('c2',async intent=>{ran.push(intent);return true;});
+ assert.deepEqual(ran,[fav('t1',false),{kind:'playlist-add',playlistId:'p',trackId:'t1'}]);
+ assert.equal(storage.map.size,0,'applied actions leave no saved copy');
+});
+test('R2-3: another account never inherits the saved queue',()=>{
+ const storage=memory();
+ writeStoredIntents('acct-1',[{intent:fav('t1',true),at:5}],storage);
+ assert.deepEqual(readStoredIntents('acct-2',10,storage),[]);
+ assert.equal(readStoredIntents('acct-1',10,storage).length,1);
+});
+test('R2-3: actions older than the limit are dropped, in storage and in memory; junk is ignored',()=>{
+ const storage=memory(),now=ORGANIZATION_INTENT_MAX_AGE_MS*3;
+ writeStoredIntents('a',[{intent:fav('old',true),at:now-ORGANIZATION_INTENT_MAX_AGE_MS-1},{intent:fav('new',true),at:now-1000}],storage);
+ assert.deepEqual(readStoredIntents('a',now,storage).map(i=>i.intent),[fav('new',true)]);
+ storage.setItem('pulso:organization-intents:v1:b','{not json');assert.deepEqual(readStoredIntents('b',now,storage),[]);
+ storage.setItem('pulso:organization-intents:v1:c',JSON.stringify({version:1,items:[{intent:{kind:'theme',value:'<script>'},at:now},{intent:{kind:'favorite',trackId:3,value:true},at:now}]}));
+ assert.deepEqual(readStoredIntents('c',now,storage),[]);
+ const queue=new OrganizationIntentQueue();
+ queue.enqueue('x',fav('stale',true),0);queue.enqueue('x',fav('fresh',true),now);
+ assert.deepEqual(queue.expire(now).map(i=>i.kind==='favorite'?i.trackId:''),['stale']);
+ assert.deepEqual(queue.snapshot(),[fav('fresh',true)]);
+});
+test('R2-3: a storage that throws never breaks the queue',()=>{
+ const broken={getItem(){throw new Error('denied');},setItem(){throw new Error('denied');},removeItem(){throw new Error('denied');}};
+ assert.doesNotThrow(()=>writeStoredIntents('a',[{intent:fav('t',true),at:1}],broken));
+ assert.deepEqual(readStoredIntents('a',2,broken),[]);
+});
+
+// R2-2: a favorite queued for the song being imported must not be lost to a revision that moved.
+import {applyWithLiveRevision} from '../../src/library/organization-intents.ts';
+test('R2-2: a write that aborts on a moved revision is retried once with the live revision',async()=>{
+ const record={revision:4,favorite:false};
+ const writes:number[]=[];
+ // The first write carries a stale revision (the import attached its audio meanwhile): it aborts silently.
+ let importAttached=false;
+ const write=async(item:{revision:number})=>{
+  writes.push(item.revision);
+  if(!importAttached){importAttached=true;record.revision=5;return;}
+  if(item.revision===record.revision){record.revision++;record.favorite=true;}
+ };
+ const ok=await applyWithLiveRevision(async()=>({...record}),item=>item.favorite,write,()=>true);
+ assert.equal(ok,true);assert.deepEqual(writes,[4,5]);assert.equal(record.favorite,true);
+});
+test('R2-2: nothing is written when the wanted state already holds or the record is gone; a stale context stops it',async()=>{
+ const writes:number[]=[];
+ assert.equal(await applyWithLiveRevision(async()=>({revision:1,favorite:true}),i=>i.favorite,async i=>{writes.push(i.revision);},()=>true),true);
+ assert.equal(await applyWithLiveRevision(async()=>undefined,()=>false,async()=>{writes.push(0);},()=>true),true);
+ assert.equal(await applyWithLiveRevision(async()=>({revision:1,favorite:false}),i=>i.favorite,async i=>{writes.push(i.revision);},()=>false),false);
+ assert.deepEqual(writes,[]);
+});
+test('R2-2: it gives up after the retry and reports that the state does not hold',async()=>{
+ let writes=0;
+ assert.equal(await applyWithLiveRevision(async()=>({revision:1,favorite:false}),i=>i.favorite,async()=>{writes++;},()=>true),false);
+ assert.equal(writes,2);
+});
+test('R2-6: switching account cancels the queue and the new account starts empty',()=>{
+ const queue=new OrganizationIntentQueue();let changes=0;queue.subscribe(()=>changes++);
+ queue.enqueue('acct-1:ctx',fav('t1',true));queue.enqueue('acct-1:ctx',{kind:'theme',value:'dark'});
+ queue.cancel();
+ assert.equal(queue.size,0);assert.equal(queue.pendingFavorite('t1'),undefined);assert.equal(queue.pendingTheme(),undefined);
+ assert.equal(queue.enqueue('acct-2:ctx',fav('t2',true)),'stale','an action for the old context is refused after the switch is bound');
+ assert.equal(queue.bind('acct-2:ctx'),false);
+ assert.equal(queue.enqueue('acct-2:ctx',fav('t2',true)),'queued');
+ assert.ok(changes>=3);
+});
+test('R2-10: a cancelled or rebound queue reports what it dropped, so a half-applied theme can be undone',()=>{
+ const queue=new OrganizationIntentQueue();const seen:string[][]=[];
+ queue.onDrop=dropped=>seen.push(dropped.map(item=>item.intent.kind));
+ queue.enqueue('a',{kind:'theme',value:'dark'});queue.enqueue('a',fav('t1',true));
+ queue.cancel();
+ queue.enqueue('a',{kind:'theme',value:'light'});
+ assert.equal(queue.bind('b'),true);
+ assert.equal(queue.bind('b'),false);queue.cancel();
+ assert.deepEqual(seen,[['theme','favorite'],['theme']]);
+});

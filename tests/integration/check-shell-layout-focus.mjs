@@ -5,6 +5,7 @@ import {chromium} from 'playwright-core';
 import {readFile,writeFile,mkdir,readdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {licenseGuard} from '../../scripts/third-party-notices.mjs';
+import {installRequiredAccountFixture} from './required-account-fixture.mjs';
 const report={passed:false,command:'INSTABOX_HEADLESS=1 node tests/integration/check-shell-layout-focus.mjs',cases:[],errors:[],external:[],limits:['Chromium desktop sandbox with synthetic IDB WAV; not iPhone, VoiceOver, actual browser zoom, offline acceptance, final visual parity or complete T8/P0.','200% uses font-size, not browser zoom.','Async gates are test-build-only wrappers around real APIs. Mini artwork deliberately says Portada sin cargar.','No broad T18 benchmark repeated.']};
 const hash=async p=>createHash('sha256').update(await readFile(p)).digest('hex');
 async function tree(dir){const result={};for(const e of await readdir(dir,{withFileTypes:true})){const p=`${dir}/${e.name}`;if(e.isDirectory())Object.assign(result,await tree(p));else result[p]=await hash(p);}return result;}
@@ -35,9 +36,10 @@ async function fixture(p,n,{duplicate=false,dangling=false}={}){return p.evaluat
 async function open(origin,n=0,options={}){
  const context=await browser.newContext({serviceWorkers:'block',viewport:{width:1280,height:800}});
  await context.route('**/*',r=>{const u=r.request().url();if(u.startsWith(origin+'/')||u.startsWith('blob:'))return r.continue();report.external.push(u);return r.abort();});
- await context.addInitScript(()=>{window.shellTest={audios:[],calls:{play:0,pause:0,load:0}};const Native=Audio;window.Audio=class extends Native{constructor(...args){super(...args);window.shellTest.audios.push(this);}play(){window.shellTest.calls.play++;return super.play();}pause(){window.shellTest.calls.pause++;super.pause();}load(){window.shellTest.calls.load++;super.load();}};Object.defineProperty(navigator,'serviceWorker',{value:{getRegistration:async()=>undefined,register:async()=>{throw Error('Own Blob test');}}});});
- const p=await context.newPage();page=p;p.setDefaultTimeout(12000);p.on('pageerror',e=>report.errors.push(e.stack));await p.goto(origin);await p.getByRole('status').filter({hasText:'con-control'}).waitFor();
- let f;if(n){f=await fixture(p,n,options);await p.reload();await rows(p).nth(Math.min(49,n-1)).waitFor();}return {p,f,context};
+ await context.addInitScript(()=>{window.shellTest={audios:[],calls:{play:0,pause:0,load:0}};const Native=Audio;window.Audio=class extends Native{constructor(...args){super(...args);window.shellTest.audios.push(this);}play(){window.shellTest.calls.play++;return super.play();}pause(){window.shellTest.calls.pause++;super.pause();}load(){window.shellTest.calls.load++;super.load();}};Object.defineProperty(navigator,'serviceWorker',{value:{getRegistration:async()=>undefined,register:async()=>{throw Error('Own Blob test');},addEventListener(){},removeEventListener(){},ready:new Promise(()=>{})}});});
+ await installRequiredAccountFixture(context,origin);
+ const p=await context.newPage();page=p;p.setDefaultTimeout(12000);p.on('pageerror',e=>report.errors.push(e.stack));await p.goto(origin);await p.waitForFunction(()=>window.shellTest.control?.state==='con-control');
+ let f;if(n){f=await fixture(p,n,options);await p.reload();await nav(p).getByRole('button',{name:'Biblioteca',exact:true}).click();await p.getByRole('button',{name:'Playlists',exact:true}).click();await p.locator('.library-grid button').filter({hasText:'Lista foco'}).click();await rows(p).nth(Math.min(49,n-1)).waitFor();}return {p,f,context};
 }
 async function prepare(p){await p.getByRole('button',{name:'Preparar cola de esta selección',exact:true}).click();await p.getByRole('status').filter({hasText:'Cola lista y pausada.'}).waitFor();}
 async function arm(p,kind='delay'){await p.evaluate(kind=>{window.shellTest.gate=kind;window.shellTest.settled=false;},kind);}
@@ -53,7 +55,7 @@ try{
  await mkdir('.local/evidence',{recursive:true});
  const outDir='.local/shell-layout-focus-build';
  await build({configFile:false,logLevel:'error',plugins:[licenseGuard(),{name:'shell-test-only',enforce:'pre',transform(code,id){
-  if(id.endsWith('/src/main.tsx'))return code.replaceAll('requestAnimationFrame(','window.shellTest.raf(').replace("createRoot(document.getElementById('root')!).render(<App/>);",`window.shellTest.raf=cb=>requestAnimationFrame(cb);window.shellTest.control=control;window.shellTest.state=()=>({src:audio.src,sourceAttribute:audio.getAttribute('src'),position:audio.currentTime,paused:audio.paused,entries:player.entries.map(e=>({...e})),repeat:player.repeat,shuffle:player.shuffleOrder,owner:control.owner,proof:control.proof,audios:window.shellTest.audios.length});const testRoot=createRoot(document.getElementById('root')!);window.shellTest.unmount=()=>testRoot.unmount();testRoot.render(<App/>);`);
+  if(id.endsWith('/src/main.tsx'))return code.replace(' requiredSetup songAliases=',' songAliases=').replaceAll('requestAnimationFrame(','window.shellTest.raf(').replace("createRoot(document.getElementById('root')!).render(<App/>);",`window.shellTest.raf=cb=>requestAnimationFrame(cb);window.shellTest.control=control;window.shellTest.state=()=>({src:audio.src,sourceAttribute:audio.getAttribute('src'),position:audio.currentTime,paused:audio.paused,entries:player.entries.map(e=>({...e})),repeat:player.repeat,shuffle:player.shuffleOrder,owner:control.owner,proof:control.proof,audios:window.shellTest.audios.length});const testRoot=createRoot(document.getElementById('root')!);window.shellTest.unmount=()=>testRoot.unmount();testRoot.render(<App/>);`);
  }}],worker:{plugins:()=>[licenseGuard()]},build:{outDir,emptyOutDir:true,rolldownOptions:{input:'index.html'}}});
  await writeFile(`${outDir}/shell-test-200.css`,':root{font-size:200%}');
  await writeFile(`${outDir}/shell-test-100.css`,':root{font-size:100%}');
@@ -95,7 +97,7 @@ try{
   if(kind==='positive'){await focus(direction==='open'?p.locator('#player h2'):direction==='back'?opener:p.getByLabel('Nueva playlist',{exact:true}));}
   else {assert.equal(await p.evaluate(()=>window.shellTest.expectedFocus===document.activeElement||(!window.shellTest.expectedFocus.checkVisibility()&&document.activeElement===document.body)),true,`${direction}/${kind}: ${prior.tag}`);if(kind==='wheel')assert.equal(await p.evaluate(()=>scrollY),prior.y);}
   if(kind==='owner')await p.evaluate(proof=>window.shellTest.control.proof=proof,originalProof);
-  if(kind==='unmount'){await p.reload();await p.getByRole('status').filter({hasText:'con-control'}).waitFor();}
+  if(kind==='unmount'){await p.reload();await p.waitForFunction(()=>window.shellTest.control?.state==='con-control');}
   pass(`${direction}: ${kind} ${kind==='positive'?'legitimate focus':'cancels delayed shell response'}`);
  }
  }
@@ -103,7 +105,7 @@ try{
  const opener=p.locator('.mini-player').getByRole('button',{name:'Ampliar reproductor',exact:true}),back=()=>p.locator('#player').getByRole('button',{name:'Volver',exact:true});
  // Route scroll must also yield to a later user scroll intention.
  await hold(p);await nav(p).getByRole('button',{name:'Inicio',exact:true}).dispatchEvent('click');await p.evaluate(()=>{window.dispatchEvent(new WheelEvent('wheel',{deltaY:123}));window.scrollTo(0,123);});await flush(p);assert.equal(await p.evaluate(()=>scrollY),123);pass('navigation RAF preserves newer scrolling');
- await route(p,'Biblioteca');await view(p).selectOption(f.list.id);await prepare(p);assert.equal((await state(p)).entries.length,101);assert.equal(await rows(p).count(),50);
+ await route(p,'Biblioteca');await view(p).selectOption(f.list.id);await prepare(p);assert.equal((await state(p)).entries.length,101);assert.equal(await rows(p).count(),60);// continuous list: 60 rows on open, the rest while scrolling
  await next(p).click();const up=rows(p).first().getByRole('button',{name:'Subir Pista 050',exact:true});await up.focus();await p.keyboard.press('Enter');await p.waitForFunction(()=>document.activeElement?.textContent==='Subir Pista 050',null,{polling:50});const down=rows(p).last().getByRole('button',{name:'Bajar Pista 050',exact:true});await down.focus();await p.keyboard.press('Enter');await p.waitForFunction(()=>document.activeElement?.textContent==='Bajar Pista 050');
  await p.getByRole('button',{name:'Verificar copias',exact:true}).click();await p.getByRole('button',{name:'Volver a verificar',exact:true}).waitFor();const batch=await p.evaluate(async()=>{const db=await new Promise(r=>{const q=indexedDB.open('pulso-web-local-v1');q.onsuccess=()=>r(q.result);});const tx=db.transaction('settings');const all=await new Promise(r=>{const q=tx.objectStore('settings').getAll();q.onsuccess=()=>r(q.result);});db.close();return all.find(x=>x?.playlistId);});assert.equal(batch.entries.length,101);
  await p.getByLabel('Solo favoritos',{exact:true}).check();await p.getByLabel('Solo copias presentes',{exact:true}).check();const favorite=rows(p).first().getByRole('button',{name:'Quitar favorito',exact:true});await favorite.focus();await p.keyboard.press('Enter');await p.waitForFunction(()=>document.activeElement?.textContent==='Quitar favorito'&&document.querySelector('.tracks>li strong')?.textContent==='Pista 003');await p.getByLabel('Solo favoritos',{exact:true}).uncheck();await p.getByLabel('Solo copias presentes',{exact:true}).uncheck();await next(p).click();await route(p,'Buscar');await search(p).fill('Pista 100');await route(p,'Biblioteca');assert.equal(await view(p).inputValue(),f.list.id);await route(p,'Buscar');assert.equal(await search(p).inputValue(),'Pista 100');

@@ -21,6 +21,9 @@ export interface NowPlayingViewProps {
   status?: ReactNode;
   trackId: string | null;
   favoritePending: boolean;
+  /** The favorite change is waiting for a song to finish saving; the button stays usable. */
+  favoriteQueued?: boolean;
+  canFavorite?: boolean;
   favoriteStatus?: ReactNode;
   current: () => boolean;
   playing: boolean;
@@ -109,7 +112,7 @@ export function NowPlayingView(props:NowPlayingViewProps) {
     <div className="pulso-visually-hidden" role="status" aria-live="polite" aria-atomic="true">{props.favoriteStatus}</div>
     <div className="np-main" hidden={view!=='player'}>
       <div className="np-visual"><div className="np-context">{props.album&&<strong>{props.album}</strong>}</div><div className="np-art">{props.artwork}</div></div>
-      <div className="np-body"><div className="np-info"><div><h2 ref={props.headingRef} tabIndex={-1}>{props.title}</h2><p>{props.artist}</p></div><button key={props.trackId} type="button" className="np-favorite" aria-label={props.favorite?'Quitar canción actual de Favoritos':'Añadir canción actual a Favoritos'} title={props.favorite?'Quitar de Favoritos':'Añadir a Favoritos'} aria-pressed={props.favorite} disabled={!props.trackId||!props.canOrganize||props.favoritePending} onClick={()=>{if(active()&&props.canOrganize&&!props.favoritePending)props.onFavorite();}}><span className="np-favorite__icon np-favorite__plus"><Icon name="plus"/></span><span className="np-favorite__icon np-favorite__check"><Icon name="check"/></span></button></div>
+      <div className="np-body"><div className="np-info"><div><h2 ref={props.headingRef} tabIndex={-1}>{props.title}</h2><p>{props.artist}</p></div><button key={props.trackId} type="button" className="np-favorite" aria-label={props.favorite?'Quitar canción actual de Favoritos':'Añadir canción actual a Favoritos'} title={props.favorite?'Quitar de Favoritos':'Añadir a Favoritos'} aria-pressed={props.favorite} aria-busy={props.favoriteQueued||undefined} disabled={!props.trackId||!(props.canFavorite??props.canOrganize)||props.favoritePending} onClick={()=>{if(active()&&(props.canFavorite??props.canOrganize)&&!props.favoritePending)props.onFavorite();}}><span className="np-favorite__icon np-favorite__plus"><Icon name="plus"/></span><span className="np-favorite__icon np-favorite__check"><Icon name="check"/></span></button></div>
         <div className="np-seek"><input type="range" aria-label="Posición de reproducción" min="0" max={duration} step="0.1" value={position} disabled={!props.canSeek||!duration} onChange={event=>props.onSeek(Number(event.target.value))}/><div><span>{clock(position)}</span><span>−{clock(duration-position)}</span></div></div>
         {transport()}
         <div className="np-secondary"><button type="button" onClick={event=>openView('lyrics',event.currentTarget)}><Icon name="lyrics"/>Letra</button><button type="button" onClick={event=>openView('queue',event.currentTarget)}><Icon name="queue"/>Cola</button></div>

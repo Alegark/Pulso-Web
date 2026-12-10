@@ -1204,6 +1204,10 @@ async function checkCase(browser,engine,mode,repetition,origin,bundle){
      const row=page.locator('[data-suggestion-id="single-edition:422"]');
      await row.tap();
      await page.getByRole('button',{name:'Cancelar carga',exact:true}).waitFor();
+     // R2-12: looking up a tapped single shows no bar and no sentence; the status is read aloud only.
+     assert.equal(await page.locator('progress:visible').count(),0,'no visible progress bar while the song is looked up');
+     assert.equal(await page.locator('.song-load-lookup p:not(.pulso-visually-hidden)').count(),0,'no visible sentence while the song is looked up');
+     assert.equal(await page.locator('.song-load-lookup .pulso-visually-hidden[role="status"]').textContent(),'Buscando la canción…');
      await enqueueNext();
      assert.deepEqual(await queuedTitles(),[playlistC]);
      assert.equal(trace.length,0);

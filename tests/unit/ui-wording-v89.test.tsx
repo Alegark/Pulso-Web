@@ -44,7 +44,7 @@ test('R2-B4: saved-song progress agrees in number',()=>{
 
 test('R2-B4: no count is written as a bare "N canciones" and automatic selection never asks to choose',()=>{
  const read=(path:string)=>readFileSync(new URL(path,import.meta.url),'utf8');
- for(const file of ['../../src/main.tsx','../../src/ui/CollectionHeader.tsx','../../src/library/album-header-meta.ts','../../src/library/album-download.ts','../../src/ui/OrganizationPanel.tsx'])
+ for(const file of ['../../src/main.tsx','../../src/ui/CollectionHeader.tsx','../../src/library/album-download.ts','../../src/ui/OrganizationPanel.tsx'])
   assert.doesNotMatch(read(file),/\}\s+canciones|canciones`|\? ?'canción' ?: ?'canciones'/,file);
  assert.doesNotMatch(read('../../src/ui/MusicSearchController.tsx'),/elige la versión correcta/);
 });

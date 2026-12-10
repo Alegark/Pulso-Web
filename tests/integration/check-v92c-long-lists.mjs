@@ -135,8 +135,33 @@ async function runEngine(engine,launcher,origin,count){
   if(process.env.PULSO_V92C_DEBUG)console.log('LONG',count,JSON.stringify(stats.long.map((d,i)=>[d,stats.at[i]-stats.clickAt])),stats.openedAt-stats.clickAt);// Measured on the VM at load < 1.5: a few tasks of 50-90 ms (app render on open); none beyond the bound.
   if(stats.supported)assert.ok(longest<=LONG_TASK_LIMIT_MS,`long tasks: ${stats.long.join(',')}`);
   else assert.ok(worstGap<400,`worst frame gap ${worstGap} ms`);
+  // R2-5: with every row mounted, one saved favorite (it flips the list-wide activity flags) repaints
+  // only the affected row, not the whole list. The counter exists only in this test environment.
+  stage='save-repaint';
+  const target=page.locator('.library-detail:not([hidden]) .tracks>li').nth(Math.floor(count/2));
+  await target.scrollIntoViewIfNeeded();
+  const renders=()=>page.evaluate(()=>window.__PULSO_RENDER_STATS__.libraryTrackRow??0);
+  const before=await renders();
+  await target.locator('.track-actions-trigger').click();
+  await page.getByRole('button',{name:'Favorito',exact:true}).click();
+  await page.getByRole('button',{name:'Quitar favorito',exact:true}).waitFor();
+  await page.waitForTimeout(400);
+  const repainted=(await renders())-before;
+  assert.ok(repainted>=1&&repainted<=8,`one saved favorite repaints at most the affected rows with ${count} rows mounted (got ${repainted})`);
+  // R2-9: removing the first row shifts every row up by one, so the row at the old chunk boundary (index 15)
+  // changes tramo; it must keep its element (an open menu would otherwise close).
+  stage='stable-keys';
+  await page.keyboard.press('Escape');
+  const items=page.locator('.library-detail:not([hidden]) .tracks>li');
+  const crossing=await items.nth(15).evaluate(li=>{li.__t60keep=true;return li.querySelector('.collection-track-main strong').textContent;});
+  await items.first().scrollIntoViewIfNeeded();
+  await items.first().locator('.track-actions-trigger').click();
+  await page.getByRole('button',{name:'Quitar de playlist',exact:true}).click();
+  await page.waitForFunction(n=>document.querySelectorAll('.library-detail:not([hidden]) .tracks>li').length===n,count-1);
+  const kept=await page.evaluate(title=>[...document.querySelectorAll('.library-detail:not([hidden]) .tracks>li')].find(li=>li.querySelector('.collection-track-main strong')?.textContent===title)?.__t60keep===true,crossing);
+  assert.equal(kept,true,'a row that crosses a 15-row chunk boundary keeps its element');
   assert.deepEqual(errors,[]);
-  report.cases.push({engine,count,rowsOnOpen:opened,rowsAtEnd:count,scrollSteps:steps,openMs,longTasksSupported:stats.supported,longTaskCount:stats.long.length,longestLongTaskMs:longest,worstFrameGapMs:worstGap});
+  report.cases.push({engine,count,repaintedRowsOnSave:repainted,rowsOnOpen:opened,rowsAtEnd:count,scrollSteps:steps,openMs,longTasksSupported:stats.supported,longTaskCount:stats.long.length,longestLongTaskMs:longest,worstFrameGapMs:worstGap});
  }catch(error){
   const body=await context.pages()[0]?.locator('body').innerText().catch(()=>'');
   error.message=`${engine}/${count}/${stage}: ${error.message} ${errors.join('|')} BODY=${String(body).replace(/\s+/g,' ').slice(0,200)}`;throw error;
