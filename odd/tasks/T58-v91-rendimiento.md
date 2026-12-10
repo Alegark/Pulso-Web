@@ -66,3 +66,15 @@ Hallazgos de la revisión independiente de la v91. Cada prueba falla en `057f9f9
 | 8 | Caso `existing` prometía búsqueda de álbumes que no se lanzaba | Se omite ese texto cuando la playlist ya existe | revisión de texto (`SpotifyPlaylistImport.tsx`) |
 
 Resultado en head: `npm run check` 1376 unitarias, 91 servidor y 10 Python en verde; `typecheck:tests`, `build` y `git diff --check` en verde; `check-v92-offline-expired`, `check-v91-render-offline` y `check-v91-build` en verde (Chromium y WebKit). Paquete inicial 297,2 KB gzip (límite 300).
+
+## Cuarta ronda (P5 y retención): base `d55a7aa` → head
+
+Motivo: el `freeze` de retención se detuvo con `Falta una ruta estable en el candidato: pilot.html`. T58 P5 (`077196a`) dejó de emitir `pilot.html` y `samples.html` fuera de `PULSO_FIXTURE_PAGES=1`, pero el manifiesto publicado (v90) los incluye y la retención solo retira rutas inmutables (`assets/` y `releases/`). Decisión del orquestador: se siguen publicando, pero el service worker no los precachea nunca, que era el objetivo útil de P5. Se conserva `scripts/cloudflare-retention.mjs` sin cambios.
+
+| # | Fallo | Corrección | Prueba |
+|---|---|---|---|
+| 1 | `pilot.html` y `samples.html` ausentes del build de producción | `scripts/build-sw.mjs` los compila siempre, en una pasada de Vite aparte tras el worker (`PULSO_FIXTURE_PAGES=1` ahora selecciona solo esas entradas). Una entrada múltiple en una sola pasada subía el bundle inicial a 300,3 KB (> 300 KB) | `check-v91-build.mjs` |
+| 2 | Las páginas y sus chunks no deben llegar a los dispositivos | La lista del service worker se calcula antes de la pasada de fixtures y nunca incluye `pilot.html`, `samples.html`, `fixtures/` ni `samples/` | `check-v91-build.mjs`: existen en `dist` y no aparecen en la lista de precarga; los assets no precacheados son solo los alcanzables desde esas páginas |
+| 3 | Pruebas de fixtures | `check-samples` ya no exige la variable; `fixture-dist.mjs` no la define | `check-account-turnstile` en verde |
+
+Resultado: `npm run check`, `typecheck:tests`, `build` y `git diff --check` en verde; bundle inicial 298,8 KB; simulación de freeze contra el manifiesto de v90 sin la falla de ruta estable. `check-local-assets` falla igual en `d55a7aa` sin estos cambios (el acceso a cuentas no está habilitado en el build local), ajeno a esta ronda. `check-samples` necesita `.local/review/private-access.json` y no se ejecutó.

@@ -1,5 +1,3 @@
-// The samples page is a fixture: the private review release must be built with PULSO_FIXTURE_PAGES=1.
-if(process.env.PULSO_FIXTURE_PAGES!=='1')throw Error('Define PULSO_FIXTURE_PAGES=1 and use a review release built with it: samples.html is not part of normal builds.');
 import {chromium} from 'playwright-core';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
