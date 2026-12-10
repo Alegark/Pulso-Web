@@ -41,3 +41,29 @@ Regresión: `check-playlist-resume-main`, `check-download-feedback`, `check-v91-
 - Tareas largas: en Chromium (carga < 1,5) quedan 0–5 tareas de 50–90 ms (render de la app al abrir); el arnés acota a 100 ms, no a 50 ms.
 - `check-functional-shell` y `check-shell-layout-focus` ya fallaban en la base (botón «Configuración»); se retiraron de ellos las referencias a la paginación.
 - Se eliminaron `check-pagination-focus`, `check-library-pagination` y `pagination.test.ts` (función retirada).
+
+## Segunda ronda (parte B)
+
+Base `057f9f9` → head (rama `fix/v91-r2-colecciones`). Hallazgos B de la revisión independiente de la v91. Arneses en Chromium y WebKit salvo indicación.
+
+| Id | Corrección | Prueba | Base | Head |
+| :--- | :--- | :--- | :--- | :--- |
+| R2-1 | La cabecera solo se colapsa con Buscar a la vista: `headerCollapsed=(editing\|\|query)&&visible&&!album&&!artist` (prop `surfaceVisible`) | `check-v92c-actions.mjs` escenario `search-header` (390 px: buscar, ir a Inicio y Biblioteca, «Configuración» visible; volver a Buscar) | FALLA | PASA |
+| R2-2 | El favorito de la canción que se importa no se pierde: la cola espera `songAdmissionIdle()` y el fin del bloque importar+adjuntar+`refresh` (`importSettling`); `applyWithLiveRevision` relee la revisión vigente y reintenta una vez | Unitaria `organization-intents.test.ts` (reintento, sin escritura si ya cumple, contexto caducado); navegador `organize` marca la pista que se importa (entrada 1, sin audio) y exige `favorite` y `assetId` | FALLA (función inexistente) | PASA |
+| R2-3 | La cola se guarda por cuenta en `localStorage` (`pulso:organization-intents:v1:<cuenta>`), se restaura al abrir la biblioteca y se aplica con la revisión vigente. Plazo: 24 h (`ORGANIZATION_INTENT_MAX_AGE_MS`); lo más antiguo se descarta | Unitarias (guardar-recargar-aplicar, otra cuenta no hereda, caducidad, almacenamiento roto); navegador `reload` (recarga con la importación retenida) | FALLA | PASA |
+| R2-4 | El favorito del reproductor usa la misma cola, sigue activo y muestra `aria-busy` | navegador `player` | FALLA (desactivado) | PASA |
+| R2-5 | `info` por pista reutilizado (`album-info-cache.ts`); los indicadores globales llegan por `row-globals.ts` (menú abierto y botón de reproducir), no por props | `check-v92c-long-lists.mjs`: con 600 y 2.000 filas montadas un favorito guardado repinta 1 fila (contador `libraryTrackRow`) | FALLA (1.800 y 6.000 repintados, con el contador añadido a la base) | PASA (1) |
+| R2-6 | Pruebas: 4 inspecciones simultáneas, pista pendiente durante el escaneo, `aria-busy` limpio, cancelación al cambiar de cuenta | navegador `lanes` y `organize`; unitaria de cancelación/cambio de cuenta | PASAN (cubren comportamiento ya correcto) | PASAN |
+| R2-7 | Sin «0 canciones» mientras carga o si falla el catálogo (`count=null`); en `metadataOnly` sin copias descargadas se ocultan Reproducir y Aleatorio | Unitaria `collection-header.test.tsx` | FALLA | PASA |
+| R2-8 | `organize()` ya no ignora `full`/`stale`: reenlaza el contexto y reintenta, o usa el aviso de error existente | Solo unitaria del resultado `full`/`stale` de la cola (`organization-intents.test.ts`); el aviso de `organize()` no tiene prueba de navegador | n/a | PASA (parcial) |
+| R2-9 | Filas con clave propia en una lista plana (sin tramos de 15) | `check-v92c-long-lists.mjs`: la fila que cruza el índice 15 conserva su elemento al quitar la primera | FALLA | PASA |
+| R2-10 | Tema encolado descartado (cambio de cuenta, contexto o plazo): sale de la copia guardada y el tema visible vuelve al almacenado | navegador `theme-expiry` (plazo vencido: `data-theme`, copia de arranque e IndexedDB coinciden); unitaria `onDrop` | FALLA | PASA |
+| R2-11 | Retirados `album-header-meta.ts` y su prueba (sin uso) | `tsc`, `ui-wording-v89.test.tsx` | n/a | PASA |
+| R2-12 | Búsqueda de una canción tocada: sin barra ni frase visibles; el estado se anuncia solo a lectores de pantalla; «Cancelar» discreto | `check-playlist-full-download-main.mjs` modo `queue-single-edition` (sin `progress` visible, frase solo `pulso-visually-hidden`) | FALLA (1 `progress` visible) | PASA esas aserciones |
+
+Limitaciones y causas ya existentes en la base:
+
+- `check-shell-layout-focus.mjs` y `check-functional-shell.mjs` ya fallaban en `057f9f9` por causas ajenas a las filas (el stub de `serviceWorker` sin `addEventListener`/`ready`, la cuenta obligatoria y la configuración de Telegram obligatoria). Se corrigieron esas tres cosas y se navega a Biblioteca > Playlists > lista; la aserción de 50 filas de `check-shell-layout-focus` pasa a 60 (lista continua; el 50 de `check-functional-shell` es un recuento de copias presentes de 51 pistas y sigue siendo válido). Siguen fallando antes de llegar a esas aserciones porque la interfaz cambió: `check-functional-shell` en «Inicio vacío» (texto y botones de v89+) y `check-shell-layout-focus` en «Comprobar archivos locales». Reescribirlas es trabajo aparte.
+- `check-playlist-full-download-main.mjs` modo `queue-single-edition` falla en la base y en head en su última aserción (`trace` sin la búsqueda `single`), posterior a las aserciones de R2-12.
+- R2-2 en navegador no falla en la base: la ventana de carrera depende del orden entre el renderizado y la escritura IndexedDB y no se reproduce de forma determinista; la prueba determinista es la unitaria.
+- El botón de reproducir de cada fila sigue suscrito a la marca global `playDisabled`; es una hoja mínima, el resto de la fila no se repinta.

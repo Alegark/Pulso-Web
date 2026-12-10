@@ -75,13 +75,15 @@ import {createSourceReviewAdmission} from './playback/source-review-admission';
 import type {CopyPanelOperation,CopyPanelDiagnostic} from './ui/LocalCopiesController';
 import {groupArtists,groupAlbums,selectGroup,orderAlbumRows} from './library/groups';
 import {sharedArtworkKey} from './library/artwork-identity';
-import {resolveLocalAlbumMetadata} from './library/album-metadata';
+import type {resolveLocalAlbumMetadata} from './library/album-metadata';
+import {reuseAlbumInfo} from './library/album-info-cache';
+import {setRowGlobals,notifyRowGlobals} from './ui/row-globals';
 import {LocalCopyRemovalController} from './ui/LocalCopyRemovalController';
 import {scanCopyRemovalStartup,type CopyRemovalStartup,type CopyRemovalHost} from './ui/local-copy-removal-state';
 import {MetadataRescanController} from './ui/MetadataRescanController';
 import {ProgressiveList,type RowsController} from './ui/ProgressiveRows';
 import {LibraryTrackRow,type LibraryRowApi} from './ui/LibraryTrackRow';
-import {OrganizationIntentQueue,type OrganizationIntent} from './library/organization-intents';
+import {OrganizationIntentQueue,applyWithLiveRevision,readStoredIntents,writeStoredIntents,type OrganizationIntent} from './library/organization-intents';
 import {HomeView} from './ui/HomeView';
 import {CollectionHeader} from './ui/CollectionHeader';
 import {BackButton} from './ui/BackButton';
@@ -348,18 +350,56 @@ const importsBlocked=(parked?:ReadonlySet<string>)=>!!botImportActive||databaseS
  */
 const organizationIntents=new OrganizationIntentQueue();
 organizationIntents.subscribe(()=>emit());
+// Queued actions survive a reload, per account; the account that owns them is the one active when they change.
+organizationIntents.onPersist=items=>{if(activeAccount)writeStoredIntents(activeAccount,items);};
+// A theme change that is thrown away (account switch, context change) must not stay half applied: it leaves the
+// saved copy and the visible theme goes back to the stored one. The other dropped actions stay saved for their account.
+organizationIntents.onDrop=dropped=>{
+ if(!dropped.some(item=>item.intent.kind==='theme'))return;
+ if(activeAccount)writeStoredIntents(activeAccount,dropped.filter(item=>item.intent.kind!=='theme'));
+ void revertQueuedTheme();
+};
+let intentsRestoredFor:string|null=null;
+// The song import, the restored-track attachment and the library refresh that follow it are one unit:
+// queued actions replay only after all three, so they always see the revision that is current.
+let importSettling=0;
+let themeSetter:((theme:string)=>void)|null=null,themeBeforeQueue:string|null=null;
+/** The visible theme follows IndexedDB again (a queued change was cancelled or expired). */
+async function revertQueuedTheme(){
+ const fallback=themeBeforeQueue;themeBeforeQueue=null;
+ let stored:string|undefined;try{stored=await readRecord<string>('settings','theme');}catch{/* keep the previous value */}
+ const value=stored&&['system','light','dark'].includes(stored)?stored:fallback;
+ if(!value)return;
+ saveThemeCopy(value);themeSetter?.(value);document.documentElement.dataset.theme=value;
+}
 const organizationContext=()=>`${activeAccount??''}:${accountEpoch}:${scopeId}:${control.proof}`;
 // Only the bot import may be the reason: copy removal, doubtful recovery and an unsafe queue keep controls disabled.
-const organizeQueueable=()=>owner&&!busy&&!!botImportActive&&databaseState==='ready'&&!importRecoveryPending()&&!metadataRescanBlocked&&!sourceReview.hasReservation()&&!copyRemovalPending&&!collectionBlocked()&&!queueForeignBlocked();
+const organizeQueueable=()=>owner&&!busy&&(!!botImportActive||importSettling>0)&&databaseState==='ready'&&!importRecoveryPending()&&!metadataRescanBlocked&&!sourceReview.hasReservation()&&!copyRemovalPending&&!collectionBlocked()&&!queueForeignBlocked();
 async function applyOrganizationIntent(intent:OrganizationIntent,current:()=>boolean){
- if(intent.kind==='favorite'){const track=tracks.find(t=>t.id===intent.trackId);if(track&&track.favorite!==intent.value)await editTrack(track.id,track.revision,{favorite:intent.value},current);return;}
- if(intent.kind==='playlist-add'){const list=playlists.find(l=>l.id===intent.playlistId);if(list&&tracks.some(t=>t.id===intent.trackId)&&!list.entries.some(e=>e.trackId===intent.trackId))await changePlaylist(list.id,list.revision,{type:'add',trackId:intent.trackId},current);return;}
- await writeRecord('settings','theme',intent.value);
+ // The memory copy of the library can lag behind a just-imported song: write with the live revision of the
+ // record and, if that revision moved while writing (the write aborts without an error), read it again once.
+ if(intent.kind==='favorite'){
+  await applyWithLiveRevision(()=>readRecord<Track>('tracks',intent.trackId),track=>track.favorite===intent.value,track=>editTrack(track.id,track.revision,{favorite:intent.value},current),current);
+  return;
+ }
+ if(intent.kind==='playlist-add'){
+  await applyWithLiveRevision(async()=>{
+   const [list,track]=await Promise.all([readRecord<Playlist>('playlists',intent.playlistId),readRecord<Track>('tracks',intent.trackId)]);
+   return list&&track?list:undefined;
+  },list=>list.entries.some(e=>e.trackId===intent.trackId),list=>changePlaylist(list.id,list.revision,{type:'add',trackId:intent.trackId},current),current);
+  return;
+ }
+ await writeRecord('settings','theme',intent.value);themeBeforeQueue=null;
 }
 function drainOrganizationIntents(){
  const context=organizationContext();
- organizationIntents.bind(context);
- if(!organizationIntents.size||!owner||busy||copyRemovalBlocked()||queueForeignBlocked())return;
+ if(organizationIntents.bind(context))intentsRestoredFor=null;
+ if(activeAccount&&intentsRestoredFor!==activeAccount&&databaseState==='ready'&&libraryLoadedFor===activeAccount){
+  intentsRestoredFor=activeAccount;
+  organizationIntents.restore(context,readStoredIntents(activeAccount,Date.now()));
+ }
+ if(organizationIntents.expire(Date.now()).some(item=>item.kind==='theme'))void revertQueuedTheme();
+ if(!organizationIntents.size||!owner||busy||importSettling>0||!songAdmissionIdle()||copyRemovalBlocked()||queueForeignBlocked())return;
  void organizationIntents.drain(context,async intent=>{
   let ran=false;
   await act(async current=>{ran=true;await applyOrganizationIntent(intent,current);});
@@ -370,7 +410,10 @@ function drainOrganizationIntents(){
 function organize(intent:OrganizationIntent,direct:()=>unknown){
  if(organizationIntents.size>0||organizeQueueable()){
   if(!owner||busy)return;
-  organizationIntents.enqueue(organizationContext(),intent);
+  let result=organizationIntents.enqueue(organizationContext(),intent);
+  // A context that moved on is rebound (its old actions are stale) and the tap is queued again.
+  if(result==='stale'){organizationIntents.bind(organizationContext());result=organizationIntents.enqueue(organizationContext(),intent);}
+  if(result==='full'||result==='stale'){status='Hay demasiadas acciones en espera. Vuelve a intentarlo cuando termine la descarga.';emit();}
   return;
  }
  void direct();
@@ -772,6 +815,8 @@ function captureSongPlayback(purpose:'playback'|'download'|'batch'='playback',re
   async save(audio:BotDownloadedAudio,choice:SongChoice,signal:AbortSignal,onProgress:(n:number)=>void,operationId?:string){
    if(!downloadReady())await waitForDownload(signal);
    if(!current()||signal.aborted)return {state:'failed' as const,trackId:null};
+   importSettling++;
+   try{
    const save=captureBotAudioImport('cache',parked);if(!save)return {state:'failed' as const,trackId:null};
    const result=await save(audio,signal,onProgress,operationId);if(result.state!=='saved'||!result.trackId)return result;
    // A matching restored fingerprint keeps the old Track and all its organization.
@@ -784,6 +829,7 @@ function captureSongPlayback(purpose:'playback'|'download'|'batch'='playback',re
    const token=control.activity.begin();if(!token)return {state:'uncertain' as const,trackId};
    try{await rememberCurrentSongAlias(choice,trackId,audio.sha256,audio.bytes,()=>current()&&!signal.aborted&&token.current());return {state:'saved' as const,trackId};}
    catch{return {state:'uncertain' as const,trackId};}finally{token.end();}
+   }finally{importSettling--;emit();}
   },
   async play(trackId:string,caller:()=>boolean,signal:AbortSignal,queueTrackIds?:readonly string[],collectionSlots?:readonly CollectionSlot[]){
    if(purpose!=='playback'||playUsed||signal.aborted||!current()||!caller()||busy||copyRemovalBlocked()||queueForeignBlocked())return 'failed' as const;playUsed=true;
@@ -1446,7 +1492,8 @@ function accountBoundary(){
  artworkAccountBoundary(next,accountStatus);
  if(next===activeAccount)return;
  continuousCollection.clear();pendingCollectionContext=null;queueFailure.clear();
- const previous=activeAccount,key=playbackCheckpointKey();accountEpoch++;organizationIntents.cancel();activeAccount=next;libraryLoadedFor=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();operations=[];
+ const previous=activeAccount,key=playbackCheckpointKey();accountEpoch++;
+  organizationIntents.cancel();activeAccount=next;libraryLoadedFor=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();operations=[];
  if(previous){
   accountQueue=snapshot();accountQueueOwner=previous;transferPlayIntent=null;playbackContinuation=null;cancelSelectedSongIntent();queueInsertions.cancelAll('user');control.cancelTransfer();audio.pause();player.suspend();player.setQueue([]);clearMediaSession();
   syncImportTransportBlock();
@@ -1574,6 +1621,7 @@ function App(){
  const setQuery=(query:string)=>updateView({query});const setListId=(listId:string)=>updateView({listId});
  const setGroupMode=(groupMode:ShellView['groupMode'])=>updateView({groupMode});const setGroupKey=(groupKey:string)=>updateView({groupKey});
  const [name,setName]=React.useState('');const [theme,setTheme]=React.useState(()=>{const t=typeof document!=='undefined'?document.documentElement.dataset.theme:undefined;return t==='light'||t==='system'?t:'dark';});
+ React.useEffect(()=>{themeSetter=setTheme;return()=>{if(themeSetter===setTheme)themeSetter=null;};},[]);
  const [discardId,setDiscardId]=React.useState<string|null>(null);
  const [rescanTrackId,setRescanTrackId]=React.useState<string|null>(null);
  const rescanHeading=React.useRef<HTMLHeadingElement>(null);
@@ -1791,7 +1839,10 @@ function App(){
  const playerDisplayArtist=miniPlayerArtist(currentTrack,currentEntryId??'',miniPlayerArtistHint?.entryId===currentEntryId?miniPlayerArtistHint:storedArtistHint)??currentTrack?.artist??null;
  const playerLyrics=usePlayerLyrics(control.activity,currentTrack?.id??null,`${scopeId}:${control.proof}:${databaseGeneration}`,playerOpen,currentTrack&&playerDisplayArtist?{title:currentTrack.title,artist:playerDisplayArtist,album:currentTrack.album,durationSeconds:currentTrack.duration,current:playerLifetime}:undefined);
  async function favoritePlayer(){
-  if(playerOrganizationFlight.current||!playerActionCurrent()||!currentTrack||!currentEntryId||!canOrganize)return;
+  if(playerOrganizationFlight.current||!playerActionCurrent()||!currentTrack||!currentEntryId)return;
+  // The same queue as the list rows: while a song is being saved the final state waits and is replayed in order.
+  if(organizationIntents.size>0||organizeQueueable()){organize({kind:'favorite',trackId:currentTrack.id,value:!(organizationIntents.pendingFavorite(currentTrack.id)??currentTrack.favorite)},()=>undefined);return;}
+  if(!canOrganize)return;
   const epoch=++playerOrganizationEpoch.current, expected=!currentTrack.favorite;
   const live=()=>epoch===playerOrganizationEpoch.current&&playerLifetime();
   playerOrganizationFlight.current=true;setPlayerOrganization({entryId:currentEntryId,pending:true,message:'Guardando en Favoritos…'});
@@ -1807,7 +1858,8 @@ function App(){
  }
  const baseRows=React.useMemo(()=>page!=='buscar'&&selected?selected.entries.flatMap((entry,index)=>{const track=trackIndex.get(entry.trackId);return track?[{track,key:entry.id,playlistIndex:index}]:[];}):(favorites?tracks.filter(t=>t.favorite):libraryTracks).map(track=>({track,key:track.id,playlistIndex:-1})),[selected,libraryTracks,tracks,trackIndex,page,favorites]);
  const baseTracks=React.useMemo(()=>baseRows.map(row=>row.track),[baseRows]);
- const albumMetadata=React.useMemo(()=>new Map(tracks.map(t=>[t.id,resolveLocalAlbumMetadata(t)])),[tracks]);
+ const albumMetadataPrevious=React.useRef<ReadonlyMap<string,ReturnType<typeof resolveLocalAlbumMetadata>>>(new Map());
+ const albumMetadata=React.useMemo(()=>albumMetadataPrevious.current=reuseAlbumInfo(albumMetadataPrevious.current,tracks),[tracks]);
  const groups=React.useMemo(()=>groupMode==='artists'?groupArtists(baseTracks):groupMode==='albums'?(destination==='biblioteca'&&!selected&&!favorites?looseLibraryAlbums:groupAlbums(baseTracks)):[],[groupMode,baseTracks,destination,selected,favorites,looseLibraryAlbums]);
  const activeGroup=selectGroup(groups,groupKey);
  React.useEffect(()=>{if(groupKey&&!activeGroup)setGroupKey('');},[groupKey,activeGroup]);
@@ -2036,6 +2088,9 @@ function App(){
  const telegramLibraryPending=importRecoveryPending()||metadataRescanBlocked||copyRemovalPending;
  const telegramBlocked=telegramBlockReason({supported:control.supported,owner,acquiring:control.state==='adquiriendo',storageReady:databaseState==='ready',busy,reserved:sourceReview.hasReservation(),queuePending:queueForeignBlocked()});
  const canAppend=insertionBaseReady()&&deferredQueueRestore===null&&sourceReview.canPrepare()&&control.activity.count===queueInsertions.pendingCount+queueSaveTokens&&(queueInsertions.pendingCount>0||!sourceProtection.getReadonlySnapshot().unknown);
+ // List-wide flags reach the rows through a store, so one change never re-renders every mounted row.
+ setRowGlobals({canOrganize,canQueue:canQueueOrganize,canAppend,playDisabled:!owner||busy||databaseState!=='ready'||copyRemovalBlocked()||!sourceReview.canPrepare(),playlists});
+ React.useLayoutEffect(()=>{notifyRowGlobals();});
  const trackMenuHost:TrackMenuHost={canOrganize,canQueueOrganize,queuedFavorite:id=>organizationIntents.pendingFavorite(id),queuedPlaylistAdd:(listId,id)=>organizationIntents.pendingPlaylistAdd(listId,id),canAppend,playlists,libraryTrackIds:addedTrackIds,tracksById:trackIndex,removalEligibleTracks,
   onToggleFavorite:id=>{const track=trackIndex.get(id),source=document.activeElement;if(canQueueOrganize&&track&&source instanceof HTMLButtonElement)void toggleFavorite(track,id,source);},
   onAddToLibrary:id=>{if(canOrganize)void viewAct(c=>addTrackToLibrary(id,c));},
@@ -2088,7 +2143,7 @@ function App(){
 {storageSummary&&listeningCache&&<Deferred><StorageSettings downloadTarget={setStorageDownloadTarget} summary={storageSummary} groups={storageGroups} onRemove={openDownloadRemoval} items={downloads.map(({asset,aliases})=>{const track=aliases[0],inUse=protectedCopies?.unknown===true||aliases.some(t=>pendingTrackIds.has(t.id));return {inQueue:!inUse&&queuedAssetIds.has(asset.id),id:asset.id,title:track?.title??'Archivo sin ficha',artist:track?.artist??'Artista desconocido',bytes:asset.bytes,protected:inUse,removable:!!track&&removalEligibleTracks.has(track.id),action:<button disabled={!canOrganize||!track||inUse||!removalEligibleTracks.has(track.id)} onClick={event=>{if(track)openRemoval(track,event.currentTarget);}} aria-label={`Quitar descarga de ${track?.title??'archivo sin ficha'}`}>Quitar descarga</button>};})} cacheCopies={listeningCache.copies} canClean={canOrganize} onClean={button=>openCollection({kind:'cache',scope:'global-listening-cache'},'Caché de escucha',button)} onCleanAll={button=>openCollection({kind:'cache',scope:'global-listening-cache'},'Toda la caché',button,{cacheMode:'all'})} canCheck={owner&&!busy&&!botImportActive} onCheck={()=>void admitted('refresh-library',checkFiles)}/></Deferred>}
 <section className="settings-group settings-appearance"><h3>Apariencia</h3><label>Apariencia<select disabled={!canQueueOrganize} value={theme} onChange={e=>{const next=e.target.value;
  const applyNow=()=>{saveThemeCopy(next);if(!control.owner)return;setTheme(next);document.documentElement.dataset.theme=next;};
- if(organizationIntents.size>0||organizeQueueable()){applyNow();organize({kind:'theme',value:next},()=>undefined);return;}
+ if(organizationIntents.size>0||organizeQueueable()){if(organizationIntents.pendingTheme()===undefined)themeBeforeQueue=theme;applyNow();organize({kind:'theme',value:next},()=>undefined);return;}
  void viewAct(async()=>{await writeRecord('settings','theme',next);applyNow();});}}><option value="system">Sistema</option><option value="light">Clara</option><option value="dark">Oscura</option></select></label></section><Deferred><DownloadNotificationSettings/></Deferred><section className="settings-group settings-app-update" aria-labelledby="app-update-heading"><h3 id="app-update-heading">Actualización de la app</h3><div className="settings-group__body"><p>Versión en ejecución: {runningVersion}</p><p role="status">{manualReloadPending?'Esperando a que terminen las operaciones para recargar…':updateState==='checking'?'Comprobando versión…':updateState==='current'?'Actualizada':updateState==='available'?'Nueva versión disponible':'No se pudo comprobar si hay actualizaciones.'}</p><button type="button" disabled={manualReloadPending||updateNavigationLocked} onClick={()=>{player.pause();automaticUpdates?.reload();}}>Recargar app</button><p>Recarga Pulso y conserva tus datos. Si hay música sonando, se pausará.</p></div></section><section className="settings-group" aria-label="Sincronización de biblioteca"><h3>Biblioteca de tu cuenta</h3><div className="settings-group__body"><p role="status">{librarySyncState==='unavailable'&&syncWarning?syncWarning:librarySyncMessage[librarySyncState]}</p><p>En este dispositivo: {playlists.length} {playlists.length===1?'playlist':'playlists'} · {songCount(tracks.length)}</p><p>Las playlists, los favoritos y los datos de las canciones se conservan con tu cuenta. Los álbumes y artistas guardados, y las descargas, se conservan en este dispositivo.</p><button type="button" disabled={localMode||!owner||busy||librarySyncState==='syncing'} onClick={()=>void librarySync.retry()}>Sincronizar biblioteca</button></div></section></div><div className="settings-groups">
 <section hidden={settingsSection!=='connections'} className="settings-group"><h3>Cuenta y fuentes</h3><div className="settings-group__body"><section aria-label="Música de Telegram"><details className="settings-help"><summary>Cómo buscar y escuchar</summary><p>En Buscar puedes consultar sugerencias musicales y las opciones del bot que elijas. Conecta tu cuenta de Telegram y configura tus bots para consultarlos. Al elegir una canción se comprueba tu copia local; si falta, se obtiene del bot para descargarla y escucharla. Límite por canción: {formatStorageMB(AUDIO_FILE_MAX_BYTES)}.</p></details></section>
  {!localMode&&<Deferred><TelegramPanel onContinuousPrefetchRunner={runner=>{continuousRunner=runner;}} warmConnectionSignal={warmConnectionSignal} trackMenuHost={trackMenuHost} requiredSetup songAliases={songAliases} localAvailability={availability} savedAlbums={savedAlbums} saveAlbum={saveCatalogAlbum} albumSaveBlockedReason={albumSaveBlockedReason}
@@ -2184,11 +2239,11 @@ function App(){
   const available=trackAvailability(track,availability)==='available',queuedFavorite=organizationIntents.pendingFavorite(track.id),reorder=page!=='buscar'&&!!selected;
   return <LibraryTrackRow key={key} track={track} rowKey={key} info={albumMetadata.get(track.id)!} artworkKey={artworkKeys.get(track.id)} refreshToken={artworkRefreshToken} proof={control.proof}
    artActive={page==='biblioteca'&&!settingsOpen&&libraryDetail} menuActive={page==='biblioteca'&&!settingsOpen&&libraryDetail&&!playerOpen} available={available} availabilityLabel={availabilityText(trackAvailability(track,availability))}
-   pending={!available} current={player.current?.trackId===track.id} indicator={owner&&player.state==='playing'&&player.current?.trackId===track.id} playDisabled={!owner||busy||databaseState!=='ready'||copyRemovalBlocked()||!sourceReview.canPrepare()||localMode&&!available}
-   canOrganize={canOrganize} canQueue={canQueueOrganize} canAppend={canAppend} favorite={queuedFavorite??track.favorite} favoriteBusy={queuedFavorite!==undefined}
+   pending={!available} current={player.current?.trackId===track.id} indicator={owner&&player.state==='playing'&&player.current?.trackId===track.id} localBlocked={localMode&&!available}
+   favorite={queuedFavorite??track.favorite} favoriteBusy={queuedFavorite!==undefined}
    inPlaylist={!!selected} reorder={reorder} inLibrary={addedTrackIds.has(track.id)} removalEligible={removalEligibleTracks.has(track.id)} filteredPlaylist={filteredPlaylist}
    canMove={reorder?[moveAdjacentAt(index,-1),moveAdjacentAt(index,1)]:NO_MOVES} atEdge={reorder?[playlistIndex===0,playlistIndex===selected!.entries.length-1]:NO_MOVES}
-   playlists={playlists} queuedLists={organizationIntents.size?playlists.filter(list=>organizationIntents.pendingPlaylistAdd(list.id,track.id)).map(list=>list.id).join(','):''}
+   queuedLists={organizationIntents.size?playlists.filter(list=>organizationIntents.pendingPlaylistAdd(list.id,track.id)).map(list=>list.id).join(','):''}
    api={rowApi} favoriteButtons={favoriteButtons} moveButtons={moveButtons}/>;
  })}</ProgressiveList>
  </div><details className="create-playlist" hidden={libraryDetail||!!libraryArtist||libraryTab!==null&&libraryTab!=='playlists'}><summary>Crear una playlist</summary><form onSubmit={e=>{e.preventDefault();void viewAct(async current=>{await createPlaylist(name,current);if(current())setName('');});}}><label>Nueva playlist<input ref={createInput} value={name} onChange={e=>setName(e.target.value)} maxLength={100} required/></label><button disabled={!canOrganize}>Crear playlist</button></form></details></section>
@@ -2207,7 +2262,7 @@ function App(){
    </>}
    queue={playerQueue}
    status={continuousNotice.waitingTitle??continuousNotice.errorMessage??(player.error||(player.state==='loading'?'Preparando audio…':player.state==='buffering'?'Esperando audio…':!owner?'El control está en otra pestaña.':null))}
-   playing={owner&&(player.state==='playing'||!!continuousNotice.waitingTitle)} favorite={currentTrack?.favorite??false} shuffle={!!player.shuffleOrder} repeat={player.repeat} position={audio.currentTime} duration={duration}
+   playing={owner&&(player.state==='playing'||!!continuousNotice.waitingTitle)} favorite={(currentTrack?organizationIntents.pendingFavorite(currentTrack.id):undefined)??currentTrack?.favorite??false} favoriteQueued={!!currentTrack&&organizationIntents.pendingFavorite(currentTrack.id)!==undefined} canFavorite={canQueueOrganize&&!!player.current} shuffle={!!player.shuffleOrder} repeat={player.repeat} position={audio.currentTime} duration={duration}
    canPlay={canPlayHere} canPause={owner&&!busy&&!!player.current} canPrevious={owner&&!busy&&!collectionBlocked()&&!!player.current} canNext={owner&&!busy&&!collectionBlocked()&&(player.following()>=0||continuousCollection.hasNextPending())} canSeek={owner&&!busy&&!collectionBlocked()&&duration>0} canOrganize={canOrganize&&!!player.current}
    onPlay={play} onPause={pause} onPrevious={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();player.previous();}}} onNext={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();if(player.following()>=0)player.next();else continuousCollection.requestNextPending();}}}
    onSeek={value=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();player.seek(value);}}} onShuffle={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked())player.setShuffle(!player.shuffleOrder);}} onRepeat={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked())player.setRepeat(player.repeat==='off'?'all':player.repeat==='all'?'one':'off');}}

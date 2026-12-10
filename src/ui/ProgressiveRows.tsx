@@ -42,13 +42,13 @@ export function RowsSentinel({rows}:{rows:ProgressiveRows}){
 
 /** Lets the owner of a list read how many rows exist and ask for more (focus follows a moved row). */
 export interface RowsController{limit:number;reveal(count:number):void}
-/** Rows already committed keep their elements: only a segment that is new renders when the list grows. */
-const RowSegment=React.memo(function RowSegment({start,end,render}:{start:number;end:number;render:(start:number,end:number)=>React.ReactNode}){return <>{render(start,end)}</>;});
-/** The ordered list of rows; only this component re-renders while rows are added. */
+/**
+ * The ordered list of rows; only this component re-renders while rows are added. Rows are one flat list
+ * keyed by the row itself (not by 15-row chunk), so a row that moves across a chunk boundary keeps its
+ * element and its open menu. Rows that did not change are skipped by their own memoization.
+ */
 export function ProgressiveList({total,scope,controller,children}:{total:number;scope:string;controller:React.RefObject<RowsController|null>;children:(start:number,end:number)=>React.ReactNode}){
  const rows=useProgressiveRows(total,scope);
  controller.current={limit:rows.limit,reveal:rows.reveal};
- const segments:React.ReactNode[]=[];
- for(let start=0;start<rows.limit;start+=PROGRESSIVE_ROW_CHUNK)segments.push(<RowSegment key={start} start={start} end={Math.min(rows.limit,start+PROGRESSIVE_ROW_CHUNK)} render={children}/>);
- return <><ol className="tracks">{segments}</ol><RowsSentinel rows={rows}/></>;
+ return <><ol className="tracks">{children(0,rows.limit)}</ol><RowsSentinel rows={rows}/></>;
 }

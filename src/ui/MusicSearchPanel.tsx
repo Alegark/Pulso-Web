@@ -22,7 +22,7 @@ export interface MusicSearchPanelProps {
  onQueryFocus?:()=>void;
  suggestions:readonly MusicSearchSuggestionRow[];suggestionsPending:boolean;
  suggestionsError?:string|null;suggestionsNotice?:string|null;onRetrySuggestions?:()=>void;
- resultsVisible:boolean;selectedSuggestionId:string|null;playingTrackIds?:ReadonlySet<string>;
+ resultsVisible:boolean;/** True only while the Buscar page itself is on screen (not hidden, no album or artist page over it). */surfaceVisible?:boolean;selectedSuggestionId:string|null;playingTrackIds?:ReadonlySet<string>;
  primaryProvider:MusicSearchProviderRow|null;
  hasSupportedProvider?:boolean;
  sessionReady:boolean;canSearch:boolean;searchPending:boolean;searchPendingLabel?:string;
@@ -76,7 +76,7 @@ export function MusicSearchPanel(props:MusicSearchPanelProps){
  const searching=editing||!!props.query.trim();
  // The app header collapses on phones while searching. A root attribute replaces a :has() rule, whose
  // invalidation made every row added to a long list restyle the whole app.
- const headerCollapsed=editing||props.resultsVisible;
+ const headerCollapsed=(editing||!!props.query.trim())&&(props.surfaceVisible??props.resultsVisible);
  React.useEffect(()=>{
   const root=document.querySelector<HTMLElement>('.pulso-app');
   if(!root||!headerCollapsed)return;

@@ -297,7 +297,7 @@ export function AlbumPageController(props:Props){
  return <section className="album-page" aria-labelledby={headingId}>
   <BackButton onClick={()=>{if(active())props.onBack();}}>{props.backLabel??(props.libraryView?'Volver a Biblioteca':'Volver a búsqueda')}</BackButton>
   <CollectionHeader headingLevel={2} headingId={headingId} headingRef={heading} kind="Álbum" noun="álbum" title={detail?.edition.title??props.title} subtitle={detail?.edition.artist??props.artist}
-   count={detail?.tracks.length??0} duration={albumSeconds} downloaded={downloaded}
+   count={detail?.tracks.length??null} hidePlayback={!!props.metadataOnly&&downloaded===0} duration={albumSeconds} downloaded={downloaded}
    artwork={<CollectionCover variant="album" artworkUrl={albumImage} trackIds={coverTrackIds} sharedArtworkKey={coverSharedKey} enabled={props.visible} eager/>}
    playing={albumPlaying} canPlay={!!detail&&!props.metadataOnly&&canPlayAlbum} busy={false} onPlay={playAlbum}
    shuffle={albumShuffled} canShuffle={!!detail&&!props.metadataOnly&&availableTrackIds.length>0&&!!props.trackMenuHost} onShuffle={()=>{if(active())props.trackMenuHost?.onShuffleCollection(availableTrackIds,collectionSlots);}}
