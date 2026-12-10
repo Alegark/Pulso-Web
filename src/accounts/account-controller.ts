@@ -13,7 +13,7 @@ export interface AccountProvider {
  resend(email:string):Promise<void>;
 }
 export type AccountStatus='initial'|'checking'|'disabled'|'signed-out'|'signed-in'|'offline'|'unavailable';
-export interface AccountState {readonly status:AccountStatus;readonly pending:boolean;readonly google:boolean;readonly turnstileSiteKey?:string;readonly user:AccountUser|null;readonly error:string|null}
+export interface AccountState {readonly status:AccountStatus;readonly pending:boolean;readonly confirmed:boolean;readonly google:boolean;readonly turnstileSiteKey?:string;readonly user:AccountUser|null;readonly error:string|null}
 export class AccountFailure extends Error {constructor(readonly code:string){super(code);}}
 export function accountError(error:unknown):string {
  // Neon throws HTTP errors as well as returning {error}; its nested .error
@@ -33,48 +33,60 @@ export function accountError(error:unknown):string {
  if(code==='DISABLED')return 'El acceso a cuentas todavía no está habilitado.';
  return 'No pudimos completar la conexión. Comprueba tu conexión e inténtalo de nuevo.';
 }
-export interface AccountHost {config():Promise<{enabled:boolean;google:boolean;turnstileSiteKey?:string}>;provider():Promise<AccountProvider>;offlineSession?():AccountUser|null;confirmed?(user:AccountUser|null):void}
+export interface AccountHost {config():Promise<{enabled:boolean;google:boolean;turnstileSiteKey?:string}>;provider():Promise<AccountProvider>;initialSession?():AccountUser|null;offlineSession?():AccountUser|null;invalidateConfirmed?():void;confirmed?(user:AccountUser|null):void}
 /** Only public profile data lives here. Passwords, codes and tokens are never
  * persisted, logged or passed to the music/Telegram controllers. */
 export function createAccountController(host:AccountHost){
- let state:AccountState={status:'initial',pending:false,google:false,user:null,error:null};
- let generation=0,provider:AccountProvider|null=null,loading:Promise<void>|null=null,refreshRequested=false;
+ let remembered:AccountUser|null=null;try{remembered=host.initialSession?.()??null;}catch{/* Unavailable local storage. */}
+ let state:AccountState={status:remembered?(globalThis.navigator?.onLine===false?'offline':'signed-in'):'initial',pending:false,confirmed:false,google:false,user:remembered,error:null};
+ let generation=0,provider:AccountProvider|null=null,loading:Promise<void>|null=null,refreshRequested=false,pendingAttempt:number|null=null;
  const listeners=new Set<()=>void>();
- const publish=(next:AccountState)=>{state=next;for(const fn of listeners){try{fn();}catch{/* Observation cannot grant a session. */}}};
+ const confirmedListeners=new Set<(user:AccountUser)=>void>();
+ const publish=(next:AccountState)=>{const a=state.user,b=next.user;if(state.status===next.status&&state.pending===next.pending&&state.confirmed===next.confirmed&&state.google===next.google&&state.turnstileSiteKey===next.turnstileSiteKey&&state.error===next.error&&(a===b||!!a&&!!b&&a.id===b.id&&a.name===b.name&&a.email===b.email&&a.verified===b.verified&&a.expiresAt===b.expiresAt))return;state=next;for(const fn of listeners){try{fn();}catch{/* Observation cannot grant a session. */}}};
  const confirmed=(user:AccountUser|null)=>{try{host.confirmed?.(user);}catch{/* Optional local hint, never authority for the server. */}};
+ function notifyConfirmed(user:AccountUser){
+  for(const fn of confirmedListeners){try{fn(user);}catch{}}
+ }
  function settled(attempt:number){
-  if(attempt!==generation&&state.pending)publish({...state,pending:false});
+  if(pendingAttempt===attempt){pendingAttempt=null;if(state.pending)publish({...state,pending:false});}
   if(refreshRequested){refreshRequested=false;queueMicrotask(()=>{void load();});}
  }
  async function load(){
   if(state.pending)return;
   if(loading)return loading;
-  const attempt=++generation;publish({...state,status:'checking',pending:true,error:null});
+  const attempt=++generation;if(!state.user){pendingAttempt=attempt;publish({...state,status:'checking',pending:true,error:null});}
   loading=(async()=>{try{
    const config=await host.config();if(attempt!==generation)return;
-   if(!config.enabled){publish({status:'disabled',pending:false,google:false,user:null,error:null});return;}
+   if(!config.enabled){confirmed(null);publish({status:'disabled',pending:false,confirmed:false,google:false,user:null,error:null});return;}
    provider??=await host.provider();const user=await provider.session();if(attempt!==generation)return;
-   confirmed(user);publish({status:user?'signed-in':'signed-out',pending:false,google:config.google,turnstileSiteKey:config.turnstileSiteKey,user,error:null});
-  }catch(error){if(attempt===generation){let remembered:AccountUser|null=null;try{remembered=host.offlineSession?.()??null;}catch{/* Missing local hint. */}publish({...state,status:remembered?'offline':'unavailable',pending:false,user:remembered??state.user,error:remembered?null:accountError(error)});}}
+   confirmed(user);publish({status:user?'signed-in':'signed-out',pending:false,confirmed:!!user,google:config.google,turnstileSiteKey:config.turnstileSiteKey,user,error:null});
+   if(user)notifyConfirmed(user);
+  }catch(error){if(attempt===generation){let remembered:AccountUser|null=null;try{remembered=host.offlineSession?.()??null;}catch{/* Missing local hint. */}const current=state.user&&(state.user.expiresAt===undefined||state.user.expiresAt>Date.now())?state.user:null;const user=remembered??current;publish({...state,status:user?(globalThis.navigator?.onLine===false?'offline':current?'signed-in':'offline'):'unavailable',pending:false,confirmed:state.confirmed&&state.user?.id===user?.id,user,error:user?null:accountError(error)});}}
   finally{loading=null;settled(attempt);}})();await loading;
  }
- async function perform(action:(p:AccountProvider)=>Promise<void>,refresh=false):Promise<boolean>{
-  if(!provider||state.pending||!['signed-in','signed-out'].includes(state.status))return false;
-  const attempt=++generation;publish({...state,pending:true,error:null});
-  try{await action(provider);if(attempt!==generation)return false;const user=refresh?await provider.session():state.user;if(attempt!==generation)return false;
-   if(refresh)confirmed(user);publish({...state,status:user?'signed-in':'signed-out',user,pending:false});return true;
+ async function perform(action:(p:AccountProvider)=>Promise<void>,refresh:boolean|'sign-out'=false):Promise<boolean>{
+  if(state.pending||!['signed-in','signed-out'].includes(state.status))return false;
+  const attempt=++generation;pendingAttempt=attempt;publish({...state,pending:true,error:null});
+  try{if(!provider){const config=await host.config();if(attempt!==generation)return false;if(!config.enabled){confirmed(null);publish({status:'disabled',pending:false,confirmed:false,google:false,user:null,error:null});return false;}publish({...state,google:config.google,turnstileSiteKey:config.turnstileSiteKey});provider=await host.provider();if(attempt!==generation)return false;}await action(provider);if(attempt!==generation)return false;let user=state.user;
+   if(refresh){try{user=await provider.session();}catch(error){if(refresh!=='sign-out')throw error;user=null;}}
+   if(attempt!==generation)return false;
+   if(refresh)confirmed(user);
+   publish({...state,status:user?'signed-in':'signed-out',user,pending:false,confirmed:refresh?!!user:state.confirmed});
+   if(refresh&&user)notifyConfirmed(user);
+   return true;
   }catch(error){if(attempt===generation)publish({...state,pending:false,error:accountError(error)});return false;}
   finally{settled(attempt);}
  }
  return {
   getSnapshot:()=>state,
   subscribe(fn:()=>void){listeners.add(fn);return()=>{listeners.delete(fn);};},
+  subscribeConfirmed(fn:(user:AccountUser)=>void){confirmedListeners.add(fn);return()=>{confirmedListeners.delete(fn);};},
   load,
-  invalidate(){++generation;refreshRequested=state.pending;publish({...state,user:null,status:'checking'});if(!state.pending)void load();},
+  invalidate(){++generation;try{host.invalidateConfirmed?.();}catch{/* Local storage is optional. */}refreshRequested=state.pending||!!loading;publish({...state,user:null,status:'checking',confirmed:false});if(!state.pending&&!loading)void load();},
   signIn:(email:string,password:string)=>perform(p=>p.signIn(email,password),true),
   signUp:(name:string,email:string,password:string)=>perform(p=>p.signUp(name,email,password),true),
   google:()=>state.google?perform(p=>p.google()):Promise.resolve(false),
-  signOut:()=>perform(p=>p.signOut(),true),
+  signOut:()=>perform(p=>p.signOut(),'sign-out'),
   requestReset:(email:string)=>perform(p=>p.requestReset(email)),
   reset:(token:string,password:string)=>perform(p=>p.reset(token,password)),
   verify:(email:string,code:string)=>perform(p=>p.verify(email,code),true),

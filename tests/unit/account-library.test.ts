@@ -31,7 +31,7 @@ test('sync changed account rejects a late response and never sends old data to t
 });
 test('failed or conflicting sync keeps local changes and never reports saved',async()=>{
  for(const error of [new Error('offline'),new LibrarySyncConflict()]){let applied=false;const controller=createLibrarySync({ready:()=>true,read:async()=>({document:document(),base:emptyLibrary()}),remote:async()=>({accountId:uuid(20),revision:1,document:emptyLibrary()}),save:async()=>{throw error;},apply:async()=>{applied=true;},changed:()=>{}});
- controller.account(uuid(20));await controller.sync();assert.equal(applied,false);assert.equal(controller.getSnapshot(),error instanceof LibrarySyncConflict?'conflict':'unavailable');controller.dispose();}
+ controller.account(uuid(20));await controller.sync();assert.equal(applied,false);if(error instanceof LibrarySyncConflict)assert.equal(controller.getSnapshot(),'conflict');else{assert.equal(controller.getSnapshot(),'idle');await controller.retry();assert.equal(applied,false);assert.equal(controller.getSnapshot(),'unavailable');}controller.dispose();}
 });
 test('manual retry after a conflict does not wait for automatic backoff',async()=>{
  const id=uuid(20);let attempts=0;

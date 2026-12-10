@@ -12,6 +12,15 @@ import {BOT_SEARCH_BOUNDS,botAudioMismatchFields,botOptionDurationMismatch,botSe
 import type {BotSearchSnapshot,BotsSnapshot,TelegramSessionClient} from '../telegram/session-client';
 
 export type OrderedProvider={providerRef:string;label:string};
+/** Label of the bot that delivered each song, kept next to the measurement: reordering the bots later must not relabel it. */
+const winners=new Map<number,string>();
+export const winningBotLabel=(songSeq:number):string|undefined=>winners.get(songSeq);
+function recordWinner(measurement:SongMeasurement|undefined,slot:number,provider:OrderedProvider){
+ if(!measurement)return;
+ measurement.values.winningBotSlot=slot;
+ winners.set(measurement.values.songSeq,provider.label);
+ while(winners.size>50)winners.delete(winners.keys().next().value!);
+}
 export function orderedProviders(bots:BotsSnapshot|null):OrderedProvider[] {
  const seen=new Set<string>(),usernames=new Set<string>();
  return (bots?.providers??[]).filter(p=>{const username=p.username.toLowerCase();if(!['ivkmbot','lydbot','ansmusicbot','kdmusic_bot','deezermusicbot'].includes(username)||seen.has(p.providerRef)||usernames.has(username))return false;seen.add(p.providerRef);usernames.add(username);return true;}).slice(0,5).map(p=>({providerRef:p.providerRef,label:p.label}));
@@ -74,6 +83,8 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
  const {client}=p,target={...p.target},network=p.networkCurrent,current=p.current,revision=p.revision,collection=p.collection;
  let deadline=performance.now()+SONG_SEARCH_MS;
  const ownMeasurement=!p.accept&&!p.measurement,measurement=p.measurement??(ownMeasurement?beginSongAggregate():undefined);
+ // songSeq restarts when diagnostics are reactivated: a song never inherits the label a former song left under its number.
+ if(measurement)winners.delete(measurement.values.songSeq);
  const seen=new Set<string>(),providers=p.providers.filter(provider=>{if(seen.has(provider.providerRef))return false;seen.add(provider.providerRef);return true;}).slice(0,5).map((provider,i)=>({...provider,i}));
  const health=p.accept?sessionBotHealth(client,client.botsSnapshot().scopeKey):undefined;
  const order=health?.order(providers)??providers;
@@ -101,7 +112,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
   if(p.signal.aborted)done();
  });
  const wait=async()=>{const ms=p.remoteClock?Math.max(0,p.remoteClock.settledAt+1000-Date.now()):0;if(ms)await delay(ms);};
- const batch=!!(collection||p.interruptOnTelegram);
+ const batch=!!(collection||p.interruptOnTelegram),single=!!p.accept&&!batch;
  const channelDown=(state:BotSearchSnapshot)=>
   !network()||client.botsSnapshot().revision!==revision||!state.available||state.retryBlocked||(state.retryAt??0)>Date.now()||
   (client.snapshot?.().retryAt??0)>Date.now();
@@ -133,7 +144,8 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
   return false;
  };
  const transient=(s:ReturnType<TelegramSessionClient['searchSnapshot']>)=>
-  s.error==='rate-limit'||s.delivery!=='uncertain'&&['busy','network','timeout','expired'].includes(s.error??'');
+  s.error==='rate-limit'||s.delivery!=='uncertain'&&(s.error==='busy'||s.error==='network'||
+   !single&&(s.error==='timeout'||s.error==='expired'));
  const settled=()=>{if(p.remoteClock)p.remoteClock.settledAt=Date.now();};
  const owned=(s:ReturnType<TelegramSessionClient['searchSnapshot']>,provider:string,q:string|null)=>
   !!q&&s.queryId===q&&s.providerRef===provider&&s.providerRevision===revision&&JSON.stringify(s.expectedTarget)===JSON.stringify(target);
@@ -177,6 +189,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
    const botStarted=performance.now();
    let healthOutcome:BotSearchError|'reply'|undefined;
    let selections=0,retries=0,metadataRejections=0,selectionRetried=false,reusableQuery:string|null=null,callbackBudget:number=BOT_SEARCH_BOUNDS.callbackBudgetMs;
+   let retryRow:string|undefined;
    const filteredOptions=new Set<string>(),optionKeys=new Map<string,{key:string;resumeKey?:string}>();
    const markBotTimeout=()=>{
     incompleteBot=true;
@@ -184,7 +197,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
    };
    const observeError=(error:BotSearchError,started:number)=>{
     measurement?.rejection(diagnosticError(error),elapsedMs(started));
-    if(error==='timeout'||error==='unsupported'||error==='limit'||isBotSearchLimitError(error))healthOutcome=error;
+    if(error==='timeout'||error==='unsupported'||error==='identity-changed'||error==='limit'||isBotSearchLimitError(error))healthOutcome=error;
    };
    while(selections<CANDIDATES_PER_BOT){
     const timing=beginSongTiming();
@@ -200,7 +213,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
        if(failure==='suspended'||failure==='telegram'||failure==='stopped')return {state:failure};
        if(expired){markBotTimeout();break providersLoop;}
       }
-      if(botExpired()){markBotTimeout();break;}
+      if(!retryRow&&botExpired()){markBotTimeout();break;}
       return {state:current()&&!p.signal.aborted?'unavailable':'stopped'};
      }
     }else if(!live()) {if(botExpired()){markBotTimeout();break;}return {state:'uncertain'};}
@@ -208,16 +221,18 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
     const before=client.searchSnapshot();
     if(!p.accept&&(before.pending||!before.available||before.retryBlocked||before.retryAt!==null&&before.retryAt>Date.now()||before.error==='uncertain'))return {state:'uncertain'};
     const retryTransient=async()=>{
-     if(retries++>=TRANSIENT_RETRIES_PER_BOT)return false;
+     if(retries++>=(single?1:TRANSIENT_RETRIES_PER_BOT))return false;
      await delay(250);
      return true;
     };
     let queryId:string|null=reusableQuery;
     reusableQuery=null;
+    const retryingRow=retryRow;retryRow=undefined;
     const searchStarted=performance.now();
     const reuse=!!queryId&&same(before,provider.providerRef,queryId)&&before.expiresAt!==null&&
      before.expiresAt>Date.now()&&before.rows.some(row=>row.kind==='option')&&
-     (!before.error||isBotSearchFileError(before.error));
+     (!before.error||isBotSearchFileError(before.error)||!!retryingRow&&before.delivery==='not-dispatched');
+    if(retryingRow&&(!reuse||!before.rows.some(row=>row.kind==='option'&&row.rowRef===retryingRow)))return {state:'unavailable'};
     if(!reuse){
      optionKeys.clear();
      p.status?.(`${switching?'Probando otro bot… ':''}Consultando bot ${i+1} de ${providers.length}…`);
@@ -236,7 +251,8 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
      p.progress(provider,i,queryId);await terminal;ownedCancel=undefined;settled();
     }
     const found=client.searchSnapshot();
-    if(!same(found,provider.providerRef,queryId)||!reuse&&found.error||found.delivery!=='acknowledged'||!live()){
+    if(!same(found,provider.providerRef,queryId)||!reuse&&found.error||found.delivery!=='acknowledged'&&!(retryingRow&&found.delivery==='not-dispatched')||!live()){
+     if(retryingRow)return {state:'unavailable'};
      const ownReply=owned(found,provider.providerRef,queryId);
      if(queryId&&(expired||botExpired()))observeError('timeout',searchStarted);
      else if(ownReply&&found.error)observeError(found.error,searchStarted);
@@ -254,7 +270,11 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
      const rejection=ownReply?providerRejection(found.error,found.delivery):null;
      const fileError=ownReply&&found.delivery==='acknowledged'&&isBotSearchFileError(found.error)?found.error:null;
      if(!p.accept&&(!live()||rejection!=='needs-start'&&!fileError))return {state:'uncertain'};
-     if((!queryId||ownReply&&transient(found))&&await retryTransient())continue;
+     const undispatchedSearch=found.delivery==='not-dispatched'&&(!queryId||ownReply&&transient(found));
+     const retrySearch=single?undispatchedSearch||!queryId&&found.delivery!=='uncertain':!queryId||ownReply&&transient(found);
+     if(retrySearch&&await retryTransient())continue;
+     if(single&&undispatchedSearch)return {state:'unavailable'};
+     if(single&&ownReply&&found.delivery!=='uncertain'&&found.error==='timeout')markBotTimeout();
      if(rejection)reasons.push(rejection);
      else if(fileError)reasons.push(fileError);
      else unavailable=true;
@@ -287,7 +307,8 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
      }
      return false;
     });
-    const selected=matches[0];
+    const selected=retryingRow?matches.find(({row})=>row.rowRef===retryingRow):matches[0];
+    if(retryingRow&&!selected)return {state:'unavailable'};
     if(!selected){
      if(!selections&&!filteredOptions.size){
       const absent=!reuse&&found.rows.some(botSearchReportsNoResults)&&found.rows.every(row=>row.kind==='message');
@@ -297,6 +318,12 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
      break;
     }
     const menu=selected.row.kind==='option';
+    const retrySelection=(state:BotSearchSnapshot)=>{
+     if(selectionRetried||!menu||!live()||!owned(state,provider.providerRef,queryId)||state.expiresAt===null||
+      state.expiresAt<=Date.now()||!state.rows.some(row=>row.kind==='option'&&row.rowRef===selected.row.rowRef))return false;
+     selectionRetried=true;reusableQuery=queryId;retryRow=selected.row.rowRef;
+     return true;
+    };
     if(menu&&callbackBudget<=0)break;
     const hasAlternate=matches.some(candidate=>candidate.key!==selected.key);
     waitingSince=performance.now();
@@ -308,12 +335,12 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
       if(failure==='suspended'||failure==='telegram'||failure==='stopped')return {state:failure};
       if(expired){markBotTimeout();break providersLoop;}
      }
-     if(botExpired()){markBotTimeout();break;}
+     if(botExpired()||single&&expired){markBotTimeout();break;}
      return {state:current()&&!p.signal.aborted?'unavailable':'stopped'};
     }
     const prior=client.searchSnapshot(),allowed=client.captureSearchActionCurrent();
     const retained=prior.rows.some(row=>row.rowRef===selected.row.rowRef);
-    if(!live()||!same(prior,provider.providerRef,queryId)||(!reuse&&prior.error)||prior.delivery!=='acknowledged'||!retained||!allowed()){
+    if(!live()||!same(prior,provider.providerRef,queryId)||(!reuse&&prior.error)||prior.delivery!=='acknowledged'&&!(retryingRow&&prior.delivery==='not-dispatched')||!retained||!allowed()){
      if(batch){
       const displaced=prior.queryId!==queryId||!retained;
       const failure=classifyBatchFailure(prior,false,'selection',displaced);
@@ -324,10 +351,13 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
       if(!selectionRetried&&live()){selectionRetried=true;continue;}
       reasons.push(failure);measurement?.rejection(failure);break;
      }
-     if((expired||botExpired())&&!channelDown(prior)){markBotTimeout();break;}
-     if(!p.accept)return {state:'uncertain'};
-     if(await retryTransient())continue;
-     unavailable=true;break;
+     if(single&&(expired||botExpired())){markBotTimeout();break;}
+     if(!p.accept){
+      if((expired||botExpired())&&!channelDown(prior)){markBotTimeout();break;}
+      return {state:'uncertain'};
+     }
+     if(retrySelection(prior))continue;
+     return {state:'unavailable'};
     }
     let admittedDownload=false,transferStarted:number|undefined,lastProgress=-Infinity;
     const downloadStarted=performance.now();
@@ -353,14 +383,19 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
     if(menu)callbackBudget-=Math.round((transferStarted??performance.now())-downloadStarted);
     const after=client.searchSnapshot();
     // The admitted download already validates the worker reply against its
-    // query. For a collection, received bytes only need the captured authority.
+    // query. Received bytes can outlive the lane snapshot under captured authority.
     const audioAuthorized=current()&&!p.signal.aborted&&(p.audioCurrent?.()??true);
-    if(batch&&audio&&!audioAuthorized)return {state:current()&&!p.signal.aborted?'telegram':'stopped'};
-    const received=batch&&audio&&admittedDownload&&audioAuthorized&&!!p.audioCurrent;
+    if((batch||p.audioCurrent)&&audio&&!audioAuthorized)return {state:current()&&!p.signal.aborted?batch?'telegram':'unavailable':'stopped'};
+    const received=!!p.accept&&audio&&admittedDownload&&audioAuthorized&&!!p.audioCurrent;
     const afterOwn=owned(after,provider.providerRef,queryId);
     if(admittedDownload&&!audio&&(expired||botExpired()))observeError('timeout',downloadStarted);
     else if(admittedDownload&&afterOwn&&after.error)observeError(after.error,downloadStarted);
-    if(!batch&&reuse&&afterOwn&&after.delivery==='not-dispatched'&&(after.error==='conflict'||after.error==='expired')&&!selectionRetried&&live()){
+    const undispatchedSelection=!audio&&afterOwn&&after.delivery==='not-dispatched';
+    if(single&&(!admittedDownload||undispatchedSelection&&transient(after))){
+     if(retrySelection(after))continue;
+     return {state:'unavailable'};
+    }
+    if(!batch&&!single&&reuse&&afterOwn&&after.delivery==='not-dispatched'&&(after.error==='conflict'||after.error==='expired')&&!selectionRetried&&live()){
      selectionRetried=true;continue;
     }
     if(admittedDownload&&measurement){
@@ -384,14 +419,18 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
     const rejection=!batch&&admittedDownload&&afterOwn&&
      (p.accept||after.error==='needs-start'&&live())?providerRejection(after.error,after.delivery):null;
     if(rejection){reasons.push(rejection);break;}
-    if(!batch&&!audio&&(expired||botExpired()||menu&&admittedDownload&&afterOwn&&after.error==='timeout')){
+    if(!batch&&!audio&&(expired||botExpired()||(single||menu)&&admittedDownload&&afterOwn&&after.error==='timeout')){
      if(!p.accept&&expired)return {state:'uncertain'};
      markBotTimeout();
      break;
     }
+    if(single&&undispatchedSelection){
+     if(after.error==='expired'||after.error==='conflict')reasons.push('selection-changed');
+     else reasons.push(isBotSearchFileError(after.error)?after.error:'file-invalid');
+     break;
+    }
     if(!failure&&!received&&(!admittedDownload||!live()||!same(after,provider.providerRef,queryId))){
      if(!p.accept)return {state:'uncertain'};
-     if(!batch&&(!admittedDownload||afterOwn&&transient(after)&&after.delivery!=='uncertain')&&await retryTransient())continue;
      reasons.push('file-invalid');
      break;
     }
@@ -406,7 +445,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
     const excludedAudio=!!audio&&p.excludedDigests?.has(audio.sha256);
     if(audio&&!excludedAudio){
      timing?.attach(audio);
-     if(!p.accept){timingResult='received';if(measurement)measurement.values.winningBotSlot=i;return {state:'audio',audio};}
+     if(!p.accept){timingResult='received';recordWinner(measurement,i,provider);return {state:'audio',audio};}
      let disposition:CandidateDisposition|'saved';
      // Finish the atomic local save without spending the next bot's network reserve.
      clearTimeout(timer);
@@ -415,7 +454,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
      finally{if(measurement)measurement.values.importMs+=elapsedMs(importStarted);extend(performance.now()-importStarted);}
      if(disposition==='saved'){
       timingResult='saved';health?.observe(provider.providerRef,elapsedMs(botStarted),'success');
-      if(measurement)measurement.values.winningBotSlot=i;
+      recordWinner(measurement,i,provider);
       return {state:'audio',audio};
      }
      if(disposition==='parked'||disposition==='unavailable')timingResult='uncertain';
@@ -423,13 +462,11 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
      measurement?.rejection(disposition==='retry'?'file-invalid':disposition);
      if(disposition!=='retry'){
       metadataRejections++;
-      health?.observe(provider.providerRef,elapsedMs(botStarted),'metadata-rejected');
       const field=disposition==='import-tag-mismatch'?'metadatos':'duración';
       rejectedStatus=`La opción no coincide (${field}) · probando otra…`;
      }
      reasons.push('file-invalid');
-    }else if(!batch&&p.accept&&transient(after)&&after.delivery!=='uncertain'){
-     if(await retryTransient())continue;
+    }else if(single&&transient(after)&&after.delivery!=='uncertain'){
      reasons.push('file-invalid');
      break;
     }else if(audio)reasons.push('file-invalid');
@@ -458,6 +495,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
     if(menu&&afterOwn&&after.expiresAt!==null&&after.rows.some(row=>row.kind==='option'))reusableQuery=queryId;
     }finally{timing?.finish(p.signal.aborted&&timingResult==='failed'?'cancelled':timingResult);}
    }
+   if(metadataRejections)health?.observe(provider.providerRef,elapsedMs(botStarted),'metadata-rejected');
    if(healthOutcome&&(healthOutcome!=='reply'||!metadataRejections))health?.observe(provider.providerRef,elapsedMs(botStarted),healthOutcome);
    if(collection){collection.completed.add(i);delete collection.resumeBot;}
   }

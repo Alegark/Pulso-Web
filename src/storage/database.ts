@@ -156,7 +156,7 @@ function openDatabaseInternal(revalidating:boolean,existingOnly=false): Promise<
       let db:IDBDatabase|undefined;
       try {
         db = req.result;
-        const retryLive=!revalidating||[...admissionPolicies].every(policy=>{try{return policy.revalidate?.()===true;}catch{return false;}});
+        const retryLive=!revalidating||(admissionPolicies.size>0&&[...admissionPolicies].every(policy=>{try{return policy.revalidate?.()===true;}catch{return false;}}));
         const denied=cohort!==openingCohort||!retryLive?blockedFailure():openAdmissionFailure('deliver');
         if (!pending || denied) {
           if(pending)finishFailure(denied!);

@@ -855,7 +855,7 @@ async function checkCase(browser,engine,mode,repetition,origin,bundle){
      assert.equal(trace.filter(event=>event.kind==='search'&&String(event.trackId).startsWith('album-')).length,1,'only selected song acquired');
      await rows.nth(1).locator(':scope > .album-track-main').tap();
      await page.locator('.mini-player__title').filter({hasText:albumSongs[1].trackName}).waitFor();
-     await page.locator('.mini-player').getByRole('button',{name:'Abrir reproductor desde minirreproductor'}).tap();
+     await page.locator('.mini-player').getByRole('button',{name:'Ampliar reproductor',exact:true}).tap();
      const player=page.locator('#player');
      await player.getByRole('button',{name:'Canción anterior',exact:true}).tap();
      await page.locator('.mini-player__title').filter({hasText:albumSongs[0].trackName}).waitFor({state:'attached'});
@@ -869,7 +869,7 @@ async function checkCase(browser,engine,mode,repetition,origin,bundle){
      await verifyAlbum();
      await rows.nth(0).locator(':scope > .album-track-main').tap();
      await page.locator('.mini-player__title').filter({hasText:albumSongs[0].trackName}).waitFor();
-     await page.locator('.mini-player').getByRole('button',{name:'Abrir reproductor desde minirreproductor'}).tap();
+     await page.locator('.mini-player').getByRole('button',{name:'Ampliar reproductor',exact:true}).tap();
      assert.equal(await player.getByRole('button',{name:'Siguiente canción',exact:true}).isDisabled(),false);
      await player.getByRole('button',{name:'Siguiente canción',exact:true}).tap();
      await page.locator('.mini-player__title').filter({hasText:albumSongs[1].trackName}).waitFor({state:'attached'});
@@ -886,7 +886,7 @@ async function checkCase(browser,engine,mode,repetition,origin,bundle){
      await back('Volver a búsqueda');await search('Pulso Luz');await searchAlbum.tap();await albumHeading();
      await page.locator('[aria-label="Buscador musical"] .album-tracks > li').first().locator(':scope > .album-track-main').tap();
      await page.locator('.mini-player__title').filter({hasText:albumSongs[0].trackName}).waitFor();
-     await page.locator('.mini-player').getByRole('button',{name:'Abrir reproductor desde minirreproductor'}).tap();
+     await page.locator('.mini-player').getByRole('button',{name:'Ampliar reproductor',exact:true}).tap();
      assert.equal(await player.getByRole('button',{name:'Siguiente canción',exact:true}).isDisabled(),false);
      const beforeSearchNext=trace.length;
      await player.getByRole('button',{name:'Siguiente canción',exact:true}).tap();
@@ -1525,7 +1525,7 @@ async function checkCase(browser,engine,mode,repetition,origin,bundle){
    await page.locator('.shell-nav').waitFor();
   }
   const hasMissing=mode==='missing'||mode==='stale-checkpoint';
-  const expectedSummary=hasMissing?'9 de 10 guardadas · 1 no existe':'30 de 30 guardadas';
+  const expectedSummary=hasMissing?'9 de 10 canciones guardadas · 1 no existe':'30 de 30 canciones guardadas';
   const downloadState=page.getByRole('status').filter({hasText:mode==='full'?/^Descarga (finalizada|detenida|pendiente) ·/:/^Descarga (finalizada|detenida) ·/});
   await downloadState.waitFor({state:'attached',timeout:135000});
   const reportedState=await downloadState.textContent();
@@ -1581,7 +1581,7 @@ async function checkCase(browser,engine,mode,repetition,origin,bundle){
   const playable=[tracks[0],tracks.find(row=>row.scenario===(hasMissing?'empty-next-bot':'truncated-next-bot')),tracks.at(-1)];
   receipt.playback=[];
   for(const {track} of playable){
-   const button=page.getByRole('button',{name:'Escuchar '+track.title,exact:true}).first();
+   const button=page.getByRole('button',{name:'Escuchar '+track.title}).first();
    await button.tap();
    const advancing=await page.waitForFunction(title=>{
     const audio=window.__playlistFull.audio;
@@ -1741,7 +1741,7 @@ async function checkSpeed(browser,engine,origin,bundle,mode,delayMs,backend,coun
     const progress=document.querySelector('.download-dock progress');
     if(progress?.value>state.marks.length&&state.marks.length<count-1)state.marks.push(performance.now());
     const statuses=[...document.querySelectorAll('[role="status"]')].map(node=>node.textContent);
-    const final=`Descarga finalizada · ${count} de ${count} guardadas`;
+    const final=`Descarga finalizada · ${count} de ${count} canciones guardadas`;
     if(statuses.includes(final)&&state.marks.length===count-1)state.marks.push(performance.now());
     if(statuses.some(text=>/^Descarga (finalizada|detenida) ·/.test(text)&&text!==final))state.failed=true;
    }).observe(document,{subtree:true,childList:true,characterData:true,attributes:true});
@@ -1945,7 +1945,7 @@ async function checkTurnaround(browser,engine,origin,scenario){
     if(!dock)return;
     const progress=dock.querySelector('progress')?.value??0;
     if(progress>sample.marks.length)sample.marks.push(performance.now());
-    if([...document.querySelectorAll('[role="status"]')].some(node=>node.textContent.startsWith(`Descarga finalizada · ${saved} de ${total} guardadas`))){
+    if([...document.querySelectorAll('[role="status"]')].some(node=>node.textContent.startsWith(`Descarga finalizada · ${saved} de ${total} canciones guardadas`))){
      if(sample.marks.length<total)sample.marks.push(performance.now());
      sample.summary=dock.querySelector('.download-dock__handle')?.textContent;sample.endedAt??=performance.now();
     }

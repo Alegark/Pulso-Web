@@ -208,7 +208,7 @@ try {
    if(engine==='chromium'){
     await button('Escuchar '+local.title).first().click();
     await page.waitForFunction(()=>window.fixtureAudio.some(audio=>!audio.paused&&audio.currentTime>0),null,{timeout:35000});
-    await button('Abrir reproductor desde título').click();
+    await button('Abrir reproductor').click();
     await page.waitForFunction(()=>document.querySelector('.player-surface .artwork-image')?.naturalWidth>0);
     assert.ok(await page.locator('.player-surface').getByText(appleAlbum,{exact:true}).isVisible());
    }
@@ -235,7 +235,7 @@ try {
    const existingAlbum=page.locator('.library-grid .collection-card').filter({hasText:sharedAlbum});
    await existingAlbum.waitFor();
    assert.equal(await existingAlbum.count(),1);
-   assert.ok((await existingAlbum.innerText()).includes('1 canciones'));
+   assert.ok((await existingAlbum.innerText()).includes('1 canción')&&!(await existingAlbum.innerText()).includes('1 canciones'));
    const cards=page.locator('.library-grid .collection-card:visible');
    assert.equal(await cards.count(),2);
    assert.equal(await cards.filter({hasText:/Sin álbum|Otra edición/}).count(),0);

@@ -1,0 +1,2 @@
+// Applies the last chosen theme before the first paint. IndexedDB corrects it later if it differs.
+(function(){try{var t=localStorage.getItem('pulso-theme');if(t==='light'||t==='dark'||t==='system'){var d=document.documentElement;d.setAttribute('data-theme',t);var l=t==='light'||t==='system'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches;var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',l?'#faf7f8':'#000000');}}catch(e){}})();

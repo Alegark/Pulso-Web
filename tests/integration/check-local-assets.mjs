@@ -38,7 +38,7 @@ try{
     try{await new Promise((resolve,reject)=>{const tx=db.transaction(['tracks','assets','chunks'],'readwrite');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);tx.objectStore('assets').put(asset,assetId);tx.objectStore('tracks').put({id,assetId,title:'Local propio',artist:null,album:null,duration:(bytes.length-44)/44100,favorite:false,revision:1,createdAt:'2026-11-01T00:00:00Z',manualOverrides:{}},id);if(backend==='idb')for(let i=0;i<asset.chunks;i++)tx.objectStore('chunks').put(new Uint8Array(bytes.slice(i*65536,(i+1)*65536)),[storageKey,i]);});}finally{db.close();}
    },{backend,bytes:[...bytes],sha256:expectedHash});
    await page.reload();
-   await page.getByRole('button',{name:'Escuchar Local propio',exact:true}).click();
+   await page.getByRole('button',{name:/^Escuchar Local propio(, |$)/}).click();
    await page.getByRole('status').filter({hasText:'Cola lista y pausada.'}).waitFor();
    const check=async()=>page.evaluate(async({backend,expectedHash})=>{
     const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('pulso-web-local-v1');r.onerror=()=>reject(r.error);r.onsuccess=()=>resolve(r.result);});

@@ -1,3 +1,5 @@
+import {dateOrder,isCompilationAlbumName,shortRelease,special} from "./player-artwork-provider";
+import {rankMusicChoices} from './music-search-rank';
 import type {CatalogId} from './catalog-id';
 import type {Track} from './library';
 import type {MusicSuggestion} from './music-suggestions';
@@ -122,7 +124,16 @@ export function musicSearchCatalog(query:string,local:readonly Track[],remote:re
  const rankedLocal=local.map((t,index)=>({t,index,score:score(q,t.title,t.artist,t.album)}))
   .filter(item=>item.score>0).sort((a,b)=>b.score-a.score||a.index-b.index).slice(0,MUSIC_CATALOG_LIMITS.localMatches);
  for(const {t} of rankedLocal)add('local:'+t.id,t.title,t.artist,t.album,Number.isFinite(t.duration)?t.duration:null,'local');
- for(const t of songHints.slice().sort((a,b)=>score(q,b.title,b.artist,b.album)-score(q,a.title,a.artist,a.album)))add(`itunes:${t.releaseId}:${t.disc}:${t.position}:${t.trackId}`,t.title,t.artist,t.album,t.durationMs/1000,'itunes',t.artworkUrl,t.primaryArtist,t.releaseId);
+ const rankedSongs=songHints.map((song,index)=>{
+  const released=Date.parse(song.releaseDate??"");
+  return {song,index,released:Number.isFinite(released)?released:Infinity,relevance:score(q,song.title,song.artist,song.album)};
+ }).sort((a,b)=>b.relevance-a.relevance||
+  Number(isCompilationAlbumName(a.song.album))-Number(isCompilationAlbumName(b.song.album))||
+  Number(shortRelease(a.song.album))-Number(shortRelease(b.song.album))||
+  Number(special(a.song.album))-Number(special(b.song.album))||
+  dateOrder(a.released,b.released)||
+  Number(!!a.song.compilationCopyright)-Number(!!b.song.compilationCopyright)||a.index-b.index);
+ for(const {song:t} of rankedSongs)add(`itunes:${t.releaseId}:${t.disc}:${t.position}:${t.trackId}`,t.title,t.artist,t.album,t.durationMs/1000,"itunes",t.artworkUrl,t.primaryArtist,t.releaseId);
  // Some scraped LRCLIB entries include a media label in the performer field.
  // Suppress only a corroborated duplicate with placeholder album metadata; do
  // not rewrite full credits, merge distinct versions or guess a missing artist.
@@ -163,5 +174,5 @@ export function musicSearchCatalog(query:string,local:readonly Track[],remote:re
  const artistChoices:MusicCatalogChoice[]=artists.filter(a=>relevance(q,[a.name],true)>0).map(a=>Object.freeze({id:(typeof a.id==='string'?'musicbrainz:artist:':'itunes:artist:')+a.id,kind:'artist',artistId:a.id,title:a.name,artist:null,album:null,duration:null,source:typeof a.id==='string'?'musicbrainz':'itunes'}));
  const hintKeys=new Set(hints.filter(h=>albumMatches(q,h.title,h.artist)).map(h=>JSON.stringify([musicCatalogKey(h.artist??''),musicCatalogKey(h.title)])));
  const concreteKeys=new Set(editions.filter(e=>albumMatches(q,e.title,e.artist)).map(e=>JSON.stringify([musicCatalogKey(e.artist),musicCatalogKey(e.title)])));
- return Object.freeze([...ranked,...pendingSingles,...editionChoices,...[...albums.entries()].filter(([key,value])=>value.kind==='album'&&value.editionId!==undefined?!editions.some(e=>e.id===value.editionId||typeof e.id==='string'&&e.trackCount!==1&&musicCatalogKey(e.title)===musicCatalogKey(value.title)&&musicCatalogKey(e.artist)===musicCatalogKey(value.artist??'')):!concreteKeys.has(key)&&!hintKeys.has(key)).map(([,value])=>value).sort((a,b)=>score(q,b.title,b.artist,null)-score(q,a.title,a.artist,null)),...artistChoices]);
+ return Object.freeze(rankMusicChoices(q,[...ranked,...pendingSingles,...editionChoices,...[...albums.entries()].filter(([key,value])=>value.kind==='album'&&value.editionId!==undefined?!editions.some(e=>e.id===value.editionId||typeof e.id==='string'&&e.trackCount!==1&&musicCatalogKey(e.title)===musicCatalogKey(value.title)&&musicCatalogKey(e.artist)===musicCatalogKey(value.artist??'')):!concreteKeys.has(key)&&!hintKeys.has(key)).map(([,value])=>value).sort((a,b)=>score(q,b.title,b.artist,null)-score(q,a.title,a.artist,null)),...artistChoices]));
 }

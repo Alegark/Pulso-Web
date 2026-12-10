@@ -14,10 +14,14 @@ export interface ErrorBubbleProps {
   onRetry?: () => void;
   /** Height reserved by the caller's fixed dock; excluded when inside a dialog. */
   bottomOffset?: number;
+  /** 'top' keeps the notice clear of a full-screen player's controls. */
+  placement?: 'bottom' | 'top';
+  /** Tapping the message also closes it. */
+  dismissOnTap?: boolean;
 }
 
-/** Controlled feedback: no timers, automatic retries, focus changes or logging. */
-export function ErrorBubble({notice,busy=false,onDismiss,onRetry,bottomOffset=0}:ErrorBubbleProps) {
+/** Controlled feedback: no automatic retries, focus changes or logging; closing on a timer belongs to the caller. */
+export function ErrorBubble({notice,busy=false,onDismiss,onRetry,bottomOffset=0,dismissOnTap=false,placement='bottom'}:ErrorBubbleProps) {
   const id=useId();
   const host=useRef<HTMLElement>(null);
   useLayoutEffect(()=>{
@@ -31,9 +35,9 @@ export function ErrorBubble({notice,busy=false,onDismiss,onRetry,bottomOffset=0}
     measure();viewport?.addEventListener('resize',measure);viewport?.addEventListener('scroll',measure);window.addEventListener('resize',measure);
     return()=>{viewport?.removeEventListener('resize',measure);viewport?.removeEventListener('scroll',measure);window.removeEventListener('resize',measure);};
   },[bottomOffset]);
-  return <aside ref={host} className="error-bubble-host" aria-label="Avisos de error">
+  return <aside ref={host} className={placement==='top'?'error-bubble-host error-bubble-host--top':'error-bubble-host'} aria-label="Avisos de error">
     <div role="alert" aria-atomic="true">
-      {notice&&<div id={id} className="error-bubble__message"><strong>{notice.title}</strong><p>{notice.message}</p></div>}
+      {notice&&<div id={id} className="error-bubble__message" onClick={dismissOnTap?onDismiss:undefined}><strong>{notice.title}</strong><p>{notice.message}</p></div>}
     </div>
     {notice&&<div className="error-bubble__actions">
       {onRetry&&<button type="button" aria-describedby={id} disabled={busy} onClick={onRetry}>{busy?'Reintentando…':'Reintentar'}</button>}

@@ -14,7 +14,7 @@ test('automatic exact title and performer matching retains live/remix and punctu
 });
 test('equal compatible options retain their bot order; unknown or foreign-version audio never matches',()=>{
  assert.equal(matchingSongRows([option('A Song (Live) – An Artist'),option('A Song (Live) - An Artist')],target).length,2);
- assert.equal(matchingSongRows([audio('A Song'),audio('A Song (Live)',null),audio('A Song (Live)','An Artist',130)],target).length,0);
+ assert.equal(matchingSongRows([audio('A Song'),audio('A Song (Live)',null),audio('A Song (Live)','An Artist',140)],target).length,0);
  assert.equal(matchingSongRows([audio()],{...target,artist:null}).length,0);
  assert.equal(matchingSongRows([audio()],target).length,1);
 });
@@ -53,9 +53,9 @@ test('pending selections coalesce across catalog IDs only for same full recordin
  assert.equal(samePendingSong({...base,album:'Record Live'},{...base,album:'Record Studio'}),false);
 });
 
-test('duration metadata disagreement up to five seconds retains exact identity and larger gaps fail closed',()=>{
- for(const delta of [-5,-4,-3,0,3,4,5])assert.equal(matchingSongRows([audio(target.title,target.artist,target.durationSeconds!+delta)],target).length,1);
- for(const delta of [-6,6])assert.equal(matchingSongRows([audio(target.title,target.artist,target.durationSeconds!+delta)],target).length,0);
+test('duration metadata disagreement up to fifteen seconds retains exact identity and larger gaps fail closed',()=>{
+ for(const delta of [-15,-6,0,6,15])assert.equal(matchingSongRows([audio(target.title,target.artist,target.durationSeconds!+delta)],target).length,1);
+ for(const delta of [-16,16])assert.equal(matchingSongRows([audio(target.title,target.artist,target.durationSeconds!+delta)],target).length,0);
  assert.equal(matchingSongRows([audio('A Song (Live Remix)',target.artist,124),audio(target.title,'Other Artist',124),audio(target.title,null,124)],target).length,0);
  const closer=audio(target.title,target.artist,124),farther=audio(target.title,target.artist,125);assert.deepEqual(matchingSongRows([farther,closer],target),[closer,farther]);
 });

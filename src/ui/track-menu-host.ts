@@ -8,4 +8,5 @@ export interface TrackMenuHost {
  onQueueNext: (trackId: string) => void; onQueueLater: (trackId: string) => void;
  onOpenRemoval: (trackId: string, opener: HTMLButtonElement) => void;
  onPlayTracks: (trackIds: readonly string[], shuffle?: boolean, startIndex?: number, collectionSlots?: readonly CollectionSlot[]) => void; onTogglePlayPause: () => void;
+ onShuffleCollection: (trackIds: readonly string[], collectionSlots?: readonly CollectionSlot[]) => void;
 }

@@ -1,0 +1,9 @@
+.pulso-logo{display:block;width:96px;height:96px;max-width:100%}
+.pulso-logo img{display:block;width:100%;height:100%}
+.pulso-logo__light{display:none!important}
+html[data-theme="light"] .pulso-logo__light{display:block!important}
+html[data-theme="light"] .pulso-logo__dark{display:none}
+@media (prefers-color-scheme:light){
+ html[data-theme="system"] .pulso-logo__light{display:block!important}
+ html[data-theme="system"] .pulso-logo__dark{display:none}
+}

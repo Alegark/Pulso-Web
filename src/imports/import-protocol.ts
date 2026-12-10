@@ -1,6 +1,6 @@
 import {emptyImportTiming,parseImportTiming,type ImportTiming} from '../diagnostics/download-timing';
 import {copyAccountCatalog} from '../accounts/library-document.mjs';
-import {recordingTitleCandidate} from '../library/recording-title';
+import {recordingTitleEvidenceMatches} from '../library/recording-title';
 import type {ExpectedAudioMetadata} from './expected-audio-metadata';
 export type {ExpectedAudioMetadata} from './expected-audio-metadata';
 import {copyLocalAlbumMetadata} from '../library/album-metadata';
@@ -76,7 +76,7 @@ export function copyWorkerRequest(value:unknown):ImportRequest|RecoveryRequest|n
   r.parkedOperationIds=ids;
  }
  try{if(!integer(fileSize?.call(r.file),1,100*1024*1024)||typeof fileName?.call(r.file)!=='string')return null;}catch{return null;}
- if(r.expected!==undefined){const e=optionalRecord(r.expected,['sha256','title','artist'],['recordingTitle','album','durationSeconds']);if(!e||!text(e.sha256,64,64)||! /^[a-f0-9]{64}$/.test(e.sha256)||!text(e.title,300,1)||e.artist!==null&&!text(e.artist,300,1))return null;const duration=e.durationSeconds;if(Object.hasOwn(e,'durationSeconds')&&(typeof duration!=='number'||!Number.isFinite(duration)||duration<=0||duration>86400))return null;if((Object.hasOwn(e,'recordingTitle')||Object.hasOwn(e,'album'))&&(!text(e.recordingTitle,300,1)||!e.recordingTitle.trim()||!text(e.album,300,1)||!e.album.trim()||typeof duration!=='number'||!recordingTitleCandidate(e.recordingTitle,e.title,e.album,duration)))return null;r.expected=e;}
+ if(r.expected!==undefined){const e=optionalRecord(r.expected,['sha256','title','artist'],['recordingTitle','album','durationSeconds']);if(!e||!text(e.sha256,64,64)||! /^[a-f0-9]{64}$/.test(e.sha256)||!text(e.title,300,1)||e.artist!==null&&!text(e.artist,300,1))return null;const duration=e.durationSeconds;if(Object.hasOwn(e,'durationSeconds')&&(typeof duration!=='number'||!Number.isFinite(duration)||duration<=0||duration>86400))return null;if((Object.hasOwn(e,'recordingTitle')||Object.hasOwn(e,'album'))&&(!text(e.recordingTitle,300,1)||!e.recordingTitle.trim()||!text(e.album,300,1)||!e.album.trim()||typeof duration!=='number'||!recordingTitleEvidenceMatches(e.recordingTitle,e.title,e.album,duration)))return null;r.expected=e;}
  return r as ImportRequest;
  }
  const r=plain(h,['version','type','operationId','requestId','revision','action']);return r&&r.type==='recover'&&uuid(r.requestId)&&integer(r.revision,1)&&member(r.action,['resume','discard'])?r as RecoveryRequest:null;

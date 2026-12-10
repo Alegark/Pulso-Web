@@ -12,14 +12,14 @@ test('missing corroboration and distinct versions stay separate; close records g
  const out=musicSearchCatalog('flores',[],[row(1,'Flores','Own Artist','Single',160),row(2,'Flores','Song, Own Artist','Record',160),row(3,'Flores (Live)','Video • Own Artist','null',164),row(4,'Flores','Song, Own Artist','null',200),row(5,'Flores','Video • Another Artist','null',160)]);
  // Historical expectation omitting row 4 is intentionally replaced: the earlier
  // 40-second duration gap is insufficient evidence that it duplicates row 1.
- assert.deepEqual(out.filter(r=>r.kind==='track').map(r=>r.id),['lrclib:1','lrclib:2','lrclib:3','lrclib:4','lrclib:5']);
+ assert.deepEqual(out.filter(r=>r.kind==='track').map(r=>r.id),['lrclib:1','lrclib:2','lrclib:4','lrclib:5','lrclib:3']);
  const distant=musicSearchCatalog('flores',[],[row(1,'Flores','Own Artist','Single',160),row(4,'Flores','Song, Own Artist','null',200)]);
  assert.equal(distant.filter(r=>r.kind==='track').length,2);
 });
 test('same punctuation-normalized title and full performer group only within five seconds; versions stay distinct',()=>{
  const result=musicSearchCatalog('hello',[],[row(1),row(2,'HELLO','own artist','Compilation',199),row(3,'Hello','Own Artist','Deluxe',204),row(4,'Hello (Live)'),row(5,'Hello (Remix)'),row(6,'Hello','Another performer')]);
  assert.equal(result.filter(r=>r.kind==='track').length,4);
- assert.deepEqual(result.map(r=>r.id),['lrclib:1','lrclib:4','lrclib:5','lrclib:6']);
+ assert.deepEqual(result.map(r=>r.id),['lrclib:1','lrclib:6','lrclib:4','lrclib:5']);
  assert.equal(result.some(r=>r.kind==='album'),false);
  const punctuated=musicSearchCatalog('sangre',[],[row(7,'SANGRE !','Nsqk','album',200),row(8,'SANGRE!','Nsqk','álbum',200)]);
  assert.deepEqual(punctuated.filter(r=>r.kind==='track').map(r=>r.id),['lrclib:7']);
@@ -117,7 +117,7 @@ test('presentation keys normalize Unicode quotes/dashes and spacing, not words o
 });
 test('artist-only queries retain songs and albums from declared performer metadata',()=>{
  const local={id:'owned',title:'Hello',artist:'Own Artist',album:'Album',duration:200} as Track;
- assert.deepEqual(musicSearchCatalog('Own Artist',[local],[]).map(r=>r.kind),['track','album']);
+ assert.deepEqual(musicSearchCatalog('Own Artist',[local],[]).map(r=>r.kind),['album','track']);
  const result=musicSearchCatalog('hello',[],[row(1)]);assert.equal(result[0].artist,'Own Artist');assert.equal(result.some(r=>(r.kind as string)==='artist'),false);
 });
 test('albums appear only for matching album names and group by title plus performer',()=>{
@@ -163,10 +163,10 @@ test('a title identical to the performer remains searchable',()=>{
 
 test('canonical artist and edition identities remain distinct from song choices',()=>{
  const result=musicSearchCatalog('luna',[],[row(1,'Luna','Full Artist Credit')],[{id:42,title:'Luna',artist:'Album Credit',trackCount:3,releaseDate:null}],[{id:42,name:'Luna'}]);
- assert.deepEqual(result.map(item=>item.id),['lrclib:1','itunes:album:42','itunes:artist:42']);
+ assert.deepEqual(result.map(item=>item.id),['itunes:artist:42','itunes:album:42','lrclib:1']);
  const album=result.find(item=>item.kind==='album');const artist=result.find(item=>item.kind==='artist');
  assert.equal(album?.kind==='album'&&album.editionId,42);assert.equal(artist?.kind==='artist'&&artist.artistId,42);
- assert.equal(result[0].artist,'Full Artist Credit');
+ assert.equal(result.find(item=>item.kind==='track')?.artist,'Full Artist Credit');
 });
 
 test('concrete editions suppress only the same inferred full credit and preserve distinct IDs',()=>{
@@ -193,8 +193,8 @@ test('song-batch album candidates retain edition identity for title and title pl
  const hints=[{id:401,title:'Noche',artist:'Ejemplo'},{id:402,title:'Ejemplo',artist:'Otro'}];
  for(const query of ['Noche Ejemplo','Ejemplo, NÓCHE']){
   const out=musicSearchCatalog(query,[],tracks,editions,artists,hints);
-  assert.deepEqual(out.map(x=>x.id),['lrclib:101','lrclib:104','itunes:album:201','itunes:album:401','itunes:artist:302']);
-  assert.equal(out[0].album,'Nóche');assert.equal(out[1].title,'Noche (Live)');
+  assert.deepEqual(out.map(x=>x.id),['itunes:artist:302','itunes:album:201','itunes:album:401','lrclib:101','lrclib:104']);
+  assert.equal(out[3].album,'Nóche');assert.equal(out[4].title,'Noche (Live)');
  }
  assert.equal(tracks[0].albumName,'Nóche');assert.equal(editions[0].id,201);
  });
@@ -204,7 +204,7 @@ test('song-batch album candidates retain edition identity for title and title pl
  const artists=[{id:7,name:'Nsqk'},{id:8,name:'Nsqk Mosca'}];
  for(const query of ['Nsqk mosca','mosca nsqk']){
   const out=musicSearchCatalog(query,[],tracks,editions,artists);
-  assert.deepEqual(out.map(x=>x.id),['lrclib:1','itunes:album:5','itunes:artist:8']);
+  assert.deepEqual(out.map(x=>x.id),['itunes:artist:8','itunes:album:5','lrclib:1']);
  }
  const artist=musicSearchCatalog('Nsqk',[],tracks,editions,artists);
  assert.ok(artist.some(x=>x.id==='lrclib:2'));assert.ok(artist.some(x=>x.id==='itunes:album:6'));

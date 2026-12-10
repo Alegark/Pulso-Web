@@ -39,8 +39,8 @@ export interface MusicSearchPanelProps {
  current:()=>boolean;
 }
 const kindLabels={track:'Canción',album:'Álbum',artist:'Artista'} as const;
-const correlationLabels={reply:'Respuesta a la consulta; identidad musical sin confirmar.',recent:'Mensaje reciente; la proximidad temporal no confirma su identidad ni que responda a la consulta.',unknown:'Relación con la consulta desconocida.'};
-const matchLabels={compatible:'Metadatos compatibles; identidad musical sin confirmar.',conflict:'Conflicto: los metadatos no coinciden con la consulta.',unknown:'Coincidencia musical desconocida.'};
+const correlationLabels={reply:'Es la respuesta a tu búsqueda.',recent:'Mensaje reciente del bot; puede que no sea la respuesta a tu búsqueda.',unknown:'No se sabe si responde a tu búsqueda.'};
+const matchLabels={compatible:'Los datos parecen coincidir con tu búsqueda.',conflict:'Los datos no coinciden con tu búsqueda.',unknown:'No se sabe si coincide con tu búsqueda.'};
 
 function SearchTrackRow({row,props,choose}:{row:MusicSearchSuggestionRow;props:MusicSearchPanelProps;choose:(row:MusicSearchSuggestionRow,opener:HTMLButtonElement)=>void}){
  const [menuSignal,openMenu]=React.useReducer(n=>n+1,0);
@@ -49,7 +49,7 @@ function SearchTrackRow({row,props,choose}:{row:MusicSearchSuggestionRow;props:M
  const playing=!!trackId&&!!props.playingTrackIds?.has(trackId),localAvailable=!!trackId&&!!props.localAvailableTrackIds?.has(trackId);
  return <li className="catalog-track-row" {...longPress}>
   <button type="button" className="collection-track-main" data-suggestion-id={row.id} data-catalog-kind="track" aria-pressed={(props.suggestionFeedback?.id??props.selectedSuggestionId)===row.id} onClick={event=>choose(row,event.currentTarget)}>
-   <span className="catalog-art-wrap"><CatalogArtwork className="catalog-art catalog-art--track" url={row.artworkUrl} trackId={trackId} fallback="♪"/>{playing&&<PlaybackIndicator variant="overlay"/>}</span>
+   <span className="catalog-art-wrap"><CatalogArtwork className="catalog-art catalog-art--track" url={row.artworkUrl} trackId={trackId} fallback={props.suggestionsPending&&!row.artworkUrl?null:"♪"}/>{playing&&<PlaybackIndicator variant="overlay"/>}</span>
    <span className="catalog-row-copy"><strong title={row.title} className={playing?'catalog-track-playing':undefined}><bdi dir="auto">{row.title}</bdi></strong><span className="catalog-row-meta">Canción{row.subtitle&&<> · <bdi dir="auto">{row.subtitle}</bdi></>}</span></span>
   </button>
   <TrackActionsMenu title={row.title} artist={row.subtitle??undefined} active={props.resultsVisible&&props.current()} openSignal={menuSignal}>
@@ -77,21 +77,21 @@ export function MusicSearchPanel(props:MusicSearchPanelProps){
  const provider=props.primaryProvider;
  const ready=props.canSearch&&props.sessionReady&&(props.hasSupportedProvider??!!provider?.supported)&&!props.searchPending;
  const choose=(row:MusicSearchSuggestionRow,opener:HTMLButtonElement)=>{if(active())props.onChooseSuggestion(row.id,opener);};
- const showAll=()=>{if(active()&&props.query.trim()){props.onSearch();setFilter('all');}};
+ const shortcutFilter=React.useRef(false);
+ const showAll=()=>{if(active()&&props.query.trim()){props.onSearch();if(!shortcutFilter.current)setFilter('all');shortcutFilter.current=false;}};
+ const chooseDiscovery=(kind:'track'|'album'|'artist')=>{if(!active())return;shortcutFilter.current=true;setFilter(kind);setEditing(true);input.current?.focus();};
  const resetQuery=(keepEditing:boolean)=>{
   if(!active())return;
-  props.onQueryChange('');setFilter('all');setEditing(keepEditing);
+  props.onQueryChange('');setFilter('all');shortcutFilter.current=false;setEditing(keepEditing);
   if(keepEditing)input.current?.focus({preventScroll:true});
   else {input.current?.blur();heading.current?.focus({preventScroll:true});}
  };
- // Only order the presentation. IDs, membership, matching and source priority
- // still belong to the controller; preserve relative order within each kind.
- const rank=(row:MusicSearchSuggestionRow)=>row.title.trim().localeCompare(props.query.trim(),'es',{sensitivity:'base'})===0?-1:({artist:0,album:1,track:2} as const)[row.kind];
- const rows=props.suggestions.filter(row=>filter==='all'||row.kind===filter).map((row,index)=>({row,index})).sort((a,b)=>rank(a.row)-rank(b.row)||a.index-b.index).map(item=>item.row);
+ // The order comes from rankMusicChoices; the panel only applies the category filter.
+ const rows=props.suggestions.filter(row=>filter==='all'||row.kind===filter);
  const card=(row:MusicSearchSuggestionRow)=><button type="button"
   data-suggestion-id={row.id} data-catalog-kind={row.kind}
   aria-pressed={(props.suggestionFeedback?.id??props.selectedSuggestionId)===row.id} onClick={event=>choose(row,event.currentTarget)}>
-  <CatalogArtwork className={`catalog-art catalog-art--${row.kind}`} url={row.artworkUrl} trackId={row.trackId} fallback={row.kind==='artist'?Array.from(row.title.trim())[0]?.toLocaleUpperCase('es')??'♪':row.kind==='album'?'◉':'♪'}/>
+  <CatalogArtwork className={`catalog-art catalog-art--${row.kind}`} url={row.artworkUrl} trackId={row.trackId} fallback={row.kind==='artist'?Array.from(row.title.trim())[0]?.toLocaleUpperCase('es')??'♪':props.suggestionsPending&&!row.artworkUrl?null:row.kind==='album'?'◉':'♪'}/>
   <span className="catalog-row-copy"><strong title={row.title}><bdi dir="auto">{row.title}</bdi></strong>
   <span className="catalog-row-meta">{kindLabels[row.kind]}{row.subtitle&&<> · <bdi dir="auto">{row.subtitle}</bdi></>}</span></span><span className="catalog-chevron" aria-hidden="true">›</span>
   {row.trackId&&props.playingTrackIds?.has(row.trackId)&&<PlaybackIndicator/>}
@@ -118,7 +118,7 @@ export function MusicSearchPanel(props:MusicSearchPanelProps){
   {props.suggestionsError&&<p role="alert">{props.suggestionsError}</p>}
   {props.onRetrySuggestions&&props.suggestionsError&&props.query.trim().length>=3&&<button type="button" disabled={props.suggestionsPending||props.searchPending}
    onClick={()=>{if(active()&&!props.suggestionsPending&&!props.searchPending)props.onRetrySuggestions?.();}}>{props.suggestionsError?'Reintentar sugerencias':'Actualizar sugerencias'}</button>}
-  {!props.query.trim()&&<div className="catalog-discovery"><h3>Explora tu música</h3><p>Busca una canción, un álbum o un artista para empezar.</p><div><span>♪ <b>Canciones</b></span><span>◉ <b>Álbumes</b></span><span>◎ <b>Artistas</b></span></div></div>}
+  {!props.query.trim()&&<div className="catalog-discovery"><h3>Explora tu música</h3><p>Busca una canción, un álbum o un artista para empezar.</p><div>{([['track','♪','Canciones'],['album','◉','Álbumes'],['artist','◎','Artistas']] as const).map(([kind,icon,label])=><button type="button" key={kind} aria-pressed={filter===kind} onClick={()=>chooseDiscovery(kind)}>{icon} <b>{label}</b></button>)}</div></div>}
   {!!props.query.trim()&&<section className="music-search-catalog" aria-labelledby={`${id}-catalog-heading`} aria-busy={props.suggestionsPending}>
    <h3 className="catalog-result-heading" id={`${id}-catalog-heading`}>Resultados para «{props.query}»</h3>
    <div className="music-search-actions" role="group" aria-label="Tipo de resultado">
@@ -146,7 +146,7 @@ export function MusicSearchPanel(props:MusicSearchPanelProps){
    {props.results.length>0&&!props.automaticSelection&&<><h3>Respuesta del bot</h3><p>Si hay varias opciones, elige la versión correcta: se descargará y reproducirá una única copia en Pulso. Límite por canción: {formatStorageMB(AUDIO_FILE_MAX_BYTES)}; no hace falta exportar a Archivos.</p>
     <ul className="music-search-results">{props.results.map(row=><li key={row.id} data-result-id={row.id}>
      <strong><bdi dir="auto">{row.title}</bdi></strong>{row.subtitle&&<p><bdi dir="auto">{row.subtitle}</bdi></p>}
-     <p>{row.kind==='audio'?'Referencia de audio; disponibilidad sin verificar.':row.kind==='option'?'Botón del bot: se pulsa sólo al elegir esta opción.':'Mensaje del bot.'}</p>
+     <p>{row.kind==='audio'?'Audio del bot; aún no se ha comprobado que se pueda descargar.':row.kind==='option'?'Opción del bot: solo se usa si la eliges.':'Mensaje del bot.'}</p>
      <p>{correlationLabels[row.correlation]}</p><p>{matchLabels[row.match]}</p>
      <button type="button" aria-pressed={props.selectedResultId===row.id} disabled={props.searchPending||row.kind==='message'}
       onClick={()=>{if(active()&&!props.searchPending)props.onSelectResult(row.id);}}>{row.kind==='audio'?'Escuchar esta versión':'Elegir esta versión'}</button>
