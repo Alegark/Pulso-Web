@@ -39,3 +39,16 @@
 - YouTube conserva su vínculo solo en `settings` locales (sin detección por contenido desde otro dispositivo): fuera del alcance pedido.
 - El hueco de Buscar queda vacío en modo `local` (la búsqueda vive en el panel de Telegram, bloqueado).
 - Aceptación física en iPhone: NO EJECUTADA.
+
+## Publicación de v91
+
+Workers Free (USD 0) sirve [v91](https://pulso-web.pruebassoftware.workers.dev/releases/3158d61f01db8343.html) (entrada `/releases/3158d61f01db8343.html`), código `56ff8ef`, deployment `86d12da8-7077-408c-903f-4d9f959301e1`, versión `4aff90bc-75e7-4bca-8a31-c48d43959dac` (95), tráfico 100 %. Publicada con `scripts/publish-cloudflare.mjs` (preflight, freeze, publish y verify) sobre la base v90 (manifiesto SHA-256 `1c704841073e36b59480247013e1df28ae7bdc59833e7c572dd8e4e4582ac1a6`).
+
+- **Batería local:** la completa pasó sobre `d55a7aa` (1.393 unitarias, 91/91 Cloudflare, 10/10 Python; 16/16 casos de navegador en Chromium y 16/16 en WebKit). Sobre `56ff8ef` (solo cambió el build de las páginas de fixtures y su prueba) se repitió `npm run check` (1.393/1.393, 91/91, 10/10), `typecheck:tests`, `build`, `tests/integration/check-v91-build.mjs` (bundle inicial 298,8 KB, 64 rutas en la lista de precaché, 29 chunks diferidos) y `test:browser` + `test:browser:run`: 16/16 en Chromium y 16/16 en WebKit.
+- **Comparación con v90 por módulo:** sin módulos con casos fallidos; no hizo falta repetir ninguno sobre `63f2eb1`. Sin regresiones.
+- **Cloudflare por MCP:** módulo de 342.643 bytes, SHA-256 `fa126590e7a9fdac64c2349fa80125e28ecd3ba668b18918d639f4bd4ecfab65` (idéntico a v90); 14 bindings y 15 reglas (`run_worker_first`) conservados, sin `serve_directly`, sin cambios de infraestructura; runtime, settings, nombres de secretos y bindings coinciden con lo esperado.
+- **Cloudflare por HTTPS:** `latest.json` apunta a la entrada nueva; raíz 307/200 con `pulso-release` `3158d61f01db8343`; 83 rutas estáticas por bytes/SHA, `sw.js` de 60.018 bytes (SHA-256 `d8f99e975a892b30ae1bb8fb07dd328f3b14e5663c4ae34375a06bb915cc3433`); CSP y clave Turnstile coherentes con el binding; 401 anónimo en perfil, biblioteca y playlist de YouTube. Freeze: 86 archivos, 14 inmutables de v90 retirados (1.929.704 bytes) por la política de retención. `publish` y `verify` pasaron a la primera.
+- **Chromium contra la web publicada** (1280×800 y 390×844, contexto limpio, sin el perfil de prueba): meta nuevo y 0 errores de consola o de página. «Configuración abre» no se pudo comprobar: sin sesión solo se ve la pantalla de acceso; queda para la prueba autenticada.
+- **Manifiesto promovido:** 16.623 bytes, SHA-256 `1cb6a8607dc2aa4b66b520ca6e167c57be385ce426c796080b58ea558832933f`; recibos en `.local/test-evidence/publish-v91/` (fuera de Git).
+- **Prueba autenticada con Telegram real: la ejecuta el orquestador.**
+- **iPhone: NO EJECUTADA** (las 16 pruebas físicas A1–E1 siguen PENDIENTES; P0-W permanece abierto).

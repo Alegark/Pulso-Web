@@ -1,12 +1,12 @@
 # Pendientes abiertos · 2026-11-29
 
-## Estado tras v90
+## Estado tras v91
 
-Publicada v90 (`/releases/8c05826f38c2198d.html`), rama `fix/v90-mejoras`: portadas de canciones de Spotify, orden de Buscar, tocar una canción sin descargar de una playlist ahora la reproduce, plural del dock, bot que entregó cada canción y caché negativa de Spotify.
+Publicada v91 (`/releases/3158d61f01db8343.html`), rama `fix/v91-mejoras`: rendimiento (menos renders, lecturas por favorito y carga inicial diferida), modo local sin sesión tras 7 días sin red, playlists de Spotify sin duplicados, cabecera común de álbum y playlist, lista continua, Reproducir durante la comprobación y acciones encoladas durante las descargas.
 
-Hallazgos bajos abiertos: los de v83 (a) un rechazo de `searchBot` en el propio cliente con estado anterior `acknowledged` pasa a Deezer sin contactar a KDMusic, y (b) un `expired` con acuse en la descarga puede volver a consultar a KDMusic; ninguno se reverificó en v90. WebKit emite de forma intermitente errores de página `Cannot load blob … access control checks` en la matriz de navegador (también sobre la base); en la batería de v90 pasó 16/16 en ambos motores. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador.
+Hallazgos bajos abiertos: los de v83 (a) un rechazo de `searchBot` en el propio cliente con estado anterior `acknowledged` pasa a Deezer sin contactar a KDMusic, y (b) un `expired` con acuse en la descarga puede volver a consultar a KDMusic; ninguno se reverificó. WebKit emite de forma intermitente errores de página `Cannot load blob … access control checks` en la matriz de navegador; en la batería de v91 pasó 16/16 en ambos motores. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador.
 
-Quedan para v91 y v92: rendimiento, cabecera única y lista continua, botones durante las descargas, modo sin conexión de más de 7 días y playlists duplicadas. Las 16 pruebas físicas de iPhone (A1–E1) siguen **PENDIENTES / NO EJECUTADAS**.
+Pendientes: el SHA-256 del service worker por selección (decisión de T38; requiere aprobación del propietario) y los arneses de shell `check-functional-shell` y `check-shell-layout-focus`, rotos desde antes por selectores viejos. La prueba autenticada con Telegram real de v91 la ejecuta el orquestador, y «Configuración abre» en la web publicada se cubre ahí. Las 16 pruebas físicas de iPhone (A1–E1) siguen **PENDIENTES / NO EJECUTADAS**.
 
 ### Antecedentes de v76
 
