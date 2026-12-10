@@ -76,7 +76,7 @@ export function createAccountController(host:AccountHost){
  async function perform(action:(p:AccountProvider)=>Promise<void>,refresh:boolean|'sign-out'=false):Promise<boolean>{
   if(state.pending||!['signed-in','signed-out','local'].includes(state.status))return false;
   const attempt=++generation;pendingAttempt=attempt;publish({...state,pending:true,error:null});
-  try{if(!provider){const config=await host.config();if(attempt!==generation)return false;if(!config.enabled){confirmed(null);publish({status:'disabled',pending:false,confirmed:false,google:false,user:null,error:null});return false;}publish({...state,google:config.google,turnstileSiteKey:config.turnstileSiteKey});provider=await host.provider();if(attempt!==generation)return false;}await action(provider);if(attempt!==generation)return false;if(refresh==='sign-out'){try{host.localOwner?.clear();}catch{/* Local record only. */}}let user=state.user;
+  try{if(!provider){const config=await host.config();if(attempt!==generation)return false;if(!config.enabled){confirmed(null);publish({status:'disabled',pending:false,confirmed:false,google:false,user:null,error:null});return false;}publish({...state,google:config.google,turnstileSiteKey:config.turnstileSiteKey});provider=await host.provider();if(attempt!==generation)return false;}await action(provider);if(refresh==='sign-out'){try{host.localOwner?.clear();}catch{/* Local record only. */}}if(attempt!==generation)return false;let user=state.user;
    if(refresh){try{user=await provider.session();}catch(error){if(refresh!=='sign-out')throw error;user=null;}}
    if(attempt!==generation)return false;
    if(refresh)confirmed(user);
@@ -101,8 +101,8 @@ export function createAccountController(host:AccountHost){
    if(state.pending)return false;
    const attempt=++generation;pendingAttempt=attempt;publish({...state,pending:true,error:null});
    try{try{provider??=await host.provider();await Promise.race([provider.signOut(),new Promise<void>((_,no)=>setTimeout(()=>no(Error('timeout')),5000))]);}catch{/* Offline or expired: the local record goes anyway. */}
-    if(attempt!==generation)return false;
     try{host.localOwner?.clear();}catch{/* Local record only. */}
+    if(attempt!==generation)return false;
     confirmed(null);publish({...state,status:'signed-out',user:null,pending:false,confirmed:false,error:null});return true;
    }finally{settled(attempt);}
   },

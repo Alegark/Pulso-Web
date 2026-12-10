@@ -123,7 +123,7 @@ export async function importSpotifyPlaylist(data:SpotifyPlaylist,accountId:strin
      let best=0;
      for(const list of ownedLists){
       const common=list.entries.filter(entry=>trackIds.has(entry.trackId)).length;
-      if(common>best&&common>=entries.length*SPOTIFY_SAME_LIST_RATIO){best=common;match=list;}
+      if(common>best&&common>=Math.max(entries.length,list.entries.length)*SPOTIFY_SAME_LIST_RATIO){best=common;match=list;}
      }
     }
     const summary={reused,repeated,omitted,limited:data.limited,complete:data.complete};

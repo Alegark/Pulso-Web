@@ -1,3 +1,5 @@
+/* Must be in the initial CSS: hides the app before the deferred setup chunk loads. */
+.pulso-app[data-setup-pending="true"]{visibility:hidden}
 .home-view,
 .mini-player {
   color: var(--text, inherit);

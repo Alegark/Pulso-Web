@@ -63,3 +63,15 @@ test('T59 D2 Importar copia crea una segunda lista solo si se pide',async()=>{
   assert.equal(rows.settings.some(s=>JSON.stringify(s.key)===JSON.stringify(['spotify-playlist',1,ACCOUNT,LIST])),false,'la copia no roba el origen');
  }finally{db.restore();}
 });
+test('T58 R2 D2 una lista de 50 que contiene la de 10 no es la misma y Actualizar no la recorta',async()=>{
+ const {rows,list}=seeded(50,false),db=installDatabase(rows);
+ try{
+  const small={name:'Otra lista',tracks:[...Array.from({length:9},(_,i)=>row(i+1)),row(99)],omitted:0,limited:false,complete:true};
+  const r=await importSpotifyPlaylist(small,ACCOUNT,()=>true,{listId:LIST});
+  assert.notEqual(r.existing,true);assert.notEqual(r.playlist.id,list.id);
+  const u=await importSpotifyPlaylist(small,ACCOUNT,()=>true,{listId:'M'.repeat(22),mode:'update'});
+  assert.notEqual(u.playlist.id,list.id);
+  const stored=rows.playlists.find(p=>(p.value as {id:string}).id===list.id)!.value as {entries:unknown[];revision:number};
+  assert.equal(stored.entries.length,50);assert.equal(stored.revision,1);
+ }finally{db.restore();}
+});

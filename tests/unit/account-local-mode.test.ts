@@ -60,3 +60,19 @@ test('T59 D1 una revocacion confirmada por el servidor (cerrar sesion con red) t
  const p=profile({id:A.id});let session:AccountUser|null=A;
  const c=p.page(provider(async()=>session,async()=>{session=null;}));await c.load();assert.equal(await c.signOut(),true);assert.equal(p.owner.read(),null);
 });
+test('T58 R2 invalidate() durante el cierre de sesion no deja vivo local-owner (con y sin modo local)',async()=>{
+ for(const offline of [false,true]){
+  const p=profile({id:A.id});await p.page(provider(async()=>A)).load();assert.equal(p.owner.read()?.id,A.id);
+  let c=p.page(provider(async()=>A));
+  if(offline){p.advance(8*DAY);c=p.page(provider(down),down);}
+  await c.load();
+  let release=()=>{};const gate=new Promise<void>(r=>{release=r;});
+  const closing=p.page(provider(async()=>A,async()=>{await gate;}),async()=>({enabled:true,google:false}));
+  const target=offline?c:closing;
+  if(!offline){await target.load();}
+  const pending=target.signOut();
+  if(offline){/* el proveedor fallido ya termina rapido: invalida antes de que se resuelva */}
+  target.invalidate();release();await pending;
+  assert.equal(p.owner.read(),null,offline?'modo local':'con red');
+ }
+});

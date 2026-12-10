@@ -8,3 +8,9 @@ test('insertion presentations are capped and removable',()=>{
  assert.equal(map.has('intent-135'),false);assert.equal(map.has('intent-136'),true);assert.equal(map.has('intent-199'),true);
  map.delete('intent-199');assert.equal(map.size,63);assert.equal(map.get('intent-199'),undefined);
 });
+test('T58 R2 P6 la presentacion no se borra en failed porque puede llegar uncertain despues',async()=>{
+ const {endsInsertionPresentation}=await import('../../src/playback/insertion-presentations');
+ assert.equal(endsInsertionPresentation('failed'),false);
+ for(const phase of ['inserted','cancelled','uncertain'])assert.equal(endsInsertionPresentation(phase),true);
+ for(const phase of ['queued','preparing','settling'])assert.equal(endsInsertionPresentation(phase),false);
+});

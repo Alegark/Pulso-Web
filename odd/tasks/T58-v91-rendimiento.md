@@ -49,3 +49,20 @@
 
 - `TelegramQrLogin` se carga con `TelegramPanel` (que ahora es un chunk diferido); no se edita `TelegramPanel.tsx` para no pisar el trabajo de v90-A.
 - Cifras de bundle: JS 281,8 KB + CSS ~16 KB gzip en head, frente a JS 368,8 KB + CSS 19,9 KB en la base.
+
+## Segunda ronda (parte A): base `057f9f9` → head
+
+Hallazgos de la revisión independiente de la v91. Cada prueba falla en `057f9f9` y pasa en head.
+
+| # | Hallazgo | Corrección | Prueba |
+|---|----------|-----------|--------|
+| 1 | ALTO: D2 comparaba en un solo sentido; «Actualizar» recortaba una lista de 50 con una de 10 | Similitud en ambos sentidos: `common >= 0,9 * max(origen, lista)`; sin origen guardado `update` exige lo mismo | `tests/unit/spotify-import.test.ts` |
+| 2 | Parpadeo al arrancar: la regla `data-setup-pending` solo estaba en el chunk diferido | Regla movida a `shell.css` (CSS inicial) | `check-v91-build.mjs` (regla en el CSS inicial) |
+| 3 | Un `import()` fallido desmontaba toda la app | `Deferred` (límite de error + `Suspense`, hueco vacío) en cada carga diferida; precarga de todos los chunks en reposo | `tests/unit/deferred-boundary.test.tsx` |
+| 4 | Modo `local`: álbum vacío sin «Volver»; pendientes sin efecto | Álbumes con edición se abren desde `main` como lista local (descargadas reproducibles, «Volver»); álbumes guardados (solo metadatos, requieren Telegram) se ocultan en `local`; filas pendientes desactivadas. `AlbumPageController` no se modifica: `metadataOnly` solo lista nombres y no reproduce | `check-v92-offline-expired.mjs` (Chromium y WebKit) |
+| 5 | Cierre de sesión con `invalidate()` concurrente dejaba `local-owner` | Se borra al resolver `signOut`, antes de comprobar la generación | `tests/unit/account-local-mode.test.ts` |
+| 6 | P6: la presentación se borraba en `failed` y luego llegaba `uncertain` | Se borra en `inserted`, `cancelled` y `uncertain`; `failed` queda acotada por el tope de 64 | `tests/unit/insertion-presentations.test.ts` |
+| 7 | `local` sin forma de reintentar | El aviso único incluye «Reintentar» (repite la comprobación de sesión) | `check-v92-offline-expired.mjs` |
+| 8 | Caso `existing` prometía búsqueda de álbumes que no se lanzaba | Se omite ese texto cuando la playlist ya existe | revisión de texto (`SpotifyPlaylistImport.tsx`) |
+
+Resultado en head: `npm run check` 1376 unitarias, 91 servidor y 10 Python en verde; `typecheck:tests`, `build` y `git diff --check` en verde; `check-v92-offline-expired`, `check-v91-render-offline` y `check-v91-build` en verde (Chromium y WebKit). Paquete inicial 297,2 KB gzip (límite 300).

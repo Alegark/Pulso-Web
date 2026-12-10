@@ -18,7 +18,8 @@ const audio=wav(40);
 const FILLERS=0;
 const fixture={
  audio:[...audio],
- tracks:[0,1].map(index=>({id:randomUUID(),assetId:randomUUID(),accountId,title:`T59 Pista ${index+1}`,artist:'Prueba sintética',album:'Álbum T58',duration:40,favorite:false,revision:1,createdAt:`2026-12-01T00:00:0${index}.000Z`,manualOverrides:{},audioFingerprint:{algorithm:'sha256',sha256:createHash('sha256').update(audio).digest('hex'),bytes:audio.length}})),
+ tracks:[0,1].map(index=>({id:randomUUID(),assetId:randomUUID(),accountId,title:`T59 Pista ${index+1}`,artist:'Prueba sintética',album:'Álbum T58',catalogChoice:{source:'itunes',id:`itunes:900:1:${index+1}:${10+index}`,title:`T59 Pista ${index+1}`,artist:'Prueba sintética',album:'Álbum T58',duration:40},duration:40,favorite:false,revision:1,createdAt:`2026-12-01T00:00:0${index}.000Z`,manualOverrides:{},audioFingerprint:{algorithm:'sha256',sha256:createHash('sha256').update(audio).digest('hex'),bytes:audio.length}})),
+ pending:{id:randomUUID(),assetId:null,accountId,title:'T59 Pendiente',artist:'Prueba sintética',album:'Álbum T58',catalogChoice:{source:'itunes',id:'itunes:900:1:3:12',title:'T59 Pendiente',artist:'Prueba sintética',album:'Álbum T58',duration:40},duration:40,favorite:false,revision:1,createdAt:'2026-12-01T00:00:09.000Z',manualOverrides:{}},
  fillers:Array.from({length:FILLERS},(_,i)=>({id:randomUUID(),assetId:null,accountId,title:`Relleno ${i}`,artist:`Artista ${i%40}`,album:`Disco ${i%60}`,duration:0,favorite:false,revision:1,createdAt:`2026-11-${String(1+i%28).padStart(2,'0')}T00:${String(i%60).padStart(2,'0')}:00.000Z`,manualOverrides:{}})),
 };
 let server,dist,browser;
@@ -40,10 +41,11 @@ async function seed(page){
    try{
     const bytes=new Uint8Array(fixture.audio);
     const assets=fixture.tracks.map(track=>({id:track.assetId,storageKey:crypto.randomUUID(),namespace:'local',backend:'idb',bytes:bytes.length,sha256:track.audioFingerprint.sha256,mime:'audio/wav',chunks:Math.ceil(bytes.length/65536),chunkSize:65536,state:'complete',revision:1,retention:'kept'}));
-    const entries=fixture.tracks.map((track,index)=>({id:`t59-entry-${index}`,trackId:track.id}));
+    const entries=[...fixture.tracks,fixture.pending].map((track,index)=>({id:`t59-entry-${index}`,trackId:track.id}));
     await new Promise((resolve,reject)=>{
      const tx=database.transaction(['assets','chunks','tracks','playlists','settings'],'readwrite');
      fixture.tracks.forEach((track,index)=>{const asset=assets[index];tx.objectStore('assets').put(asset,asset.id);tx.objectStore('tracks').put(track,track.id);for(let offset=0;offset<bytes.length;offset+=65536)tx.objectStore('chunks').put(bytes.slice(offset,offset+65536),[asset.storageKey,offset/65536]);});
+     tx.objectStore('tracks').put(fixture.pending,fixture.pending.id);
      for(const track of fixture.fillers)tx.objectStore('tracks').put(track,track.id);
      tx.objectStore('playlists').put({id:'t59-list',name:'T59 lista',revision:1,accountId,entries},'t59-list');
      tx.objectStore('settings').put({version:1,entries,currentEntryId:entries[0].id,position:0,repeat:'one',shuffleOrder:null},'library-playback');
@@ -121,9 +123,21 @@ async function runEngine(engine,launcher,origin){
   await page.getByRole('button',{name:'Playlists',exact:true}).click();
   await page.locator('.library-grid').getByRole('button',{name:/^T59 lista\b/}).click();
   await page.locator('.tracks>li').first().waitFor();
+  // Una fila sin copia no hace nada en modo local: su boton esta desactivado.
+  assert.equal(await page.getByRole('button',{name:/^Escuchar T59 Pendiente(, |$)/}).isDisabled(),true,'pendiente desactivada');
   await page.getByRole('button',{name:/^Escuchar T59 Pista 1(, |$)/}).click();
   await page.waitForFunction(()=>{const a=[...document.querySelectorAll('audio')][0];return a&&!a.paused&&a.currentTime>0.5;},undefined,{timeout:30000});
   await page.evaluate(()=>document.querySelector('audio').pause());
+  // Un album con edicion abre su vista con Volver, con las descargadas reproducibles y la pendiente desactivada.
+  await page.getByRole('button',{name:'Volver a Biblioteca'}).first().click();
+  await page.getByRole('button',{name:'Álbumes',exact:true}).click();
+  await page.locator('.library-grid').getByRole('button',{name:/^Álbum T58\b/}).click();
+  await page.getByRole('button',{name:'Volver a Biblioteca'}).first().waitFor();
+  await page.getByRole('button',{name:/^Escuchar T59 Pista 2(, |$)/}).waitFor();
+  assert.equal(await page.getByRole('button',{name:/^Escuchar T59 Pista 2(, |$)/}).isDisabled(),false,'descargada reproducible');
+  const pendingAlbum=page.getByRole('button',{name:/^Escuchar T59 Pendiente(, |$)/});
+  if(await pendingAlbum.count())assert.equal(await pendingAlbum.first().isDisabled(),true,'pendiente desactivada en el album');
+  await page.getByRole('button',{name:'Volver a Biblioteca'}).first().click();
   await page.reload();await page.locator('.shell-nav').waitFor();
   await page.getByRole('button',{name:'Configuración',exact:true}).click();
   await page.getByRole('heading',{name:'Configuración',level:2}).waitFor();
@@ -146,7 +160,10 @@ async function runEngine(engine,launcher,origin){
 
   // Vuelve una sesion valida.
   stage='session-back';
-  await mode('online',0);await page.reload();
+  // «Reintentar» repite la comprobacion sin recargar: con el servidor ya disponible el aviso desaparece.
+  await mode('online',0);await page.locator('.local-mode-notice').getByRole('button',{name:'Reintentar'}).click();
+  await page.waitForFunction(()=>!document.querySelector('.local-mode-notice'),undefined,{timeout:30000});
+  await page.reload();
   await page.waitForFunction(()=>!document.querySelector('.local-mode-notice')&&!!document.querySelector('.shell-nav'),undefined,{timeout:30000});
   report.cases.push({engine,case:'D1-session-back',status:'PASS'});
   // Once the session is back the app probes the network; WebKit reports the requests this harness blocks (iTunes, catalog, releases) as page errors.

@@ -20,6 +20,8 @@ try{
  const production=build(false),sw=readFileSync(resolve(production,'sw.js'),'utf8');
  const size=initialBundle(production);report.initialKB=+(size.total/1024).toFixed(1);report.initialJsKB=+(size.js/1024).toFixed(1);
  assert.ok(size.total<=300*1024,`initial bundle ${report.initialKB} KB gzip exceeds 300 KB`);
+ const initialCss=size.files.filter(f=>f.url.endsWith('.css')).map(f=>readFileSync(resolve(production,f.url.slice(1)),'utf8')).join('\n');
+ assert.ok(/\.pulso-app\[data-setup-pending=(["']?)true\1\]\{visibility:hidden\}/.test(initialCss),'the data-setup-pending rule must be in the initial CSS');
  for(const page of ['pilot.html','samples.html']){
   assert.equal(existsSync(resolve(production,page)),false,`${page} must not be built without PULSO_FIXTURE_PAGES`);
   assert.equal(sw.includes(`/${page}`),false,`${page} must not be precached`);
