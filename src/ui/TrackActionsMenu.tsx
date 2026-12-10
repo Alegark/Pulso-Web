@@ -114,11 +114,11 @@ export function TrackActionsMenu({title,artist,label=`Opciones de ${title}`,clos
  </>;
 }
 
-export function TrackPlaylistAction({playlists,trackId,enabled,onAdd}:{playlists:readonly Playlist[];trackId:string;enabled:boolean;onAdd:(list:Playlist)=>void}){
+export function TrackPlaylistAction({playlists,trackId,enabled,onAdd,pending}:{playlists:readonly Playlist[];trackId:string;enabled:boolean;onAdd:(list:Playlist)=>void;pending?:(playlistId:string)=>boolean}){
  const [target,setTarget]=useState('');
  const list=playlists.find(playlist=>playlist.id===target);
  return <details className="track-actions-playlist"><summary>Añadir a una playlist</summary>
   <label>Playlist de destino<select value={list?.id??''} onChange={event=>setTarget(event.target.value)}><option value="">Elige una playlist</option>{playlists.map(playlist=><option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}</select></label>
-  <button disabled={!enabled||!list||list.entries.some(entry=>entry.trackId===trackId)} onClick={()=>{if(list)onAdd(list);}}>Añadir a playlist</button>
+  <button disabled={!enabled||!list||list.entries.some(entry=>entry.trackId===trackId)||!!list&&!!pending?.(list.id)} aria-busy={list&&pending?.(list.id)||undefined} onClick={()=>{if(list)onAdd(list);}}>Añadir a playlist</button>
  </details>;
 }

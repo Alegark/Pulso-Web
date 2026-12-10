@@ -27,7 +27,7 @@ import './ui/settings-layout.css';
 import {prepareAccountLibrary,readAccountLibrary,readAccountLibraryRevisionFrom,applyAccountLibrary,attachRestoredAccountTrack} from './accounts/library-local';
 import {createLibrarySync,accountLibraryRequest,librarySyncMessage,type LibrarySyncReason} from './accounts/library-sync';
 import {requestLibraryDownload,requestLibraryTrackReview} from './library/library-download';
-import {TrackActionsMenu,TrackPlaylistAction,trackActionOpener} from './ui/TrackActionsMenu';
+import {TrackActionsMenu,trackActionOpener} from './ui/TrackActionsMenu';
 import {AccountAccess} from './ui/AccountAccess';
 import {AccountRequired} from './ui/AccountRequired';
 import {MobileInstallNotice} from './ui/MobileInstallNotice';
@@ -75,12 +75,12 @@ import type {CopyPanelOperation,CopyPanelDiagnostic} from './ui/LocalCopiesContr
 import {groupArtists,groupAlbums,selectGroup,orderAlbumRows} from './library/groups';
 import {sharedArtworkKey} from './library/artwork-identity';
 import {resolveLocalAlbumMetadata} from './library/album-metadata';
-import {AlbumMetadataInfo} from './ui/AlbumMetadataInfo';
 import {LocalCopyRemovalController} from './ui/LocalCopyRemovalController';
 import {scanCopyRemovalStartup,type CopyRemovalStartup,type CopyRemovalHost} from './ui/local-copy-removal-state';
 import {MetadataRescanController} from './ui/MetadataRescanController';
-import {LibraryPagination,useLibraryPage} from './ui/LibraryPagination';
-import {LIBRARY_PAGE_SIZE} from './library/pagination';
+import {ProgressiveList,type RowsController} from './ui/ProgressiveRows';
+import {LibraryTrackRow,type LibraryRowApi} from './ui/LibraryTrackRow';
+import {OrganizationIntentQueue,type OrganizationIntent} from './library/organization-intents';
 import {HomeView} from './ui/HomeView';
 import {CollectionHeader} from './ui/CollectionHeader';
 import {BackButton} from './ui/BackButton';
@@ -121,8 +121,6 @@ import {PlaybackNotice,createQueueFailureNotice,visiblePlaybackNotice} from './u
 import {emptyCollectionText,songCount} from './library/plural';
 import {isInstalledApp,surfaceWording} from './ui/app-wording';
 import {chooseShuffleStart,collectionSignature,createContinuousCollectionController,isCollectionCurrent,isCollectionPlaying,planInitialCollectionQueue,type CollectionMarker,type CollectionSlot} from './playback/continuous-collection';
-import {PlaybackIndicator} from './ui/PlaybackIndicator';
-import {useLongPress} from './ui/useLongPress';
 
 // Settings panels and importers load on demand; the service worker precaches every chunk for offline use.
 const SpotifyPlaylistImport=React.lazy(()=>import('./ui/SpotifyPlaylistImport').then(m=>({default:m.SpotifyPlaylistImport})));
@@ -140,11 +138,9 @@ const DownloadNotificationSettings=React.lazy(()=>import('./ui/DownloadNotificat
 const loadSpotifyImport=()=>import('./playlists/spotify-import').then(m=>m.importSpotifyPlaylist);
 const loadYoutubeImport=()=>import('./playlists/youtube-import').then(m=>m.importYoutubePlaylist);
 
-function LongPressTrackRow({children,pending}:{children:(signal:number)=>React.ReactNode;pending:boolean}) {
- const [signal,setSignal]=React.useState(0);
- const handlers=useLongPress({onLongPress:()=>setSignal(value=>value+1)});
- return <li {...handlers} data-track-pending={pending||undefined}>{children(signal)}</li>;
-}
+const NO_MOVES:readonly [boolean,boolean]=[false,false];
+// Cover prefetch ranks by position: only the first rows are prioritized, however long the list grows.
+const PRIORITY_ROWS=60;
 
 import {telegramBlockReason} from './telegram/admission';
 // Temporary auth uses MemoryStorage and never reconciles or changes library data.
@@ -344,6 +340,39 @@ const queue=(...args:Parameters<typeof queueWork>)=>replaceQueue(...args);
 const importRecoveryPending=(parked?:ReadonlySet<string>)=>[...unverifiedImportResponses()].some(id=>!parked?.has(id))||operations.some(job=>!terminal(job)&&!parked?.has(job.operationId))||importProblems.some(issue=>!issue.retained);
 let botImportActive:object|null=null;
 const importsBlocked=(parked?:ReadonlySet<string>)=>!!botImportActive||databaseState!=='ready'||importRecoveryPending(parked)||metadataRescanBlocked||sourceReview.hasReservation();
+/**
+ * Favorites, playlist additions and the theme wait here while a bot download is saving a song, then
+ * replay in order through act() with the revision that is current at that moment.
+ */
+const organizationIntents=new OrganizationIntentQueue();
+organizationIntents.subscribe(()=>emit());
+const organizationContext=()=>`${activeAccount??''}:${accountEpoch}:${scopeId}:${control.proof}`;
+// Only the bot import may be the reason: copy removal, doubtful recovery and an unsafe queue keep controls disabled.
+const organizeQueueable=()=>owner&&!busy&&!!botImportActive&&databaseState==='ready'&&!importRecoveryPending()&&!metadataRescanBlocked&&!sourceReview.hasReservation()&&!copyRemovalPending&&!collectionBlocked()&&!queueForeignBlocked();
+async function applyOrganizationIntent(intent:OrganizationIntent,current:()=>boolean){
+ if(intent.kind==='favorite'){const track=tracks.find(t=>t.id===intent.trackId);if(track&&track.favorite!==intent.value)await editTrack(track.id,track.revision,{favorite:intent.value},current);return;}
+ if(intent.kind==='playlist-add'){const list=playlists.find(l=>l.id===intent.playlistId);if(list&&tracks.some(t=>t.id===intent.trackId)&&!list.entries.some(e=>e.trackId===intent.trackId))await changePlaylist(list.id,list.revision,{type:'add',trackId:intent.trackId},current);return;}
+ await writeRecord('settings','theme',intent.value);
+}
+function drainOrganizationIntents(){
+ const context=organizationContext();
+ organizationIntents.bind(context);
+ if(!organizationIntents.size||!owner||busy||copyRemovalBlocked()||queueForeignBlocked())return;
+ void organizationIntents.drain(context,async intent=>{
+  let ran=false;
+  await act(async current=>{ran=true;await applyOrganizationIntent(intent,current);});
+  return ran;
+ });
+}
+/** Runs the action now, or remembers its final state while a download is saving. */
+function organize(intent:OrganizationIntent,direct:()=>unknown){
+ if(organizationIntents.size>0||organizeQueueable()){
+  if(!owner||busy)return;
+  organizationIntents.enqueue(organizationContext(),intent);
+  return;
+ }
+ void direct();
+}
 let collectionGate:string|null=null;
 let prefetchPausedBySettings=false;
 const collectionBlocked=()=>collectionGate===removalScopeKey();
@@ -1411,7 +1440,7 @@ function accountBoundary(){
  artworkAccountBoundary(next,accountStatus);
  if(next===activeAccount)return;
  continuousCollection.clear();pendingCollectionContext=null;queueFailure.clear();
- const previous=activeAccount,key=playbackCheckpointKey();accountEpoch++;activeAccount=next;libraryLoadedFor=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();operations=[];
+ const previous=activeAccount,key=playbackCheckpointKey();accountEpoch++;organizationIntents.cancel();activeAccount=next;libraryLoadedFor=null;if(previous){status='';startupStatus='';}librarySync.account(next);preparedLibraryAccount=null;lastLibrarySyncSignature='';savedArtists=[];savedArtistRevision++;savedAlbums=[];savedAlbumRevision++;songAliases=new Map();tracks=[];playlists=[];addedTrackIds=new Set();availability=new Map();operations=[];
  if(previous){
   accountQueue=snapshot();accountQueueOwner=previous;transferPlayIntent=null;playbackContinuation=null;cancelSelectedSongIntent();queueInsertions.cancelAll('user');control.cancelTransfer();audio.pause();player.suspend();player.setQueue([]);clearMediaSession();
   syncImportTransportBlock();
@@ -1777,18 +1806,9 @@ function App(){
  React.useEffect(()=>{if(groupKey&&!activeGroup)setGroupKey('');},[groupKey,activeGroup]);
  const visible=React.useMemo(()=>{const ids=activeGroup?new Set(activeGroup.trackIds):null;const rows=baseRows.filter(({track:t})=>(!ids||ids.has(t.id))&&matchesShellTrack(t,views[destination],availability));return groupMode==='albums'&&activeGroup&&!activeGroup.unknown?orderAlbumRows(rows):rows;},[baseRows,activeGroup,views,destination,groupMode,availability]);
  const viewScope=React.useMemo(()=>JSON.stringify([page,views[destination]]),[page,views,destination]);
- // Reconcile both namespaces on every data update, including while Inicio is open.
- const routeTotals=React.useMemo(()=>{function routeSelection(route:'buscar'|'biblioteca'){
-  const v=views[route],list=route==='biblioteca'?playlists.find(l=>l.id===v.listId):undefined;
-  const rows=list?list.entries.flatMap(e=>{const t=trackIndex.get(e.trackId);return t?[t]:[];}):v.favorites?tracks.filter(t=>t.favorite):libraryTracks;
-  const gs=v.groupMode==='artists'?groupArtists(rows):v.groupMode==='albums'?(route==='biblioteca'&&!list&&!v.favorites?looseLibraryAlbums:groupAlbums(rows)):[];
-  const g=selectGroup(gs,v.groupKey),ids=g?new Set(g.trackIds):null;
-  return rows.filter(t=>(!ids||ids.has(t.id))&&matchesShellTrack(t,v,availability)).length;
- }
- return {biblioteca:routeSelection('biblioteca'),buscar:routeSelection('buscar')};},[views,playlists,libraryTracks,trackIndex,tracks,availability,looseLibraryAlbums]);
- const libraryPagination=useLibraryPage(routeTotals.biblioteca,JSON.stringify(views.biblioteca));
- const searchPagination=useLibraryPage(routeTotals.buscar,JSON.stringify(views.buscar));
- const pagination=destination==='buscar'?searchPagination:libraryPagination;
+ // The list grows inside ProgressiveList, so rendering more rows never re-renders the whole app.
+ const rowsController=React.useRef<RowsController|null>(null);
+ const pagination={get limit(){return rowsController.current?.limit??0;},reveal:(count:number)=>{rowsController.current?.reveal(count);render();}};
  const playableCollection=React.useMemo(()=>visible.filter(({track})=>trackAvailability(track,availability)==='available'),[visible,availability]);
  const collectionSlots:CollectionSlot[]=visible.map(({key,track})=>({kind:'library-track',slotKey:key,trackId:track.id,title:track.title,artist:track.artist}));
  const omittedCopies=visible.length-playableCollection.length;
@@ -1830,7 +1850,7 @@ function App(){
   if(shuffle&&!player.shuffleOrder)player.setShuffle(true);
   transferPlayIntent=null;if(startupStatus.startsWith('Cola lista y pausada.')){startupStatus='Cola preparada.';emit();}void player.play();
  }
- const pageRows=visible.slice(pagination.start,pagination.end);
+ const leadRows=React.useMemo(()=>visible.slice(0,PRIORITY_ROWS),[visible]);
  const preloadAlbums=React.useMemo(()=>libraryAlbums.slice(0,24),[libraryAlbums]);
  const artworkPreloadKeys=(ids:readonly string[])=>ids.flatMap(id=>{
   const shared=artworkKeys.get(id),url=catalogCovers.get(id),catalog=url?catalogArtworkKey(url):null;
@@ -1846,7 +1866,7 @@ function App(){
   const catalog=url?catalogArtworkKey(url):null;
   return [...artworkPreloadKeys(albumCoverTracks(group.saved?group.coverTrackIds:group.trackIds).slice(0,1)),...(key?['provider:'+key]:[]),...(catalog?[catalog]:[])];
  });
- const preloadKeys=page==='biblioteca'&&libraryDetail?[...new Set(artworkPreloadKeys(pageRows.map(({track})=>track.id)))].slice(0,64):[...new Set([...albumPreloadKeys.slice(0,32),...playlistPreloadKeys.slice(0,32)])];
+ const preloadKeys=page==='biblioteca'&&libraryDetail?[...new Set(artworkPreloadKeys(leadRows.map(({track})=>track.id)))].slice(0,64):[...new Set([...albumPreloadKeys.slice(0,32),...playlistPreloadKeys.slice(0,32)])];
  const preloadSignature=JSON.stringify(preloadKeys);
  React.useEffect(()=>{
   if((page!=='inicio'&&page!=='biblioteca')||settingsOpen||!account.user?.id)return;
@@ -1866,8 +1886,8 @@ function App(){
  },[tracks,trackIndex,libraryAlbums,artworkKeys,catalogCovers,playlists,playlistPrefetchIds,libraryTracks]);
  const prefetchPrioritySignature=React.useMemo(()=>JSON.stringify([
   visiblePrefetchCards.flatMap(card=>{const key=prefetchCardKey(card);return key?[key]:[];}),
-  [...new Set([...(libraryDetail?visible.slice(pagination.start,pagination.end).map(row=>row.track.id):[]),...playlistPrefetchIds])],
- ]),[visiblePrefetchCards,libraryDetail,visible,pagination.start,pagination.end,playlistPrefetchIds]);
+  [...new Set([...(libraryDetail?leadRows.map(row=>row.track.id):[]),...playlistPrefetchIds])],
+ ]),[visiblePrefetchCards,libraryDetail,leadRows,playlistPrefetchIds]);
  React.useEffect(()=>{
   if(!account.user?.id||account.status!=='signed-in'||databaseState!=='ready')return;
   const [cards,rows]=JSON.parse(prefetchPrioritySignature) as [string[],string[]];
@@ -1883,13 +1903,16 @@ function App(){
   return()=>{albumCoordinator.listeners.delete(resume);};
  },[account.user?.id,account.status,databaseState,libraryLoadedFor,busy,botImportActive,librarySyncState,artworkCache,settingsOpen,collectionGate]);
  const filteredPlaylist=!!query||!!groupKey||favorites||present||groupMode!=='tracks';
- type MoveFocus={viewScope:string;page:number;scope:number;proof:string;source:HTMLButtonElement;entryId:string;delta:-1|1;listId:string;revision:number;entries:Playlist['entries'];verified:boolean};
+ type MoveFocus={viewScope:string;scope:number;proof:string;source:HTMLButtonElement;entryId:string;delta:-1|1;listId:string;revision:number;entries:Playlist['entries'];verified:boolean};
  const moveFocus=React.useRef<MoveFocus|null>(null);
- type FavoriteIntent={source:HTMLButtonElement;viewScope:string;page:number;scope:number;proof:string;trackId:string;revision:number;keys:string[];index:number;verified:boolean};
+ type FavoriteIntent={source:HTMLButtonElement;viewScope:string;scope:number;proof:string;trackId:string;revision:number;keys:string[];index:number;verified:boolean};
  const favoriteFocus=React.useRef<FavoriteIntent|null>(null),favoriteButtons=React.useRef(new Map<string,HTMLButtonElement>());
  async function toggleFavorite(track:Track,key:string,source:HTMLButtonElement){
-  if(!mutationCurrent()||!owner||busy||copyRemovalBlocked())return;
-  const intent:FavoriteIntent={source,viewScope,page:pagination.page,scope:scopeId,proof:control.proof,trackId:track.id,revision:track.revision+1,keys:visible.filter(row=>row.track.id!==track.id).map(row=>row.key),index:visible.slice(0,visible.findIndex(row=>row.key===key)).filter(row=>row.track.id!==track.id).length,verified:false};
+  if(!mutationCurrent()||!owner||busy)return;
+  const wanted=!(organizationIntents.pendingFavorite(track.id)??track.favorite);
+  if(organizationIntents.size>0||organizeQueueable()){organize({kind:'favorite',trackId:track.id,value:wanted},()=>undefined);return;}
+  if(copyRemovalBlocked())return;
+  const intent:FavoriteIntent={source,viewScope,scope:scopeId,proof:control.proof,trackId:track.id,revision:track.revision+1,keys:visible.filter(row=>row.track.id!==track.id).map(row=>row.key),index:visible.slice(0,visible.findIndex(row=>row.key===key)).filter(row=>row.track.id!==track.id).length,verified:false};
   favoriteFocus.current=favorites&&track.favorite&&document.activeElement===source?intent:null;
   await viewAct(current=>editTrack(track.id,track.revision,{favorite:!track.favorite},current),()=>{
    const current=tracks.find(t=>t.id===track.id);
@@ -1900,13 +1923,12 @@ function App(){
  React.useLayoutEffect(()=>{
   const intent=favoriteFocus.current;if(!intent)return;
   if(intent.viewScope!==viewScope||intent.scope!==scopeId||intent.proof!==control.proof||!owner||busy||!document.hasFocus()||
-   (pagination.page!==intent.page&&pagination.page!==Math.max(0,Math.ceil(visible.length/LIBRARY_PAGE_SIZE)-1))||
    (document.activeElement!==intent.source&&(intent.source.isConnected||document.activeElement!==document.body))){favoriteFocus.current=null;return;}
   if(!intent.verified)return;
   const current=tracks.find(t=>t.id===intent.trackId);
   if(!current||current.favorite||current.revision!==intent.revision||visible.length!==intent.keys.length||visible.some((row,i)=>row.key!==intent.keys[i])){favoriteFocus.current=null;return;}
-  const targetIndex=Math.min(intent.index,visible.length-1),destination=Math.max(0,Math.floor(targetIndex/LIBRARY_PAGE_SIZE));
-  if(destination!==pagination.page){intent.page=destination;pagination.onPage(destination);return;}
+  const targetIndex=Math.min(intent.index,visible.length-1);
+  if(targetIndex>=pagination.limit){pagination.reveal(targetIndex+1);return;}
   favoriteFocus.current=null;
   const nextFavorite=favoriteButtons.current.get(visible[targetIndex]?.key);(nextFavorite?trackActionOpener(nextFavorite):routeHeading.current)?.focus();
  });
@@ -1923,15 +1945,14 @@ function App(){
  },[]);
  React.useLayoutEffect(()=>{
   const intent=moveFocus.current;if(!intent)return;
-  if(intent.viewScope!==viewScope||intent.page!==pagination.page||intent.scope!==scopeId||intent.proof!==control.proof||!owner||busy||!document.hasFocus()||
+  if(intent.viewScope!==viewScope||intent.scope!==scopeId||intent.proof!==control.proof||!owner||busy||!document.hasFocus()||
    (document.activeElement!==intent.source&&(intent.source.isConnected||document.activeElement!==document.body))){moveFocus.current=null;return;}
   if(!intent.verified)return;
   const current=playlists.find(list=>list.id===intent.listId);
   if(!current||current.revision!==intent.revision||current.entries.length!==intent.entries.length||current.entries.some((entry,i)=>entry.id!==intent.entries[i].id||entry.trackId!==intent.entries[i].trackId)){moveFocus.current=null;return;}
   // Missing track records are omitted from visible rows, so absolute playlist indices cannot select a page.
   const index=visible.findIndex(row=>row.key===intent.entryId);if(index<0){moveFocus.current=null;return;}
-  const destination=Math.floor(index/LIBRARY_PAGE_SIZE);
-  if(destination!==pagination.page){intent.page=destination;pagination.onPage(destination);return;}
+  if(index>=pagination.limit){pagination.reveal(index+1);return;}
   moveFocus.current=null;
   const movedButton=moveButtons.current.get(`${intent.delta}:${intent.entryId}`);if(movedButton)(movedButton.closest('dialog')?.open?movedButton:trackActionOpener(movedButton)).focus();
  });
@@ -1941,7 +1962,7 @@ function App(){
   const index=selected.entries.findIndex(entry=>entry.id===entryId),destination=index+delta;
   if(index<0||destination<0||destination>=selected.entries.length)return;
   const entries=[...selected.entries];[entries[index],entries[destination]]=[entries[destination],entries[index]];
-  const intent:MoveFocus={viewScope,page:pagination.page,scope:scopeId,proof:control.proof,source,entryId,delta,listId:selected.id,revision:selected.revision+1,entries,verified:false};
+  const intent:MoveFocus={viewScope,scope:scopeId,proof:control.proof,source,entryId,delta,listId:selected.id,revision:selected.revision+1,entries,verified:false};
   moveFocus.current=document.activeElement===source?intent:null;
   await viewAct(current=>changePlaylist(selected.id,selected.revision,{type:'move',entryId,delta},current),()=>{
    if(moveFocus.current!==intent)return;
@@ -1976,6 +1997,25 @@ function App(){
  for(const source of protectedCopies?.retainedSources??[])if(source.asset)queuedAssetIds.add(source.asset.id);
  const pendingTrackIds=new Set((protectedCopies?.pending??[]).flatMap(p=>p.trackIds));
  const canOrganize=owner&&!busy&&!copyRemovalBlocked()&&!queueForeignBlocked();
+ // Favorites, playlist additions and the theme only wait (never fail) while a bot download is saving.
+ const canQueueOrganize=canOrganize||organizeQueueable();
+ React.useEffect(()=>{drainOrganizationIntents();});
+ const moveAdjacentAt=(index:number,delta:-1|1)=>{const row=visible[index],neighbor=visible[index+delta];if(!row||!selected)return false;if(row.playlistIndex===0&&delta===-1||row.playlistIndex===selected.entries.length-1&&delta===1)return true;return !!neighbor&&neighbor.playlistIndex===row.playlistIndex+delta;};
+ const rowHandlers:LibraryRowApi={
+  toggleFavorite:(track,key,source)=>void toggleFavorite(track,key,source),
+  play:(track,key,available)=>{if(available)void playCollection(key);else{pendingCollectionContext={kind:selected?'playlist':'collection',slots:collectionSlots};requestLibraryDownload([track.id],track.title,true);}},
+  queue:(track,key,placement,event)=>addSelection([{key,track}],placement,event),
+  addToLibrary:id=>void viewAct(current=>addTrackToLibrary(id,current)),
+  requestReview:track=>requestLibraryTrackReview(track.id,track.title),
+  editTrack:(track,patch)=>void viewAct(current=>editTrack(track.id,track.revision,patch,current)),
+  addToPlaylist:(list,trackId)=>organize({kind:'playlist-add',playlistId:list.id,trackId},()=>viewAct(current=>changePlaylist(list.id,list.revision,{type:'add',trackId},current))),
+  moveEntry:(key,delta,source)=>void moveEntry(key,delta,source),
+  removeEntry:key=>{if(selected)void viewAct(current=>changePlaylist(selected.id,selected.revision,{type:'remove',entryId:key},current));},
+  openRemoval:(track,opener)=>openRemoval(track,opener),
+  openRescan:(id,opener)=>openRescan(id,opener),
+ };
+ const rowHandlersRef=React.useRef(rowHandlers);rowHandlersRef.current=rowHandlers;
+ const rowApi=React.useMemo(()=>new Proxy({} as LibraryRowApi,{get:(_,name)=>(...args:unknown[])=>(rowHandlersRef.current as unknown as Record<PropertyKey,(...a:unknown[])=>unknown>)[name](...args)}),[]);
  const collectionTitle=selected?.name??(favorites?'Favoritos':activeGroup?.label??'Colección');
  const collectionDownloadIds=React.useMemo(()=>selected?selected.entries.map(entry=>entry.trackId).filter(id=>trackIndex.has(id)):visible.map(({track})=>track.id),[selected,trackIndex,visible]);
  const downloadCollection={id:selected?'playlist:'+selected.id:favorites?'favorites':activeGroup?'group:'+activeGroup.key:'library',target:collectionDownloadVisible?collectionDownloadTarget:null,
@@ -1989,14 +2029,15 @@ function App(){
  const telegramLibraryPending=importRecoveryPending()||metadataRescanBlocked||copyRemovalPending;
  const telegramBlocked=telegramBlockReason({supported:control.supported,owner,acquiring:control.state==='adquiriendo',storageReady:databaseState==='ready',busy,reserved:sourceReview.hasReservation(),queuePending:queueForeignBlocked()});
  const canAppend=insertionBaseReady()&&deferredQueueRestore===null&&sourceReview.canPrepare()&&control.activity.count===queueInsertions.pendingCount+queueSaveTokens&&(queueInsertions.pendingCount>0||!sourceProtection.getReadonlySnapshot().unknown);
- const trackMenuHost:TrackMenuHost={canOrganize,canAppend,playlists,libraryTrackIds:addedTrackIds,tracksById:trackIndex,removalEligibleTracks,
-  onToggleFavorite:id=>{const track=trackIndex.get(id),source=document.activeElement;if(canOrganize&&track&&source instanceof HTMLButtonElement)void toggleFavorite(track,id,source);},
+ const trackMenuHost:TrackMenuHost={canOrganize,canQueueOrganize,queuedFavorite:id=>organizationIntents.pendingFavorite(id),queuedPlaylistAdd:(listId,id)=>organizationIntents.pendingPlaylistAdd(listId,id),canAppend,playlists,libraryTrackIds:addedTrackIds,tracksById:trackIndex,removalEligibleTracks,
+  onToggleFavorite:id=>{const track=trackIndex.get(id),source=document.activeElement;if(canQueueOrganize&&track&&source instanceof HTMLButtonElement)void toggleFavorite(track,id,source);},
   onAddToLibrary:id=>{if(canOrganize)void viewAct(c=>addTrackToLibrary(id,c));},
-  onAddToPlaylist:(pid,id)=>{const list=playlists.find(p=>p.id===pid);if(canOrganize&&list)void viewAct(c=>changePlaylist(pid,list.revision,{type:'add',trackId:id},c));},
+  onAddToPlaylist:(pid,id)=>{const list=playlists.find(p=>p.id===pid);if(canQueueOrganize&&list)organize({kind:'playlist-add',playlistId:pid,trackId:id},()=>viewAct(c=>changePlaylist(pid,list.revision,{type:'add',trackId:id},c)));},
   onQueueNext:id=>{const track=trackIndex.get(id);if(canAppend&&track)addSelection([{key:id,track}],'next');},
   onQueueLater:id=>{const track=trackIndex.get(id);if(canAppend&&track)addSelection([{key:id,track}],'end');},
   onOpenRemoval:(id,opener)=>{const track=trackIndex.get(id);if(track)openRemoval(track,opener);},
   onPlayTracks:(ids,shuffle=false,startIndex,collectionSlots)=>{if(!replacementCurrent()||!ids.length)return;const bounded=shuffle&&startIndex===undefined?chooseShuffleStart(ids.length):Math.max(0,Math.min(startIndex??0,ids.length-1)),targetId=ids[bounded];let queueIds=[...ids],queueStart=bounded;if(!shuffle&&collectionSlots?.length){const chosenIdx=collectionSlots.findIndex(slot=>slot.trackId===targetId);if(chosenIdx>=0){const plan=planInitialCollectionQueue(collectionSlots,chosenIdx,isContinuousTrackAvailable);queueIds=plan.queueTrackIds;queueStart=plan.startQueueIndex;}}const epoch=player.queueEpoch,scope=captureRemovalRaw();void viewQueue(queueIds,undefined,[],undefined,queueStart).then(()=>{if(!scope()||!captureReplacementCurrent()()||player.queueEpoch!==epoch+1)return;if(collectionSlots?.length)activateCollection({queueEpoch:player.queueEpoch,kind:'album',slots:collectionSlots});if(shuffle&&!player.shuffleOrder)player.setShuffle(true);play();});},
+  collectionShuffled:slots=>!!player.shuffleOrder&&isCollectionCurrent(playingCollection,player.queueEpoch,slots,player.current?.trackId??null),
   onShuffleCollection:(ids,collectionSlots)=>{if(!replacementCurrent()||!ids.length)return;if(collectionSlots?.length&&isCollectionCurrent(playingCollection,player.queueEpoch,collectionSlots,player.current?.trackId??null)){if(owner&&!busy&&!collectionBlocked())player.setShuffle(!player.shuffleOrder);return;}trackMenuHost.onPlayTracks(ids,true,undefined,collectionSlots);},
   onTogglePlayPause:()=>{if(player.state==='playing')pause();else play();},
  };
@@ -2026,7 +2067,7 @@ function App(){
  </>;
  if(!account.user)return <AccountRequired/>;
  const localMode=account.status==='local';
- return <PlayerArtworkCacheContext.Provider value={artworkCache}><TrackCatalogArtwork.Provider value={catalogCovers}><TrackArtworkIdentity.Provider value={artworkIdentity}><main className="pulso-app" inert={!localMode&&setupReadyFor!==account.user.id} aria-hidden={!localMode&&setupReadyFor!==account.user.id?true:undefined} data-setup-pending={!localMode&&setupReadyFor!==account.user.id?'true':undefined} data-player-open={playerOpen?'true':undefined}><MobileInstallNotice/><header className="pulso-header"><p className="pulso-wordmark" aria-label="Pulso Web">pulso</p><h1 className="pulso-visually-hidden">Tu música, en este navegador</h1><nav className="shell-nav" aria-label="Principal">{(['inicio','buscar','biblioteca']as const).map(p=><button key={p} aria-current={page===p?'page':undefined} onClick={()=>{if(p==='biblioteca')showLibrary(null);navigate(p);}}><svg className="nav-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{p==='inicio'?<path d="M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z"/>:p==='buscar'?<><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></>:<><path d="M4 4v16M9 4v16M14 5l5-1 2 15-5 1z"/></>}</svg><span>{p==='inicio'?'Inicio':p==='buscar'?'Buscar':'Biblioteca'}</span></button>)}</nav><button className="desktop-search-link" type="button" onClick={()=>{const current=navigate('buscar');requestAnimationFrame(()=>{if(current())musicSearchTarget?.querySelector<HTMLInputElement>('input[type=search]')?.focus();});}}><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>¿Qué quieres escuchar?</span></button><AccountAccess/><button ref={settingsOpener} type="button" aria-expanded={settingsOpen} onClick={()=>{setSettingsSection('general');setSettingsOpen(true);requestAnimationFrame(()=>{settingsHeading.current?.focus();settingsHeading.current?.scrollIntoView({block:'start'});});}}>Configuración</button></header>{localMode&&<p className="local-mode-notice" role="status">Inicia sesión para sincronizar y descargar</p>}<aside className="desktop-library" aria-label="Accesos a tu biblioteca"><p>Tu biblioteca</p><button type="button" onClick={()=>{setLibraryAlbumSelection(null);showLibrary({favorites:true});navigate('biblioteca');}}><span className="desktop-library__cover"><CollectionCover favorite trackIds={[]}/></span><span><strong>Favoritos</strong><small>Playlist automática</small></span></button>{homeLists.map(list=><button type="button" key={list.id} onClick={()=>{setLibraryAlbumSelection(null);showLibrary({listId:list.id});navigate('biblioteca');}}><span className="desktop-library__cover"><CollectionCover trackIds={list.entries.map(entry=>entry.trackId)} enabled={!settingsOpen}/></span><span><strong>{list.name}</strong><small>{songCount(list.entries.length)}</small></span></button>)}</aside>{updateReady&&<p role="status">Hay una versión nueva preparada. Se actualizará automáticamente al terminar de escuchar y guardar los cambios.</p>}
+ return <PlayerArtworkCacheContext.Provider value={artworkCache}><TrackCatalogArtwork.Provider value={catalogCovers}><TrackArtworkIdentity.Provider value={artworkIdentity}><main className="pulso-app" inert={!localMode&&setupReadyFor!==account.user.id} aria-hidden={!localMode&&setupReadyFor!==account.user.id?true:undefined} data-setup-pending={!localMode&&setupReadyFor!==account.user.id?'true':undefined} data-player-open={playerOpen?'true':undefined} data-library-detail={page==='biblioteca'&&!settingsOpen&&(libraryDetail||!!albumPage)?'open':undefined}><MobileInstallNotice/><header className="pulso-header"><p className="pulso-wordmark" aria-label="Pulso Web">pulso</p><h1 className="pulso-visually-hidden">Tu música, en este navegador</h1><nav className="shell-nav" aria-label="Principal">{(['inicio','buscar','biblioteca']as const).map(p=><button key={p} aria-current={page===p?'page':undefined} onClick={()=>{if(p==='biblioteca')showLibrary(null);navigate(p);}}><svg className="nav-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{p==='inicio'?<path d="M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z"/>:p==='buscar'?<><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></>:<><path d="M4 4v16M9 4v16M14 5l5-1 2 15-5 1z"/></>}</svg><span>{p==='inicio'?'Inicio':p==='buscar'?'Buscar':'Biblioteca'}</span></button>)}</nav><button className="desktop-search-link" type="button" onClick={()=>{const current=navigate('buscar');requestAnimationFrame(()=>{if(current())musicSearchTarget?.querySelector<HTMLInputElement>('input[type=search]')?.focus();});}}><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>¿Qué quieres escuchar?</span></button><AccountAccess/><button ref={settingsOpener} type="button" aria-expanded={settingsOpen} onClick={()=>{setSettingsSection('general');setSettingsOpen(true);requestAnimationFrame(()=>{settingsHeading.current?.focus();settingsHeading.current?.scrollIntoView({block:'start'});});}}>Configuración</button></header>{localMode&&<p className="local-mode-notice" role="status">Inicia sesión para sincronizar y descargar</p>}<aside className="desktop-library" aria-label="Accesos a tu biblioteca"><p>Tu biblioteca</p><button type="button" onClick={()=>{setLibraryAlbumSelection(null);showLibrary({favorites:true});navigate('biblioteca');}}><span className="desktop-library__cover"><CollectionCover favorite trackIds={[]}/></span><span><strong>Favoritos</strong><small>Playlist automática</small></span></button>{homeLists.map(list=><button type="button" key={list.id} onClick={()=>{setLibraryAlbumSelection(null);showLibrary({listId:list.id});navigate('biblioteca');}}><span className="desktop-library__cover"><CollectionCover trackIds={list.entries.map(entry=>entry.trackId)} enabled={!settingsOpen}/></span><span><strong>{list.name}</strong><small>{songCount(list.entries.length)}</small></span></button>)}</aside>{updateReady&&<p role="status">Hay una versión nueva preparada. Se actualizará automáticamente al terminar de escuchar y guardar los cambios.</p>}
 
  <div ref={setMusicSearchTarget} hidden={page!=='buscar'||settingsOpen} aria-label="Buscador musical"/>
 
@@ -2038,7 +2079,10 @@ function App(){
   <button type="button" onClick={closeSettings}>Cerrar configuración</button>
 <p className="settings-intro">Tu cuenta, tu música y este navegador.</p><nav className="settings-navigation" aria-label="Secciones de configuración">{([['general','General'],['connections','Conexiones'],['tools','Herramientas']] as const).map(([id,label])=><button key={id} aria-current={settingsSection===id?'page':undefined} onClick={()=>setSettingsSection(id)}>{label}</button>)}</nav><div hidden={settingsSection!=='general'} className="settings-general">
 {storageSummary&&listeningCache&&<React.Suspense fallback={null}><StorageSettings downloadTarget={setStorageDownloadTarget} summary={storageSummary} groups={storageGroups} onRemove={openDownloadRemoval} items={downloads.map(({asset,aliases})=>{const track=aliases[0],inUse=protectedCopies?.unknown===true||aliases.some(t=>pendingTrackIds.has(t.id));return {inQueue:!inUse&&queuedAssetIds.has(asset.id),id:asset.id,title:track?.title??'Archivo sin ficha',artist:track?.artist??'Artista desconocido',bytes:asset.bytes,protected:inUse,removable:!!track&&removalEligibleTracks.has(track.id),action:<button disabled={!canOrganize||!track||inUse||!removalEligibleTracks.has(track.id)} onClick={event=>{if(track)openRemoval(track,event.currentTarget);}} aria-label={`Quitar descarga de ${track?.title??'archivo sin ficha'}`}>Quitar descarga</button>};})} cacheCopies={listeningCache.copies} canClean={canOrganize} onClean={button=>openCollection({kind:'cache',scope:'global-listening-cache'},'Caché de escucha',button)} onCleanAll={button=>openCollection({kind:'cache',scope:'global-listening-cache'},'Toda la caché',button,{cacheMode:'all'})} canCheck={owner&&!busy&&!botImportActive} onCheck={()=>void admitted('refresh-library',checkFiles)}/></React.Suspense>}
-<section className="settings-group settings-appearance"><h3>Apariencia</h3><label>Apariencia<select disabled={!canOrganize} value={theme} onChange={e=>{const next=e.target.value;void viewAct(async()=>{await writeRecord('settings','theme',next);saveThemeCopy(next);if(!control.owner)return;setTheme(next);document.documentElement.dataset.theme=next;});}}><option value="system">Sistema</option><option value="light">Clara</option><option value="dark">Oscura</option></select></label></section><React.Suspense fallback={null}><DownloadNotificationSettings/></React.Suspense><section className="settings-group settings-app-update" aria-labelledby="app-update-heading"><h3 id="app-update-heading">Actualización de la app</h3><div className="settings-group__body"><p>Versión en ejecución: {runningVersion}</p><p role="status">{manualReloadPending?'Esperando a que terminen las operaciones para recargar…':updateState==='checking'?'Comprobando versión…':updateState==='current'?'Actualizada':updateState==='available'?'Nueva versión disponible':'No se pudo comprobar si hay actualizaciones.'}</p><button type="button" disabled={manualReloadPending||updateNavigationLocked} onClick={()=>{player.pause();automaticUpdates?.reload();}}>Recargar app</button><p>Recarga Pulso y conserva tus datos. Si hay música sonando, se pausará.</p></div></section><section className="settings-group" aria-label="Sincronización de biblioteca"><h3>Biblioteca de tu cuenta</h3><div className="settings-group__body"><p role="status">{librarySyncState==='unavailable'&&syncWarning?syncWarning:librarySyncMessage[librarySyncState]}</p><p>En este dispositivo: {playlists.length} {playlists.length===1?'playlist':'playlists'} · {songCount(tracks.length)}</p><p>Las playlists, los favoritos y los datos de las canciones se conservan con tu cuenta. Los álbumes y artistas guardados, y las descargas, se conservan en este dispositivo.</p><button type="button" disabled={localMode||!owner||busy||librarySyncState==='syncing'} onClick={()=>void librarySync.retry()}>Sincronizar biblioteca</button></div></section></div><div className="settings-groups">
+<section className="settings-group settings-appearance"><h3>Apariencia</h3><label>Apariencia<select disabled={!canQueueOrganize} value={theme} onChange={e=>{const next=e.target.value;
+ const applyNow=()=>{saveThemeCopy(next);if(!control.owner)return;setTheme(next);document.documentElement.dataset.theme=next;};
+ if(organizationIntents.size>0||organizeQueueable()){applyNow();organize({kind:'theme',value:next},()=>undefined);return;}
+ void viewAct(async()=>{await writeRecord('settings','theme',next);applyNow();});}}><option value="system">Sistema</option><option value="light">Clara</option><option value="dark">Oscura</option></select></label></section><React.Suspense fallback={null}><DownloadNotificationSettings/></React.Suspense><section className="settings-group settings-app-update" aria-labelledby="app-update-heading"><h3 id="app-update-heading">Actualización de la app</h3><div className="settings-group__body"><p>Versión en ejecución: {runningVersion}</p><p role="status">{manualReloadPending?'Esperando a que terminen las operaciones para recargar…':updateState==='checking'?'Comprobando versión…':updateState==='current'?'Actualizada':updateState==='available'?'Nueva versión disponible':'No se pudo comprobar si hay actualizaciones.'}</p><button type="button" disabled={manualReloadPending||updateNavigationLocked} onClick={()=>{player.pause();automaticUpdates?.reload();}}>Recargar app</button><p>Recarga Pulso y conserva tus datos. Si hay música sonando, se pausará.</p></div></section><section className="settings-group" aria-label="Sincronización de biblioteca"><h3>Biblioteca de tu cuenta</h3><div className="settings-group__body"><p role="status">{librarySyncState==='unavailable'&&syncWarning?syncWarning:librarySyncMessage[librarySyncState]}</p><p>En este dispositivo: {playlists.length} {playlists.length===1?'playlist':'playlists'} · {songCount(tracks.length)}</p><p>Las playlists, los favoritos y los datos de las canciones se conservan con tu cuenta. Los álbumes y artistas guardados, y las descargas, se conservan en este dispositivo.</p><button type="button" disabled={localMode||!owner||busy||librarySyncState==='syncing'} onClick={()=>void librarySync.retry()}>Sincronizar biblioteca</button></div></section></div><div className="settings-groups">
 <section hidden={settingsSection!=='connections'} className="settings-group"><h3>Cuenta y fuentes</h3><div className="settings-group__body"><section aria-label="Música de Telegram"><details className="settings-help"><summary>Cómo buscar y escuchar</summary><p>En Buscar puedes consultar sugerencias musicales y las opciones del bot que elijas. Conecta tu cuenta de Telegram y configura tus bots para consultarlos. Al elegir una canción se comprueba tu copia local; si falta, se obtiene del bot para descargarla y escucharla. Límite por canción: {formatStorageMB(AUDIO_FILE_MAX_BYTES)}.</p></details></section>
  {!localMode&&<React.Suspense fallback={null}><TelegramPanel onContinuousPrefetchRunner={runner=>{continuousRunner=runner;}} warmConnectionSignal={warmConnectionSignal} trackMenuHost={trackMenuHost} requiredSetup songAliases={songAliases} localAvailability={availability} savedAlbums={savedAlbums} saveAlbum={saveCatalogAlbum} albumSaveBlockedReason={albumSaveBlockedReason}
   connectionWorkPending={()=>sourceProtection.hasPendingPreparation()||!!botImportActive}
@@ -2077,7 +2121,7 @@ function App(){
  {unverifiedImportResponses().size>0&&<section id="download-response-recovery" tabIndex={-1} aria-label="Respuestas de copias pendientes"><h2>Hay respuestas sin confirmar</h2><p>No se pudo confirmar el resultado de una operación. Conservamos los datos y pausamos las descargas y los cambios de organización. Revisaremos los registros locales sin repetir descargas ni borrar archivos.</p><button disabled={!owner||busy} onClick={()=>void admitted('refresh-library',checkFiles)}>Revisar respuestas pendientes</button></section>}
  {importRecoveryPending()&&<section id="download-copy-recovery" tabIndex={-1} aria-label="Recuperación de copias"><h2>Hay copias pendientes de confirmar</h2><p>Las nuevas descargas están en pausa. Puedes verificar una copia interrumpida o descartar únicamente su parcial; las canciones ya conservadas no se borran.</p><ul>{operations.filter(job=>!terminal(job)).map(job=><li key={job.operationId}><p>{job.state==='uncertain'||job.state==='publishing'?'Resultado por confirmar':job.state==='cleanup'?'Parcial pendiente':'Copia interrumpida'} · {formatStorageProgress(job.bytes,job.expectedBytes)} copiados</p><button disabled={!owner||busy||copyRemovalPending||databaseState!=='ready'||!job.asset||!job.track} onClick={()=>void viewRecover(job,'resume')}>Verificar y recuperar copia</button><button disabled={!owner||busy||copyRemovalPending||databaseState!=='ready'} onClick={()=>setDiscardId(job.operationId)}>Descartar copia incompleta</button>{discardId===job.operationId&&<div><p>Se comprobará que esta copia no esté publicada ni en uso antes de descartar su parcial. La biblioteca y los archivos conservados permanecen.</p><button disabled={!owner||busy||copyRemovalPending||databaseState!=='ready'} onClick={()=>{setDiscardId(null);void viewRecover(job,'discard');}}>Confirmar descarte del parcial</button><button onClick={()=>setDiscardId(null)}>Conservar copia</button></div>}</li>)}</ul>{importProblems.filter(issue=>!issue.retained).map((issue,i)=><div key={i}><p>{issue.kind==='legacy'?'Registro de importación anterior sin propiedad verificable.':'Registro de importación inválido o sin propiedad verificable.'} Conservaremos sus archivos; no se puede autorizar su limpieza ni dar la copia por completa.</p><button disabled={!owner||busy||copyRemovalPending||databaseState!=='ready'} onClick={()=>void viewRetain(issue)}>Conservar esos archivos y continuar</button></div>)}</section>}
  <div hidden={page!=='inicio'||settingsOpen}><HomeView syncingPlaylists={librarySyncState==='syncing'} loading={libraryLoadedFor!==account.user?.id} visible={page==='inicio'&&!settingsOpen} playlists={homeLists.map(l=>({id:l.id,name:l.name,count:l.entries.length,trackIds:l.entries.map(entry=>entry.trackId)}))} albums={libraryAlbums.map(group=>({key:group.key,title:group.label,artist:group.artist,count:group.count,artworkUrl:group.saved?group.artworkUrl:group.trackIds.map(id=>catalogCovers.get(id)).find(Boolean),trackIds:albumCoverTracks(group.saved?group.coverTrackIds:group.trackIds),sharedArtworkKey:albumArtworkKey({editionId:group.editionId,album:group.label,artist:group.artist})??undefined,saved:group.saved}))} empty={!tracks.length&&!libraryAlbums.length} onOpenAlbum={(key,opener)=>{const group=libraryAlbums.find(g=>g.key===key);if(!group)return;openLibraryAlbum(group,opener);navigate('biblioteca');}} canCreate={canOrganize} onOpenFavorites={()=>{showLibrary({favorites:true});navigate('biblioteca');}} onOpenLibrary={()=>{showLibrary(null);navigate('biblioteca');}} onOpenPlaylist={id=>{showLibrary({listId:id});navigate('biblioteca');}} onPrepareTrack={id=>void viewQueue([id])} onOpenSearch={()=>navigate('buscar')} onCreatePlaylist={()=>{showLibrary(null);setLibraryTab('playlists');const current=navigate('biblioteca');requestAnimationFrame(()=>{if(current()){createInput.current?.closest('details')?.setAttribute('open','');createInput.current?.focus();}});}}/></div>
- <section hidden={page!=='biblioteca'||settingsOpen} aria-label="Colección" className="library-view"><h2 ref={routeHeading} tabIndex={-1}>Biblioteca</h2>
+ <section hidden={page!=='biblioteca'||settingsOpen} aria-label="Colección" className="library-view" data-detail={libraryDetail||!!albumPage?'open':undefined}><h2 ref={routeHeading} tabIndex={-1}>Biblioteca</h2>
  <div hidden={libraryDetail||!!libraryArtist} className="library-overview"><div className="library-tabs" aria-label="Tipos de colección">{(['playlists','albums','artists'] as const).map(tab=><button key={tab} ref={tab==='artists'?libraryArtistTab:undefined} type="button" aria-pressed={libraryTab===tab} onClick={()=>setLibraryTab(old=>old===tab?null:tab)}>{tab==='playlists'?'Playlists':tab==='albums'?'Álbumes':'Artistas'}</button>)}</div>
  <div className="library-grid">{(libraryTab===null||libraryTab==='playlists')&&<><button className="collection-card" onClick={event=>{showLibrary({favorites:true},event.currentTarget);}}><span className="collection-card__art favorite-art"><CollectionCover favorite trackIds={[]}/></span><strong>Favoritos</strong><span>Playlist automática · {songCount(tracks.filter(t=>t.favorite).length)}</span></button>{playlists.map(list=><button className="collection-card" key={list.id} onClick={event=>{showLibrary({listId:list.id},event.currentTarget);}}><span className="collection-card__art"><CollectionCover trackIds={list.entries.map(entry=>entry.trackId)} enabled={page==='biblioteca'&&!settingsOpen&&!libraryDetail}/></span><strong>{list.name}</strong><span>Playlist · {songCount(list.entries.length)}</span></button>)}</>}
  {(libraryTab===null||libraryTab==='albums')&&libraryAlbums.map(group=><button className="collection-card" key={group.key} onClick={event=>openLibraryAlbum(group,event.currentTarget)}><span className="collection-card__art"><CollectionCover variant="album" artworkUrl={group.saved?group.artworkUrl:group.trackIds.map(id=>catalogCovers.get(id)).find(Boolean)} trackIds={albumCoverTracks(group.saved?group.coverTrackIds:group.trackIds)} sharedArtworkKey={albumArtworkKey({editionId:group.editionId,album:group.label,artist:group.artist})??undefined} enabled={page==='biblioteca'&&!settingsOpen&&!libraryDetail&&!libraryArtist}/></span><strong>{group.label}</strong><span>Álbum · {songCount(group.count)}</span></button>)}
@@ -2097,7 +2141,7 @@ function App(){
    return ok;
   }}/></React.Suspense>}
  <div ref={setLibraryAlbumTarget} hidden={!albumPage} className="library-detail"/>
- <div hidden={!libraryDetail||!!albumPage} className="library-detail"><BackButton className="collection-back" onClick={closeLibraryDetail}>Volver a Biblioteca</BackButton><CollectionHeader title={collectionTitle} kind={selected?'Playlist personal':favorites?'Playlist automática':activeGroup?.kind==='album'?'Álbum':'Colección'} count={visible.length} duration={visible.length&&visible.every(({track})=>Number.isFinite(track.duration)&&track.duration>0)?visible.reduce((sum,{track})=>sum+track.duration,0):null}
+ <div hidden={!libraryDetail||!!albumPage} className="library-detail"><BackButton className="collection-back" onClick={closeLibraryDetail}>Volver a Biblioteca</BackButton><CollectionHeader title={collectionTitle} kind={selected?'Playlist personal':favorites?'Playlist automática':activeGroup?.kind==='album'?'Álbum':'Colección'} noun={selected?'playlist':favorites?'favoritos':activeGroup?.kind==='album'?'álbum':'colección'} downloaded={playableCollection.length} count={visible.length} duration={visible.length&&visible.every(({track})=>Number.isFinite(track.duration)&&track.duration>0)?visible.reduce((sum,{track})=>sum+track.duration,0):null}
   artwork={<CollectionCover variant={activeGroup?.kind==='album'&&!selected&&!favorites?'album':'playlist'} artworkUrl={activeGroup?.kind==='album'&&!selected&&!favorites?activeGroup.trackIds.map(id=>catalogCovers.get(id)).find(Boolean):undefined} trackIds={activeGroup?.kind==='album'&&!selected&&!favorites?albumCoverTracks(activeGroup.trackIds):visible.map(({track})=>track.id)} favorite={!selected&&favorites} sharedArtworkKey={activeGroup?.kind==='album'&&!selected&&!favorites?albumArtworkKey({editionId:libraryAlbums.find(group=>group.key===activeGroup.key)?.editionId,album:activeGroup.label,artist:activeGroup.artist})??undefined:undefined} eager enabled={page==='biblioteca'&&!settingsOpen&&libraryDetail}/>}
   playing={owner&&collectionCurrent&&player.state==='playing'} canPlay={owner&&!busy&&databaseState==='ready'&&!copyRemovalBlocked()&&sourceReview.canPrepare()&&!!visible.length} busy={busy} onPlay={()=>void playCollection()}
   shuffle={collectionCurrent&&!!player.shuffleOrder} canShuffle={owner&&!busy&&!collectionBlocked()&&databaseState==='ready'&&playableCollection.length>0} onShuffle={()=>{if(!playCurrent()||!owner||busy||collectionBlocked())return;if(collectionCurrent&&player.current)player.setShuffle(!player.shuffleOrder);else void playCollection(undefined,true);}}
@@ -2129,26 +2173,17 @@ function App(){
  {activeGroup?.kind==='album'&&!activeGroup.unknown&&libraryAlbums.some(group=>group.key===activeGroup.key)&&<button type="button" className="collection-menu-danger" data-menu-dismiss-after="true" disabled={!canOrganize} onClick={event=>openCollection({kind:'album',scope:'global-library',key:activeGroup.key},activeGroup.label,trackActionOpener(event.currentTarget))}>Retirar álbum</button>}
   </TrackActionsMenu>}/>
  {!visible.length&&<div className="collection-empty">{baseRows.length>0?<><p>{emptyCollectionText(baseRows.length)}</p><button type="button" onClick={()=>updateView({query:'',groupKey:'',present:false})}>Quitar filtro</button></>:<><p>{emptyCollectionText(0)}</p><button type="button" onClick={()=>navigate('buscar')}>Buscar canciones</button></>}</div>}
- {pagination.pages>1&&<LibraryPagination {...pagination}/>}<ol className="tracks" start={pagination.start+1}>{pageRows.map(({track,key,playlistIndex})=>{const info=albumMetadata.get(track.id)!,artworkKey=artworkKeys.get(track.id);return <LongPressTrackRow key={key} pending={trackAvailability(track,availability)!=='available'}>{openSignal=><><div className="collection-track-art-wrap"><CatalogArtwork key={control.proof+track.id} trackId={track.id} sharedArtworkKey={artworkKey} refreshToken={artworkRefreshToken} className="collection-track-art" enabled={page==='biblioteca'&&!settingsOpen&&libraryDetail}/>{owner&&player.state==='playing'&&player.current?.trackId===track.id&&<PlaybackIndicator variant="overlay"/>}</div><button className="collection-track-main" aria-label={`Escuchar ${track.title}${track.artist?`, ${track.artist}`:''}`} aria-current={player.current?.trackId===track.id?'true':undefined} disabled={!owner||busy||databaseState!=='ready'||copyRemovalBlocked()||!sourceReview.canPrepare()} onClick={()=>{if(trackAvailability(track,availability)==='available')void playCollection(key);else {pendingCollectionContext={kind:selected?'playlist':'collection',slots:collectionSlots};requestLibraryDownload([track.id],track.title,true);}}}><strong>{track.title}</strong><span>{trackAvailability(track,availability)==='available'&&<svg className="collection-track-download" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M8 2v8m-3-3 3 3 3-3M3 12h10"/></svg>}{track.artist??'Artista desconocido'}{displayTrackAlbum(track)&&` · ${displayTrackAlbum(track)}`}</span></button><TrackActionsMenu openSignal={openSignal} title={track.title} artist={track.artist??'Artista desconocido'} active={page==='biblioteca'&&!settingsOpen&&libraryDetail&&!playerOpen} artwork={<CatalogArtwork trackId={track.id} sharedArtworkKey={artworkKey} refreshToken={artworkRefreshToken} className="track-actions-art" enabled={page==='biblioteca'&&!settingsOpen&&libraryDetail}/>}>
- <button disabled={!canOrganize} aria-pressed={track.favorite} ref={button=>{if(button)favoriteButtons.current.set(key,button);else favoriteButtons.current.delete(key);}} onClick={event=>void toggleFavorite(track,key,event.currentTarget)}>{track.favorite?'Quitar favorito':'Favorito'}</button>
- <button disabled={!canAppend||trackAvailability(track,availability)!=='available'} aria-label={`Añadir a continuación ${track.title}`} onClick={event=>addSelection([{key,track}],'next',event)}>Reproducir a continuación</button>
- <button disabled={!canAppend||trackAvailability(track,availability)!=='available'} aria-label={`Añadir al final ${track.title}`} onClick={event=>addSelection([{key,track}],'end',event)}>Añadir al final de la cola</button>
- {selected&&<button disabled={!canOrganize||addedTrackIds.has(track.id)} onClick={()=>void viewAct(current=>addTrackToLibrary(track.id,current))}>
-  {addedTrackIds.has(track.id)?'En Biblioteca':'Añadir a Biblioteca'}
- </button>}
- {selected&&<button type="button" data-menu-dismiss-after="true" onClick={()=>requestLibraryTrackReview(track.id,track.title)}>Revisar descarga de esta canción</button>}
- {selected&&<details><summary>Corregir identificación</summary><form key={track.revision} onSubmit={event=>{
-  event.preventDefault();
-  const fields=new FormData(event.currentTarget),title=String(fields.get('title')??'').trim(),artist=String(fields.get('artist')??'').trim()||null;
-  if(!title||title.length>300||artist&&artist.length>300)return;
-  const patch={...(title!==track.title?{title}:{}),...(artist!==track.artist?{artist}:{})};
-  if(Object.keys(patch).length)void viewAct(current=>editTrack(track.id,track.revision,patch,current));
- }}><label>Título<input name="title" defaultValue={track.title} maxLength={300} required/></label><label>Artista<input name="artist" defaultValue={track.artist??''} maxLength={300}/></label><button disabled={!canOrganize}>Guardar identificación</button></form></details>}
- <TrackPlaylistAction playlists={playlists} trackId={track.id} enabled={canOrganize} onAdd={list=>void viewAct(current=>changePlaylist(list.id,list.revision,{type:'add',trackId:track.id},current))}/>
- {page!=='buscar'&&selected&&<><details className="track-actions-order"><summary>Ordenar en esta playlist</summary>{([-1,1]as const).map(delta=><button key={delta} ref={button=>{const id=`${delta}:${key}`;if(button)moveButtons.current.set(id,button);else moveButtons.current.delete(id);}} disabled={!canOrganize||filteredPlaylist||!moveAdjacent(key,delta)} aria-disabled={delta===-1?playlistIndex===0:playlistIndex===selected.entries.length-1} aria-label={`${delta===-1?'Subir':'Bajar'} ${track.title}`} onClick={event=>void moveEntry(key,delta,event.currentTarget)}>{delta===-1?'Subir canción':'Bajar canción'}</button>)}</details><button disabled={!canOrganize} onClick={()=>void viewAct(current=>changePlaylist(selected.id,selected.revision,{type:'remove',entryId:key},current))}>Quitar de playlist</button></>}
- <button data-menu-dismiss="true" disabled={!canOrganize||!removalEligibleTracks.has(track.id)} aria-label={`Revisar retirada de ${track.title}`} onClick={event=>openRemoval(track,trackActionOpener(event.currentTarget))}>Gestionar copia local</button>
- <details className="track-actions-info"><summary>Información de la canción</summary><p>{displayTrackAlbum(track)??'Álbum desconocido'} · {track.duration>0?`${Math.floor(track.duration/60)}:${String(Math.floor(track.duration%60)).padStart(2,'0')}`:'Duración desconocida'}</p><p>{availabilityText(trackAvailability(track,availability))}</p><AlbumMetadataInfo track={info.track.state==='known'?info.track.value:null} disc={info.disc.state==='known'?info.disc.value:null} albumArtist={info.albumArtist.state==='known'?info.albumArtist.value:null} compilation={info.compilation.state==='known'?info.compilation.value:null}/><button data-menu-dismiss-after="true" disabled={!canOrganize} aria-label={`Revisar datos del archivo de ${track.title}`} onClick={event=>openRescan(track.id,trackActionOpener(event.currentTarget))}>Revisar datos del archivo</button></details>
- </TrackActionsMenu></>}</LongPressTrackRow>;})}</ol>
+ <ProgressiveList total={visible.length} scope={viewScope} controller={rowsController}>{(from,to)=>visible.slice(from,to).map(({track,key,playlistIndex},offset)=>{const index=from+offset;
+  const available=trackAvailability(track,availability)==='available',queuedFavorite=organizationIntents.pendingFavorite(track.id),reorder=page!=='buscar'&&!!selected;
+  return <LibraryTrackRow key={key} track={track} rowKey={key} info={albumMetadata.get(track.id)!} artworkKey={artworkKeys.get(track.id)} refreshToken={artworkRefreshToken} proof={control.proof}
+   artActive={page==='biblioteca'&&!settingsOpen&&libraryDetail} menuActive={page==='biblioteca'&&!settingsOpen&&libraryDetail&&!playerOpen} available={available} availabilityLabel={availabilityText(trackAvailability(track,availability))}
+   pending={!available} current={player.current?.trackId===track.id} indicator={owner&&player.state==='playing'&&player.current?.trackId===track.id} playDisabled={!owner||busy||databaseState!=='ready'||copyRemovalBlocked()||!sourceReview.canPrepare()}
+   canOrganize={canOrganize} canQueue={canQueueOrganize} canAppend={canAppend} favorite={queuedFavorite??track.favorite} favoriteBusy={queuedFavorite!==undefined}
+   inPlaylist={!!selected} reorder={reorder} inLibrary={addedTrackIds.has(track.id)} removalEligible={removalEligibleTracks.has(track.id)} filteredPlaylist={filteredPlaylist}
+   canMove={reorder?[moveAdjacentAt(index,-1),moveAdjacentAt(index,1)]:NO_MOVES} atEdge={reorder?[playlistIndex===0,playlistIndex===selected!.entries.length-1]:NO_MOVES}
+   playlists={playlists} queuedLists={organizationIntents.size?playlists.filter(list=>organizationIntents.pendingPlaylistAdd(list.id,track.id)).map(list=>list.id).join(','):''}
+   api={rowApi} favoriteButtons={favoriteButtons} moveButtons={moveButtons}/>;
+ })}</ProgressiveList>
  </div><details className="create-playlist" hidden={libraryDetail||!!libraryArtist||libraryTab!==null&&libraryTab!=='playlists'}><summary>Crear una playlist</summary><form onSubmit={e=>{e.preventDefault();void viewAct(async current=>{await createPlaylist(name,current);if(current())setName('');});}}><label>Nueva playlist<input ref={createInput} value={name} onChange={e=>setName(e.target.value)} maxLength={100} required/></label><button disabled={!canOrganize}>Crear playlist</button></form></details></section>
  <React.Suspense fallback={null}><DownloadRemovalDialog key={`downloads:${collectionKey}`} controller={downloadRemovalController} onClose={closeCollection}/></React.Suspense>
  <React.Suspense fallback={null}><CollectionRemovalController key={collectionKey} controller={collectionController} headingRef={collectionHeading} onVisible={()=>{}} onClose={closeCollection}/></React.Suspense>

@@ -8,8 +8,6 @@
 .artist-art { border-radius: 50%; }
 .album-hero h2,.artist-hero h2 { margin: .35rem 0; font-size: clamp(2rem,5vw,3.5rem); line-height: 1.05; letter-spacing: -.04em; }
 .album-hero p,.artist-hero p { margin: .4rem 0; }.album-artist { font-weight: 700; }
-.album-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
-.album-actions button:first-child { background: var(--pulso-accent); color: var(--pulso-on-accent); border-color: transparent; font-weight: 700; }
 .album-page ul,.album-page ol { padding: 0; list-style: none; }
 .album-page li { min-width: 0; }
 .album-tracks-heading { margin-top: 2rem; }
@@ -31,7 +29,6 @@
 .album-download-notice strong { overflow-wrap:anywhere; }.album-download-notice p { margin:.3rem 0 0;font-size:.9rem;color:var(--pulso-muted); }.album-download-notice button { min-height:44px; }
 
 /* Keep album browsing aligned with playlist rows while giving status room to wrap. */
-.pulso-app .album-page .album-actions>button { border-radius:999px;padding-inline:1.25rem; }
 .pulso-app .album-page .album-art { box-shadow:0 .75rem 2rem #07112020; }
 .pulso-app .album-page .album-tracks>li { border-radius:.6rem; }
 .pulso-app .album-page .album-tracks>li:has(.playback-indicator) .album-track-copy strong { color:var(--pulso-accent-text); }
@@ -53,7 +50,6 @@
 }
 
 .album-art, .artist-album-art { overflow: hidden; }
-.pulso-app .album-page .album-actions .collection-download:has(span) { width: auto; gap: .5rem; }
 
 .artist-album-grid button, .library-grid .collection-card {
  touch-action: manipulation;
@@ -66,7 +62,6 @@
  background: var(--pulso-soft);
 }
 .album-saved { align-self: center; color: var(--pulso-muted); }
-.album-page .album-actions .album-play-btn { background:var(--pulso-accent);color:var(--pulso-on-accent); }
 .album-tracks>li { display:grid;grid-template-columns:minmax(0,1fr) 44px;align-items:center;column-gap:.5rem; }
 .album-tracks>li .album-track-main { display:flex;min-width:0;width:100%; }
 .album-track-sub { display:flex;align-items:center;gap:.3rem; }

@@ -46,6 +46,7 @@ function SearchTrackRow({row,props,choose}:{row:MusicSearchSuggestionRow;props:M
  const [menuSignal,openMenu]=React.useReducer(n=>n+1,0);
  const longPress=useLongPress({onLongPress:openMenu});
  const host=props.trackMenuHost,trackId=row.trackId,inLibrary=!!trackId&&!!host?.libraryTrackIds.has(trackId);
+ const queuedFavorite=trackId?host?.queuedFavorite?.(trackId):undefined;
  const playing=!!trackId&&!!props.playingTrackIds?.has(trackId),localAvailable=!!trackId&&!!props.localAvailableTrackIds?.has(trackId);
  return <li className="catalog-track-row" {...longPress}>
   <button type="button" className="collection-track-main" data-suggestion-id={row.id} data-catalog-kind="track" aria-pressed={(props.suggestionFeedback?.id??props.selectedSuggestionId)===row.id} onClick={event=>choose(row,event.currentTarget)}>
@@ -53,9 +54,9 @@ function SearchTrackRow({row,props,choose}:{row:MusicSearchSuggestionRow;props:M
    <span className="catalog-row-copy"><strong title={row.title} className={playing?'catalog-track-playing':undefined}><bdi dir="auto">{row.title}</bdi></strong><span className="catalog-row-meta">Canción{row.subtitle&&<> · <bdi dir="auto">{row.subtitle}</bdi></>}</span></span>
   </button>
   <TrackActionsMenu title={row.title} artist={row.subtitle??undefined} active={props.resultsVisible&&props.current()} openSignal={menuSignal}>
-   <button disabled={!trackId||!host?.canOrganize} onClick={event=>{event.currentTarget.focus();if(trackId)host?.onToggleFavorite(trackId);}}>{trackId&&host?.tracksById.get(trackId)?.favorite?'Quitar favorito':'Favorito'}</button>
+   <button disabled={!trackId||!(host?.canQueueOrganize??host?.canOrganize)} aria-busy={queuedFavorite!==undefined||undefined} onClick={event=>{event.currentTarget.focus();if(trackId)host?.onToggleFavorite(trackId);}}>{trackId&&(queuedFavorite??host?.tracksById.get(trackId)?.favorite)?'Quitar favorito':'Favorito'}</button>
    <button disabled={!trackId||!host?.canOrganize||inLibrary} onClick={()=>{if(trackId)host?.onAddToLibrary(trackId);}}>{inLibrary?'En Biblioteca':'Añadir a Biblioteca'}</button>
-   {trackId&&host&&<TrackPlaylistAction playlists={host.playlists} trackId={trackId} enabled={host.canOrganize} onAdd={list=>host.onAddToPlaylist(list.id,trackId)}/>}
+   {trackId&&host&&<TrackPlaylistAction playlists={host.playlists} trackId={trackId} enabled={host.canQueueOrganize??host.canOrganize} pending={id=>!!host.queuedPlaylistAdd?.(id,trackId)} onAdd={list=>host.onAddToPlaylist(list.id,trackId)}/>}
    <button disabled={!trackId||!host?.canAppend||!localAvailable} onClick={()=>{if(trackId)host?.onQueueNext(trackId);}}>Reproducir a continuación</button>
    <button disabled={!trackId||!host?.canAppend||!localAvailable} onClick={()=>{if(trackId)host?.onQueueLater(trackId);}}>Añadir al final de la cola</button>
    <details><summary>Información</summary>{row.subtitle&&<p>{row.subtitle}</p>}<p>{trackId?'Canción identificada localmente.':'Resultado de catálogo sin descarga local.'}</p></details>
@@ -73,6 +74,15 @@ export function MusicSearchPanel(props:MusicSearchPanelProps){
  const [editing,setEditing]=React.useState(false);
  const input=React.useRef<HTMLInputElement>(null),heading=React.useRef<HTMLHeadingElement>(null);
  const searching=editing||!!props.query.trim();
+ // The app header collapses on phones while searching. A root attribute replaces a :has() rule, whose
+ // invalidation made every row added to a long list restyle the whole app.
+ const headerCollapsed=editing||props.resultsVisible;
+ React.useEffect(()=>{
+  const root=document.querySelector<HTMLElement>('.pulso-app');
+  if(!root||!headerCollapsed)return;
+  root.dataset.searchActive='true';
+  return()=>{delete root.dataset.searchActive;};
+ },[headerCollapsed]);
  const active=()=>committed.current===props&&props.current();
  const provider=props.primaryProvider;
  const ready=props.canSearch&&props.sessionReady&&(props.hasSupportedProvider??!!provider?.supported)&&!props.searchPending;
