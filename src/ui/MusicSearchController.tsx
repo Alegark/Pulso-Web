@@ -8,7 +8,8 @@ import {formatStorageMB} from '../library/storage-format';
 import {AUDIO_FILE_MAX_BYTES} from '../storage/audio-limits';
 import {downloadWithCurrentApp,pendingDownloadAfterUpdate,reserveDownloadHandoff,takeDownloadAfterUpdate} from '../service-worker/download-update';
 import {registerUpdateBlocker} from '../service-worker/update-blockers';
-import {acquireFromOrderedBots,orderedProviders,acquisitionFailureText} from '../library/ordered-bot-acquisition';
+import {downloadSong} from '../library/download-song';
+import {orderedProviders} from '../library/ordered-bot-acquisition';
 import {SelectedSongActions} from './SelectedSongActions';
 import type {BotDownloadedAudio} from '../telegram/bot-search-protocol';
 import React from 'react';
@@ -58,6 +59,7 @@ interface Props {
  albumSaveBlockedReason?:string;
  saveAlbum?:React.ComponentProps<typeof AlbumPageController>['saveAlbum'];
  savedArtists?:readonly CatalogArtist[];canSaveArtist?:boolean;saveArtist?:(artist:CatalogArtist,save:boolean)=>Promise<boolean>;
+ recoverPendingCacheDownloads?:(signal:AbortSignal,playbackIntent?:boolean)=>Promise<boolean>;
  captureSongPlayback?:()=>SongPlaybackAttempt|null;captureSongDownload?:()=>SongPlaybackAttempt|null;captureSongCopyInspection?:()=>SongCopyInspection|null;
  libraryTrackIds?:ReadonlySet<string>;playlists?:readonly Playlist[];playerTrackId?:string|null;playerPlaying?:boolean;captureSongManagement?:(id:string)=>SongManagement|null;
  visible:boolean;scopeKey:string;client:TelegramSessionClient|null;phase:SessionState['phase'];
@@ -93,7 +95,7 @@ function searchErrorText(error:BotSearchError):string {
 }
 /** A song gesture owns one pipeline. Root retains local publication/playback authority. */
 export function BotProviderNotice({text}:{text:string}) {return <p role="status">Mensaje del bot: <bdi dir="auto">{text}</bdi></p>;}
-interface SongFlight {key:string;choice:SongChoice;target:BotSearchTarget;attempt:SongPlaybackAttempt;abort:AbortController;scope:string;client:TelegramSessionClient|null;networkCurrent:(()=>boolean)|null;revision:number|undefined;queryId:string|null;trackId?:string;saveOnly:boolean;phase:'lookup'|'update'|'query'|'choice'|'download'|'saving'|'play'|'done'|'error'}
+interface SongFlight {key:string;choice:SongChoice;target:BotSearchTarget;attempt:SongPlaybackAttempt;abort:AbortController;scope:string;client:TelegramSessionClient|null;networkCurrent:(()=>boolean)|null;revision:number|undefined;queryId:string|null;trackId?:string;saveOnly:boolean;queueSlots?:readonly (string|null)[];chosenIndex?:number;collectionSlots?:readonly CollectionSlot[];phase:'lookup'|'update'|'query'|'choice'|'download'|'saving'|'play'|'done'|'error'}
 export function MusicSearchController(props:Props){
  const [query,setQuery]=React.useState('');
  const [searchAlbum,setAlbum]=React.useState<{title:string;artist:string|null;editionId?:CatalogId;artworkUrl?:string;resume?:(()=>void)}|null>(null);
@@ -144,7 +146,7 @@ export function MusicSearchController(props:Props){
  const suggestionKey=React.useRef<string|null>(null),catalogKey=React.useRef<string|null>(null);
  const renderToken={};const renderEpoch=viewEpoch.current;
  React.useLayoutEffect(()=>{latest.current=props;mounted.current=true;committed.current=renderToken;return()=>{committed.current=null;};});
- React.useEffect(()=>()=>{singleAttempt.current?.abort();flight.current?.abort.abort();mounted.current=false;metadataAttempt.current?.abort.abort();},[]);
+ React.useEffect(()=>()=>{singleAttempt.current?.abort();downloadAbort.current?.abort();mounted.current=false;metadataAttempt.current?.abort.abort();},[]);
  React.useEffect(()=>{if(!props.visible||album||artist)return;let live=true;const trackId=props.playerTrackId??null,scope=props.scopeKey;setPlayingAliases({scope,trackId,keys:new Set()});const track=trackId?props.tracks.find(t=>t.id===trackId):undefined;if(!track)return()=>{live=false;};void readSongAliasKeys(track,()=>live&&props.visible).then(keys=>{if(live)setPlayingAliases({scope,trackId,keys});}).catch(()=>{if(live)setPlayingAliases({scope,trackId,keys:new Set()});});return()=>{live=false;};},[props.playerTrackId,props.scopeKey,props.visible,props.tracks,!!album,!!artist]);
  const current=()=>mounted.current&&committed.current===renderToken&&viewEpoch.current===renderEpoch&&latest.current.visible&&latest.current.scopeKey===props.scopeKey&&latest.current.client===props.client;
  const [artworkBatch,setArtworkBatch]=React.useState<{query:string;scope:string;data:unknown;pending:boolean}|null>(null);
@@ -155,7 +157,16 @@ export function MusicSearchController(props:Props){
  const client=props.client,state=client?.searchSnapshot()??props.searchState,action=client?.captureSearchActionCurrent(),cancel=client?.captureSearchCancel();
  const searchingCatalog=suggesting||catalogPending;
  React.useLayoutEffect(()=>searchingCatalog?client?.holdConnection?.():undefined,[client,searchingCatalog]);
- const choices=React.useMemo(()=>musicSearchCatalog(query,props.tracks,remoteQuery===normalizeMusicSuggestionsQuery(query)?remote:[],catalogQuery===normalizeMusicSuggestionsQuery(query)?editions:[],catalogQuery===normalizeMusicSuggestionsQuery(query)?artists:[],artworkBatch?.scope===props.scopeKey&&artworkBatch.query===normalizeMusicSuggestionsQuery(query)?albumHintsFromSongs(artworkBatch.data):[],artworkBatch?.scope===props.scopeKey&&artworkBatch.query===normalizeMusicSuggestionsQuery(query)?catalogSongsFromBatch(artworkBatch.data):[]),[query,props.tracks,remote,remoteQuery,catalogQuery,editions,artists,artworkBatch,props.scopeKey]);
+ const normalizedQuery=normalizeMusicSuggestionsQuery(query);
+ // LRCLIB answers first but ranks last; hold it until the first iTunes batch (or 2.5 s) so the worst rows are not painted first.
+ const [holdExpired,setHoldExpired]=React.useState(false);
+ React.useEffect(()=>{setHoldExpired(false);if(!query.trim())return;const timer=setTimeout(()=>setHoldExpired(true),2500);return()=>clearTimeout(timer);},[query]);
+ const firstBatchArrived=(artworkBatch?.scope===props.scopeKey&&artworkBatch.query===normalizedQuery&&!artworkBatch.pending)||catalogQuery===normalizedQuery;
+ const lrclibReleased=holdExpired||firstBatchArrived;
+ const lrclibHeld=!lrclibReleased&&remoteQuery===normalizedQuery&&remote.length>0;
+ const choices=React.useMemo(()=>musicSearchCatalog(query,props.tracks,remoteQuery===normalizeMusicSuggestionsQuery(query)&&lrclibReleased?remote:[],catalogQuery===normalizeMusicSuggestionsQuery(query)?editions:[],catalogQuery===normalizeMusicSuggestionsQuery(query)?artists:[],artworkBatch?.scope===props.scopeKey&&artworkBatch.query===normalizeMusicSuggestionsQuery(query)?albumHintsFromSongs(artworkBatch.data):[],artworkBatch?.scope===props.scopeKey&&artworkBatch.query===normalizeMusicSuggestionsQuery(query)?catalogSongsFromBatch(artworkBatch.data):[]),[query,props.tracks,remote,remoteQuery,lrclibReleased,catalogQuery,editions,artists,artworkBatch,props.scopeKey]);
+ // Memoized: rows (and their local/artwork matching) are rebuilt only when their inputs change, not on every render.
+ const suggestionRows=React.useMemo(()=>choices.map(c=>{const aliasesCurrent=playingAliases.scope===props.scopeKey&&playingAliases.trackId===props.playerTrackId;const exact=c.kind==='track'&&c.pendingEditionId===undefined&&aliasesCurrent&&playingAliases.keys.has(songChoiceKey(c as SongChoice)??'')?props.playerTrackId:undefined;const matches=c.kind==='track'&&c.pendingEditionId===undefined&&!exact?props.tracks.filter(t=>c.source==='local'?t.id===c.id.slice(6):compatibleSongMetadata(t,c)):[];const trackId=exact??(matches.length===1?matches[0].id:undefined);return {id:c.id,kind:c.kind,title:c.displayTitle??c.title,subtitle:(c.kind==='track'?[c.artist,c.album]:[c.artist]).filter(Boolean).join(' · ')||null,source:c.source,trackId,artworkUrl:c.artworkUrl??(c.kind==='track'&&c.artist&&c.duration&&artworkBatch?.scope===props.scopeKey&&artworkBatch.query===normalizeMusicSuggestionsQuery(query)?songArtwork(artworkBatch.data,{title:c.displayTitle??c.title,artist:c.artist,album:c.album,durationSeconds:c.duration}):null)}}),[choices,props.tracks,playingAliases,props.playerTrackId,props.scopeKey,artworkBatch,query]);
  const primary=props.bots?.providers[0]??null;
  const selectedProvider=primary?{id:primary.providerRef,username:primary.username,label:primary.label,supported:['ivkmbot','lydbot','ansmusicbot','kdmusic_bot','deezermusicbot'].includes(primary.username.toLowerCase())}:null;
  const prefetchOwned=!!downloads.prefetchFlight&&!flightPending()&&!albumCoordinator.running;
@@ -290,20 +301,24 @@ export function MusicSearchController(props:Props){
   if(choice.pendingEditionId!==undefined){
    client?.connectionActivity?.();
    edit();revokeMetadata();
-   const playbackAttempt=props.captureSongPlayback?.();
-   if(!playbackAttempt?.current()){setNotice('La biblioteca está ocupada o requiere revisión. Comprueba Almacenamiento.');return;}
    const abort=new AbortController(),scope=props.scopeKey,release=reserveSong();
    singleAttempt.current=abort;setResolvingSingle(true);setChosenId(id);setNotice(null);
-   const valid=()=>playbackAttempt.current()&&mounted.current&&!abort.signal.aborted&&singleAttempt.current===abort&&latest.current.scopeKey===scope&&latest.current.client===client;
+   const valid=()=>mounted.current&&latest.current.visible&&!abort.signal.aborted&&singleAttempt.current===abort&&latest.current.scopeKey===scope&&latest.current.client===client;
    try{
-    const result=await resolveSearchSingle(metadataCatalog,choice.pendingEditionId,{signal:abort.signal,current:valid});
+    let playbackAttempt=props.captureSongPlayback?.();
+    if(!playbackAttempt?.current()&&await props.recoverPendingCacheDownloads?.(abort.signal,true)&&valid())playbackAttempt=latest.current.captureSongPlayback?.();
     if(!valid())return;
+    if(!playbackAttempt?.current()){setNotice('La biblioteca está ocupada o requiere revisión. Comprueba Almacenamiento.');return;}
+    const attempt=playbackAttempt;
+    const currentAttempt=()=>valid()&&attempt.current();
+    const result=await resolveSearchSingle(metadataCatalog,choice.pendingEditionId,{signal:abort.signal,current:currentAttempt});
+    if(!currentAttempt())return;
     if(result.state!=='song'){
      if(result.state==='changed')setEditions(rows=>rows.map(e=>e.id===result.edition.id?result.edition:e));
      setNotice('No se pudo confirmar una única canción. Actualiza las sugerencias para comprobar la edición.');return;
     }
     singleAttempt.current=null;setResolvingSingle(false);
-    await resolvedSingleChoice.current?.(result.choice,playbackAttempt);
+    await resolvedSingleChoice.current?.(result.choice,attempt);
    }finally{if(singleAttempt.current===abort){singleAttempt.current=null;if(mounted.current)setResolvingSingle(false);}release();}
    return;
   }
@@ -326,14 +341,24 @@ export function MusicSearchController(props:Props){
   if(ownPending||flightPending()||albumCoordinator.running||albumCoordinator.dispatching||!capturedAttempt&&albumCoordinator.songFlight)return;
   const chosen=parseBotSearchTarget({title:choice.title.normalize('NFC').trim(),artist:choice.artist?.normalize('NFC').trim()||null,album:choice.album?.normalize('NFC').trim()||null,durationSeconds:choice.duration});
   if(!chosen){setNotice('Los metadatos de esta sugerencia no permiten identificar la canción.');return;}
-  const attempt=capturedAttempt??(saveOnly?props.captureSongDownload:props.captureSongPlayback)?.();if(!attempt?.current()){setNotice('La biblioteca está ocupada o requiere revisión. Comprueba Almacenamiento.');return;}
   const capturedProviders=providers.map(p=>({...p})),networkCurrent=client?.captureBotsCurrent();
   old?.abort.abort();const abort=new AbortController();downloadAbort.current=abort;
-  const f:SongFlight={key,choice,target:chosen,attempt,abort,scope:props.scopeKey,client,networkCurrent:null,revision:props.bots?.revision,queryId:null,saveOnly,phase:'lookup'};flight.current=f;
-  catalogAbort.current?.abort();setCatalogPending(false);revokeMetadata();bump();chosenDraft.current=query;setChosenId(id);setDownload(null);setSongError(null);setSelectedResult(null);setNotice('Comprobando si ya tienes esta canción…');
   const release=capturedAttempt?undefined:reserveSong();
+  const gestureCurrent=()=>mounted.current&&!abort.signal.aborted&&latest.current.visible&&latest.current.scopeKey===props.scopeKey&&latest.current.client===client;
+  const capture=()=> (saveOnly?latest.current.captureSongDownload:latest.current.captureSongPlayback)?.();
+  let activeFlight:SongFlight|undefined;
   try{
-   const local=await attempt.lookup(choice,abort.signal);if(!live(f))return;
+   let attempt=capturedAttempt??capture();
+   if(!attempt?.current()&&!capturedAttempt&&props.recoverPendingCacheDownloads){
+    await prefetchSettled;
+    if(gestureCurrent()&&await props.recoverPendingCacheDownloads(abort.signal,!saveOnly)&&gestureCurrent())attempt=capture();
+   }
+   if(!capturedAttempt&&!gestureCurrent())return;
+   if(!attempt?.current()){setNotice('La biblioteca está ocupada o requiere revisión. Comprueba Almacenamiento.');return;}
+   const f:SongFlight={key,choice,target:chosen,attempt,abort,scope:props.scopeKey,client,networkCurrent:null,revision:props.bots?.revision,queryId:null,saveOnly,queueSlots,chosenIndex,collectionSlots,phase:'lookup'};
+   activeFlight=f;flight.current=f;
+   catalogAbort.current?.abort();setCatalogPending(false);revokeMetadata();bump();chosenDraft.current=query;setChosenId(id);setDownload(null);setSongError(null);setSelectedResult(null);setDisplayedQuery(null);setNotice('Comprobando si ya tienes esta canción…');
+   const local=await attempt.lookup(choice,abort.signal,true);if(!live(f))return;
    if(local){
     await attempt.rememberAlias?.(choice,local,abort.signal);
     if(!live(f))return;
@@ -346,27 +371,34 @@ export function MusicSearchController(props:Props){
    if(client)await new Promise<void>(resolve=>{let unsubscribe=()=>{};const done=()=>{unsubscribe();abort.signal.removeEventListener('abort',done);resolve();};const check=()=>{const snapshot=client.searchSnapshot();if(!live(f)||!snapshot.pending&&!snapshot.cancelling)done();};unsubscribe=client.subscribeSearch(check);abort.signal.addEventListener('abort',done,{once:true});check();});
    if(!live(f))return;const fresh=client?.searchSnapshot();const freshReady=latest.current.canConnect&&latest.current.phase==='connected'&&!!fresh?.available&&!fresh.pending&&!fresh.cancelling&&!fresh.retryBlocked&&(fresh.retryAt===null||fresh.retryAt<=Date.now());
    if(!freshReady||!capturedProviders.length||!client||f.revision===undefined){f.phase='error';setNotice(!capturedProviders.length?'Añade un bot compatible en «Bots de música» para conseguir esta canción.':'Conecta Telegram para conseguir esta canción. Las copias ya descargadas no necesitan conexión.');pulse();return;}
+   if(fresh.error==='uncertain'||fresh.error==='cancelled'||fresh.error==='expired'){
+    const allowed=client.captureSearchActionCurrent();
+    client.clearSearch(allowed);
+   }
    f.phase='update';
    const allowed=await downloadWithCurrentApp(props.accountId,{kind:'song',choice},()=>live(f)&&latest.current.accountId===props.accountId);
    if(!live(f))return;
    if(!allowed){f.phase='done';setNotice(null);pulse();return;}
    f.networkCurrent=networkCurrent??null;if(!f.networkCurrent||!live(f))return;
    f.phase='query';setDownload({phase:'network',bytes:0,total:0});
-   const result=await acquireFromOrderedBots({client,providers:capturedProviders,revision:f.revision,target:chosen,signal:abort.signal,current:()=>live(f),networkCurrent:f.networkCurrent,progress:(bot,index,queryId)=>{if(!live(f))return;f.queryId=queryId;setDisplayedQuery(queryId);setNotice(`Probando ${bot.label} (${index+1}/${capturedProviders.length})…`);pulse();}});
+   const result=await downloadSong({client,providers:capturedProviders,revision:f.revision,songTarget:chosen,signal:abort.signal,
+    current:()=>live(f),networkCurrent:f.networkCurrent,
+    audioCurrent:()=>!!f.networkCurrent?.()&&client.botsSnapshot().revision===f.revision,choice,attempt,index:0,
+    mark:pending=>{if(live(f)&&pending.kind==='network'){f.phase='query';setDownload({phase:'network',bytes:0,total:0});}},
+    message:message=>{if(live(f))setNotice(message);},
+    onSaveProgress:(bytes,total)=>{if(live(f)){f.phase='saving';setDownload({phase:'saving',bytes,total});}},
+    progress:(bot,index,queryId)=>{if(!live(f))return;f.queryId=queryId;setDisplayedQuery(queryId);setNotice(`Probando ${bot.label} (${index+1}/${capturedProviders.length})…`);pulse();}});
    if(!flightCurrent(f))return;
    if(!live(f)){f.phase='error';setDownload(null);setSongError('La conexión o el permiso se interrumpió. No se iniciará música.');pulse();return;}
-   if(result.state!=='audio'){f.phase='error';setDownload(null);setNotice(result.state==='known-failure'?acquisitionFailureText(result.reasons):'No se pudo confirmar la operación. Revisa Telegram antes de repetirla.');pulse();return;}
-   const audio=result.audio;f.phase='saving';setDownload({phase:'saving',bytes:0,total:audio.bytes});setNotice('Verificando la única copia local…');
-   const saved=await f.attempt.save(audio,f.choice,abort.signal,bytes=>{if(live(f))setDownload({phase:'saving',bytes,total:audio.bytes});});
-   if(saved.state==='saved'&&saved.trackId)f.trackId=saved.trackId;
-   if(mounted.current&&flight.current===f&&abort.signal.aborted){f.phase=saved.state==='uncertain'?'error':'done';setDownload(null);setSongError(null);setNotice(saved.state==='saved'?'La copia ya estaba confirmada y se conserva. No se iniciará la reproducción.':saved.state==='uncertain'?'La copia requiere revisión. No repitas la descarga hasta comprobar Almacenamiento.':'Operación detenida sin publicar otra copia ni iniciar música.');pulse();return;}
-   if(!mounted.current||flight.current!==f)return;
-   if(!live(f)){f.phase=saved.state==='uncertain'?'error':'done';setDownload(null);setSongError(null);setNotice(saved.state==='uncertain'?'La copia requiere revisión. No repitas la descarga hasta comprobar Almacenamiento.':'Se conserva tu última acción del reproductor. No se iniciará la canción pendiente.');pulse();return;}
-   if(saved.state==='saved'&&saved.trackId){await finishPlay(f,saved.trackId,queueSlots,chosenIndex,collectionSlots);return;}
-   f.phase='error';setDownload({phase:saved.state==='uncertain'?'uncertain':'failed',bytes:0,total:audio.bytes});setNotice(saved.state==='uncertain'?'La copia requiere revisión. No repitas la descarga hasta comprobar Almacenamiento.':'No se pudo guardar la canción.');pulse();
-  }catch(error){if(flightCurrent(f)){f.phase='error';setDownload(null);setNotice(error instanceof Error?error.message:'No se pudo comprobar la copia local.');pulse();}}
+   if(result.state==='downloaded'&&result.trackId){await finishPlay(f,result.trackId,queueSlots,chosenIndex,collectionSlots);return;}
+   f.phase='error';setDownload(null);
+   setNotice(result.state==='uncertain'?'La copia requiere revisión en Almacenamiento.':
+    'message' in result&&result.message?result.message:'No se pudo guardar la canción.');
+   pulse();
+  }catch(error){const f=activeFlight;if(!f&&gestureCurrent())setNotice('No se pudo comprobar la copia local.');if(f&&flightCurrent(f)){f.phase='error';setDownload(null);setNotice(error instanceof Error?error.message:'No se pudo comprobar la copia local.');pulse();}}
   finally{
-   if(mounted.current&&flight.current===f&&flightPending()){f.phase='error';setDownload(null);pulse();}
+   const f=activeFlight;
+   if(f&&mounted.current&&flight.current===f&&flightPending()){f.phase=f.abort.signal.aborted?'done':'error';setDownload(null);pulse();}
    release?.();
   }
  }
@@ -405,16 +437,19 @@ export function MusicSearchController(props:Props){
   const body=terminal?(selected.phase==='done'?(selected.trackId?'Canción guardada y preparada.':'Operación detenida. Comprueba la canción en Pulso.'):'No se pudo completar la descarga. Revisa Pulso.'):selected.phase==='saving'?'Verificando y guardando canción…':percent===null?'Buscando una copia de la canción…':`Descargando canción · ${percent}%`;
   downloadNotifications.notify('song',selected,selected.choice.displayTitle??selected.choice.title,body,terminal,()=>flightCurrent(selected));
  },[selected,selected?.phase,notificationProgress?.bytes,notificationProgress?.total]);
- const songActions=resolvingSingle?<div ref={actionArea} className="music-search-selection song-load-lookup"><p role="status">Buscando la canción…</p><progress aria-label="Preparando canción"/><button type="button" onClick={cancelSong}>Cancelar carga</button></div>:selected&&(ownPending||saving||localPending||organizing||songError||state?.error||selected.phase==='error')&&<div ref={actionArea} className="music-search-selection">{!['done','error'].includes(selected.phase)&&state?.queryId===selected.queryId&&state?.providerNotice&&<BotProviderNotice text={state.providerNotice}/>}<SelectedSongActions key={selected.key} title={selected.choice.displayTitle??selected.choice.title} artist={selected.choice.artist}
-  status={notice??(ownPending?'Obteniendo la canción…':null)} error={songError??(state?.error?searchErrorText(state.error):selected.phase==='error'?notice:null)}
+ const selectedSearchError=selected&&state?.error&&((selected.queryId!==null&&state.queryId===selected.queryId)||
+  (selected.phase==='error'&&!songError&&!notice))?searchErrorText(state.error):null;
+ const selectionError=songError??(selected?.phase==='error'?notice:null)??selectedSearchError;
+ const songActions=resolvingSingle?<div ref={actionArea} className="music-search-selection song-load-lookup" aria-busy="true"><p className="pulso-visually-hidden" role="status">Buscando la canción…</p><button type="button" className="song-load-cancel" aria-label="Cancelar carga" onClick={cancelSong}>Cancelar</button></div>:selected&&(ownPending||saving||localPending||organizing||selectionError||selected.phase==='error')&&<div ref={actionArea} className="music-search-selection">{!['done','error'].includes(selected.phase)&&state?.queryId===selected.queryId&&state?.providerNotice&&<BotProviderNotice text={state.providerNotice}/>}<SelectedSongActions key={selected.key} title={selected.choice.displayTitle??selected.choice.title} artist={selected.choice.artist}
+  status={notice??(ownPending?'Obteniendo la canción…':null)} error={selectionError}
   pending={ownPending||saving||localPending||organizing} progress={ownPending||saving?(download?.total?download:state?.downloadProgress):null}
   inLibrary={!!selected.trackId&&!!props.libraryTrackIds?.has(selected.trackId)}
   canAdd={!!selected.trackId&&!!management?.current()&&!ownPending&&!localPending&&!saving&&!organizing}
   canPlay={!!management?.playReady&&!!management.current()&&!ownPending&&!localPending&&!saving&&!organizing}
   playlists={props.playlists??[]} canAddToPlaylist={!!selected.trackId&&!!management?.current()&&!ownPending&&!localPending&&!saving&&!organizing}
-  onAdd={()=>void manage('add')} onAddToPlaylist={id=>void manage('playlist',id)} onPlay={()=>void manage('play')} onCancel={cancelSong} current={current}/></div>;
+  onAdd={()=>void manage('add')} onAddToPlaylist={id=>void manage('playlist',id)} onPlay={()=>void manage('play')} onCancel={cancelSong} onRetry={()=>void chooseChoice(selected.choice,undefined,selected.saveOnly,selected.queueSlots,selected.chosenIndex,selected.collectionSlots)} current={current}/></div>;
  return <><p className="pulso-visually-hidden" role="status" aria-live="polite">{notice}</p><div ref={searchContainer} hidden={!!album||!!artist}><MusicSearchPanel trackMenuHost={props.trackMenuHost} localAvailableTrackIds={new Set([...(props.localAvailability??[])].filter(([,value])=>value.state==='available').map(([id])=>id))} songActions={album?null:songActions} query={query} onQueryFocus={()=>client?.connectionActivity?.()} onQueryChange={value=>{if(!current())return;client?.connectionActivity?.();edit(true);setQuery(value.slice(0,640));}}
-  suggestions={choices.map(c=>{const aliasesCurrent=playingAliases.scope===props.scopeKey&&playingAliases.trackId===props.playerTrackId;const exact=c.kind==='track'&&c.pendingEditionId===undefined&&aliasesCurrent&&playingAliases.keys.has(songChoiceKey(c as SongChoice)??'')?props.playerTrackId:undefined;const matches=c.kind==='track'&&c.pendingEditionId===undefined&&!exact?props.tracks.filter(t=>c.source==='local'?t.id===c.id.slice(6):compatibleSongMetadata(t,c)):[];const trackId=exact??(matches.length===1?matches[0].id:undefined);return {id:c.id,kind:c.kind,title:c.displayTitle??c.title,subtitle:(c.kind==='track'?[c.artist,c.album]:[c.artist]).filter(Boolean).join(' · ')||null,source:c.source,trackId,artworkUrl:c.artworkUrl??(c.kind==='track'&&c.artist&&c.duration&&artworkBatch?.scope===props.scopeKey&&artworkBatch.query===normalizeMusicSuggestionsQuery(query)?songArtwork(artworkBatch.data,{title:c.displayTitle??c.title,artist:c.artist,album:c.album,durationSeconds:c.duration}):null)}})} resultsVisible={!!query.trim()&&!album&&!artist&&props.visible} selectedSuggestionId={chosenId} suggestionFeedback={blockedChoice} playingTrackIds={props.playerPlaying&&props.playerTrackId?new Set([props.playerTrackId]):undefined} suggestionsPending={suggesting||catalogPending} suggestionsError={[suggestionError,catalogError].filter(Boolean).join(' ')||null} suggestionsNotice={suggestionNotice}
+  suggestions={suggestionRows} resultsVisible={!!query.trim()&&!album&&!artist&&props.visible} surfaceVisible={!album&&!artist&&props.visible} selectedSuggestionId={chosenId} suggestionFeedback={blockedChoice} playingTrackIds={props.playerPlaying&&props.playerTrackId?new Set([props.playerTrackId]):undefined} suggestionsPending={suggesting||catalogPending||lrclibHeld} suggestionsError={[suggestionError,catalogError].filter(Boolean).join(' ')||null} suggestionsNotice={suggestionNotice}
   onRetrySuggestions={()=>{if(current()&&!ownPending&&!flightPending()&&!singleAttempt.current){edit();setRetry(n=>n+1);}}}
   primaryProvider={selectedProvider}
   hasSupportedProvider={providers.length>0}
@@ -423,9 +458,9 @@ export function MusicSearchController(props:Props){
   onCancel={cancelSong}
   downloadStatus={download?.phase==='saving'?'Guardando copia verificada…':null} downloadProgress={saving?download:state?.downloadProgress??null} onCancelDownload={saving?cancelSong:undefined}
   automaticSelection results={results} selectedResultId={selectedResult} onSelectResult={()=>{}}
-  status={rateNotice??notice??(displayedQuery&&state?.queryId===displayedQuery&&!state.error&&results.length?'Respuesta del bot recibida. Revisa las opciones; la identidad musical sigue sin confirmar.':null)} error={state?.error?searchErrorText(state.error):null} uncertain={state?.delivery==='uncertain'} current={current}/></div>
+  status={rateNotice??notice??(displayedQuery&&state?.queryId===displayedQuery&&!state.error&&results.length?'El bot respondió. Se usará la versión que mejor coincide.':null)} error={displayedQuery!==null&&state?.queryId===displayedQuery&&state.error?searchErrorText(state.error):null} uncertain={displayedQuery!==null&&state?.queryId===displayedQuery&&state.delivery==='uncertain'} current={current}/></div>
   {artist&&<div hidden={!!album}><ArtistPage key={artist.id} artist={artist} saved={props.savedArtists?.some(row=>row.id===artist.id)} onSave={props.saveArtist} saveDisabled={!props.canSaveArtist} scope={props.scopeKey} visible={props.visible&&!album} onBack={()=>{if(!current())return;navigationReturn.current={scope:props.scopeKey,kind:'search',opener:artistOpener.current,position:artistScroll.current};setArtist(null);}} onAlbum={(row,opener)=>{if(!current())return;albumOpener.current=opener;albumScroll.current=[window.scrollX,window.scrollY];setAlbum({title:row.title,artist:row.artist,editionId:row.id,artworkUrl:row.artworkUrl});}}/></div>}
   {album&&<AlbumPageController accountId={props.accountId} resumeDownload={props.libraryAlbum?undefined:searchAlbum?.resume} savedAlbums={props.savedAlbums}
     fixedDetail={props.libraryAlbum?.fixedDetail} libraryView={!!props.libraryAlbum} albumOptions={props.libraryAlbum?.options} onShowLocalTracks={props.libraryAlbum?.onShowLocalTracks}
-    localTracks={props.tracks} songAliases={props.songAliases} localAvailability={props.localAvailability} albumSaveBlockedReason={props.albumSaveBlockedReason} saveAlbum={props.saveAlbum} coordinator={albumCoordinator} title={album.title} artist={album.artist} editionId={album.editionId} artworkUrl={album.artworkUrl} trackMenuHost={props.trackMenuHost} playerPlaying={props.playerPlaying} playerTrackId={props.playerTrackId} searchBatch={artist?undefined:artworkBatch?.scope===props.scopeKey&&artworkBatch.query===normalizeMusicSuggestionsQuery(query)?artworkBatch:normalizeMusicSuggestionsQuery(query)?pendingArtworkBatch:undefined} backLabel={artist?'Volver al artista':undefined} scope={props.scopeKey} visible={props.visible} songPending={!!downloads.songFlight} captureInspection={props.captureSongCopyInspection} actionKey={selected?.choice.id??null} selectedKey={selected?.phase==='done'&&selected.trackId?selected.choice.id:null} libraryTrackIds={props.libraryTrackIds} client={client} revision={props.bots?.revision} provider={selectedProvider?.supported?provider:null} providers={providers} capture={()=>current()?(props.captureSongDownload??props.captureSongPlayback)?.()??null:null} management={id=>props.captureSongManagement?.(id)??null} songActions={songActions} onChoose={(choice,queueSlots,chosenIndex,collectionSlots)=>{if(current())void chooseChoice(choice,undefined,false,queueSlots,chosenIndex,collectionSlots);}} onBack={()=>{if(!current())return;if(props.libraryAlbum){props.libraryAlbum.onBack();return;}navigationReturn.current={scope:props.scopeKey,kind:artist?'artist':'search',opener:albumOpener.current,position:albumScroll.current};setAlbum(null);}}/>}</>;
+    localTracks={props.tracks} songAliases={props.songAliases} localAvailability={props.localAvailability} albumSaveBlockedReason={props.albumSaveBlockedReason} saveAlbum={props.saveAlbum} coordinator={albumCoordinator} title={album.title} artist={album.artist} editionId={album.editionId} artworkUrl={album.artworkUrl} trackMenuHost={props.trackMenuHost} playerPlaying={props.playerPlaying} playerTrackId={props.playerTrackId} searchBatch={artist?undefined:artworkBatch?.scope===props.scopeKey&&artworkBatch.query===normalizeMusicSuggestionsQuery(query)?artworkBatch:normalizeMusicSuggestionsQuery(query)?pendingArtworkBatch:undefined} backLabel={artist?'Volver al artista':undefined} scope={props.scopeKey} visible={props.visible} songPending={!!downloads.songFlight} captureInspection={props.captureSongCopyInspection} actionKey={selected?.choice.id??null} selectedKey={selected?.phase==='done'&&selected.trackId?selected.choice.id:null} libraryTrackIds={props.libraryTrackIds} client={client} revision={props.bots?.revision} provider={selectedProvider?.supported?provider:null} providers={providers} recoverPendingCacheDownloads={props.recoverPendingCacheDownloads} capture={()=>current()?(props.captureSongDownload??props.captureSongPlayback)?.()??null:null} management={id=>props.captureSongManagement?.(id)??null} songActions={songActions} onChoose={(choice,queueSlots,chosenIndex,collectionSlots)=>{if(current())void chooseChoice(choice,undefined,false,queueSlots,chosenIndex,collectionSlots);}} onBack={()=>{if(!current())return;if(props.libraryAlbum){props.libraryAlbum.onBack();return;}navigationReturn.current={scope:props.scopeKey,kind:artist?'artist':'search',opener:albumOpener.current,position:albumScroll.current};setAlbum(null);}}/>}</>;
 }

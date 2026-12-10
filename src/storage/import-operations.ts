@@ -219,7 +219,7 @@ async function deduplicateOperationCore(job:ImportOperation,signal?:AbortSignal,
  }
  throw error;}finally{detach();}
  }finally{closeDatabase(db);}
- if(next){checkUse('cleanup',guard);next=await cleanupOperation(next,guard);return updateOperation(next,{state:'sealed'},guard);}
+ if(next){checkUse('cleanup',guard);return cleanupOperation(next,guard);}
 }
 function abortOnSignal(tx:IDBTransaction,signal?:AbortSignal){
  const abort=()=>{try{tx.abort();}catch{/* Commit already settled: preserve it. */}};
@@ -276,7 +276,8 @@ async function cleanupOperationCore(job:ImportOperation,guard?:ImportOperationGu
  cursor.onsuccess=()=>{try{checkUse('cleanup',guard);const c=cursor.result;if(c){c.delete();c.continue();}}catch{try{tx.abort();}catch{/* terminal */}}};await done;
  }finally{closeDatabase(db);}
  }
- return updateOperation(job,{state:'discarded'},guard);
+ // A confirmed result already exists. Commit its terminal state with cleanup.
+ return updateOperation(job,{state:job.result?'sealed':'discarded'},guard);
  });
 }
 /** UI entry point. Acquires the same writer lock as importFile; do not wrap in that lock.
@@ -287,7 +288,7 @@ async function recoverImportOperationCore(operationId:string,expectedRevision:nu
  checkUse('read',guard);let job=await importOperation(operationId);
  if(!job||job.revision!==expectedRevision)fail('reconcile','internal','conflict','idb');
  if(terminal(job))return job;
- if(job.state==='cleanup'&&job.result){const cleaned=await cleanupOperation(job,guard);return updateOperation(cleaned,{state:'sealed'},guard);}
+ if(job.state==='cleanup'&&job.result)return cleanupOperation(job,guard);
  // A fresh connection resolves post-commit uncertainty before any deletion or publication.
  const assets=await all<LocalAsset>('assets');
  if(assets.some(a=>a.backend===job!.backend&&a.storageKey===job!.storageKey))fail('reconcile','internal','conflict','idb');

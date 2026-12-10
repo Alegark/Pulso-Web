@@ -44,7 +44,7 @@ export async function runSingleGroups(e){
    if(action==='playback'){await input().fill('MUSIC_FLOW Song');await panel().locator('[data-catalog-kind="track"]').first().click();await playing();api.hold=true;}
    await search(action==='playback'?'MUSIC_FLOW Single':'MUSIC_FLOW Album');const rpc=report.rpc.length,plays=await e.page().evaluate(()=>MUSIC_FLOW.playCalls);await pending().evaluate(el=>{const k=Object.keys(el).find(k=>k.startsWith('__reactProps$'));MUSIC_FLOW.saved.singleClick=el[k].onClick;});
    await pending().click();await wait(()=>api.held.length===1);if(report.readinessProbe&&action!=='playback')assert.equal(await e.page().evaluate(()=>globalThis.__MUSIC_FLOWupdateWorkPending()),true,'pending single must block automatic updates');await e.page().evaluate(()=>{const fn=MUSIC_FLOW.saved.singleClick;fn({currentTarget:document.body});fn({currentTarget:document.body});});assert.equal(api.held.length,1);
-   if(action==='cancel')await button('Cancelar consulta').click();else if(action==='edit')await input().fill('Another Query');else await button('Pausar desde minirreproductor').click();
+   if(action==='cancel')await button('Cancelar consulta').click();else if(action==='edit')await input().fill('Another Query');else await button('Pausar').click();
    await api.release();await e.page().waitForTimeout(300);if(report.readinessProbe&&action!=='playback')assert.equal(await e.page().evaluate(()=>globalThis.__MUSIC_FLOWupdateWorkPending()),false,'cancelled single releases update blocker');assert.equal(report.rpc.length,rpc);assert.equal(await e.page().evaluate(()=>MUSIC_FLOW.playCalls),plays);assert.equal((await state()).assets.length,action==='playback'?1:0);if(action==='playback')assert((await observe()).audio[0].paused);outcomes.push(action);
   }
   return {lateMetadataRejected:outcomes,telegram:0,playback:0};
@@ -90,7 +90,7 @@ export async function runSingleGroups(e){
    await playing();await idle();await e.nav('Biblioteca').click();await e.nav('Buscar').click();
    const saved=await state(),seen=await observe();assert.equal(saved.assets.length,1);assert.equal(saved.tracks.length,1);assert.equal(saved.assets[0].sha256,report.songFixture.sha256);assert.equal(saved.assets[0].bytes,report.songFixture.bytes);
    assert.equal(sends()-n,1);assert.equal(callbacks()-c,1);assert.equal(await e.page().evaluate(()=>MUSIC_FLOW.playCalls),1);
-   assert.equal(seen.panel.pending,false);assert.equal(seen.panel.error,null);assert.match(seen.panel.status,/Reproduciendo/);assert.equal(await panel().locator('.selected-song-actions').getByRole('button',{name:'Agregar canción',exact:true}).isEnabled(),true);
+   assert.equal(seen.panel.pending,false);assert.equal(seen.panel.error,null);assert.match(seen.panel.status,/Reproduciendo/);assert.equal(await panel().locator('.selected-song-actions').getByRole('button',{name:'Añadir a Biblioteca',exact:true}).isEnabled(),true);
    assert.equal(seen.workers.flatMap(w=>w.sent).filter(r=>r.version===2&&r.type==='import').length,1);
    if(report.readinessProbe)assert.equal(await e.page().evaluate(()=>__MUSIC_FLOWupdateWorkPending()),false);
    outcomes.push({boundary,sends:1,callbacks:1,imports:1,assets:1,sha256:saved.assets[0].sha256,bytes:saved.assets[0].bytes});
@@ -113,7 +113,7 @@ export async function runSingleGroups(e){
    else await wait(()=>fixture.pendingCount===1);
    await e.nav('Inicio').click();await e.nav('Biblioteca').click();
    if(action.startsWith('cancel-')){await e.nav('Buscar').click();await panel().locator('.selected-song-actions').getByRole('button',{name:'Cancelar',exact:true}).click();}
-   else if(action==='pause')await button('Pausar desde minirreproductor').click();
+   else if(action==='pause')await button('Pausar').click();
    else if(action==='other'){const previous=(await observe()).audio[0].src;await e.page().locator('.mini-player').getByRole('button',{name:'Siguiente',exact:true}).click();await e.page().waitForFunction(previous=>!MUSIC_FLOW.audio[0].paused&&MUSIC_FLOW.audio[0].src!==previous,previous);}
    else if(action==='stop'){await button('Configuración').click();const account=e.page().locator('.settings-group').filter({has:e.page().locator('summary').filter({hasText:'Cuenta y fuentes'})}).first();if(await account.getAttribute('open')===null)await account.locator('summary').first().click();await button('Detener conexión local').click();}
    else if(action==='database')await e.page().evaluate(()=>{const db=MUSIC_FLOW.dbs.find(d=>d.name==='pulso-web-local-v1'&&typeof d.onversionchange==='function');db.dispatchEvent(new Event('close'));});
@@ -142,7 +142,7 @@ export async function runSingleGroups(e){
    const start=report.rpc.length,plays=await e.page().evaluate(()=>MUSIC_FLOW.playCalls);
    await input().fill('MUSIC_FLOW Song');await e.page().waitForFunction(()=>MUSIC_FLOW.panel().suggestions.some(r=>r.source==='lrclib')&&!MUSIC_FLOW.panel().suggestionsPending);
    await panel().locator('[data-catalog-kind="track"]').first().click();
-   if(field==='artist'){await wait(()=>fixture.pendingCount===1);assert.equal(await panel().getByRole('button',{name:'Agregar canción',exact:true}).isDisabled(),true);for(const width of [320,390]){await e.page().setViewportSize({width,height:844});await e.page().evaluate(()=>{const l=document.createElement('link');l.rel='stylesheet';l.href='/__musicflow/zoom.css';l.dataset.d02Zoom='1';document.head.append(l);});await e.page().waitForTimeout(100);assert(await e.page().evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await panel().getByRole('button',{name:'Agregar canción',exact:true}).scrollIntoViewIfNeeded();if(process.env.MUSIC_FLOW_ENGINE!=='webkit')await e.page().screenshot({caret:'initial',path:report.run+'/d02-disabled-'+width+'.png'});}fixture.resume();}
+   if(field==='artist'){await wait(()=>fixture.pendingCount===1);assert.equal(await panel().getByRole('button',{name:'Añadir a Biblioteca',exact:true}).isDisabled(),true);for(const width of [320,390]){await e.page().setViewportSize({width,height:844});await e.page().evaluate(()=>{const l=document.createElement('link');l.rel='stylesheet';l.href='/__musicflow/zoom.css';l.dataset.d02Zoom='1';document.head.append(l);});await e.page().waitForTimeout(100);assert(await e.page().evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await panel().getByRole('button',{name:'Añadir a Biblioteca',exact:true}).scrollIntoViewIfNeeded();if(process.env.MUSIC_FLOW_ENGINE!=='webkit')await e.page().screenshot({caret:'initial',path:report.run+'/d02-disabled-'+width+'.png'});}fixture.resume();}
    if(field==='control')await playing();else await e.page().waitForFunction(()=>/D0[12]/.test(MUSIC_FLOW.panel().error??MUSIC_FLOW.panel().status??''),null,{timeout:150000});
    await idle();const saved=await state(),o=await observe(),rpc=report.rpc.slice(start),message=o.panel.error??o.panel.status;
    assert.equal(saved.assets.length,field==='control'?1:0);assert.equal(saved.tracks.length,field==='control'?1:0);assert.equal(await e.page().evaluate(()=>MUSIC_FLOW.playCalls)-plays,field==='control'?1:0);

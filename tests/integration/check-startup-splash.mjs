@@ -158,9 +158,9 @@ try{
      await status.waitFor({state:'attached'});
      assert.match(await dialog.ariaSnapshot(),/status: Comprobando tu sesión/);
      assert.equal(await status.evaluate(isPainted),false,'El estado de sesión ocupa espacio visible');
-     const logo=dialog.locator('img[src="/icons/pulso-192.png"]');
+     const logo=dialog.locator('.account-dialog__loading-logo');
      await logo.waitFor();
-     await page.waitForFunction(()=>document.querySelector('dialog[open] img')?.naturalWidth===192);
+     await page.waitForFunction(()=>document.querySelector('dialog[open] img')?.naturalWidth===650);
      // Mutate the existing same-origin stylesheet without relaxing the app's CSP.
      await page.evaluate(()=>{
       const sheet=[...document.styleSheets].find(sheet=>sheet.href?.startsWith(location.origin));
@@ -242,7 +242,7 @@ try{
     await page.goto(origin);
     await waitRestored(page);
     await openFavorites(page);
-    await page.getByRole('button',{name:'Escuchar Sintética 2',exact:true}).click();
+    await page.getByRole('button',{name:/^Escuchar Sintética 2(, |$)/}).click();
     await page.waitForFunction(()=>!window.startupAudio.paused&&window.startupAudio.currentTime>.1);
     const trace=await page.evaluate(()=>window.startupNotices);
     assert.equal(trace.some(entry=>entry.painted&&entry.text.includes('Cola lista y pausada')),false);
@@ -278,7 +278,7 @@ try{
     const startup=await page.evaluate(()=>window.startupNotices);
     assert.equal(await page.evaluate(()=>window.failedQueueReads),1);
     await openFavorites(page);
-    await page.getByRole('button',{name:'Escuchar Sintética 2',exact:true}).click();
+    await page.getByRole('button',{name:/^Escuchar Sintética 2(, |$)/}).click();
     await page.waitForFunction(()=>!window.startupAudio.paused);
     assert.match(failure,/status: No se pudo leer la cola guardada/);
     assert.deepEqual(startup.filter(entry=>entry.painted),[]);

@@ -8,12 +8,12 @@ test('artist-first numbered menu preserves exact title, complete performer and e
  for(const label of ['Own artist & Guest - Synthetic song (Album Version)','Own artist - Synthetic song (Live)','Own artist - Synthetic song (Remix)','Own artist - Synthetic song (Album-Version)','Own artist - Synthetic song (Album Version) (Live)','Tracks','Albums','Artists','Close'])assert.equal(matchingSongRows([option(label)],target).length,0,label);
  for(const missing of [{...target,album:null},{...target,durationSeconds:null}])assert.equal(matchingSongRows([option('Own artist - Synthetic song (Album Version)')],missing).length,0);
 });
-test('alias audio tightens duration to one second and ordinary recordings retain five seconds',()=>{
- const audio:BotSearchRow={rowRef:'00000000-0000-4000-8000-000000000002',kind:'audio',correlation:'recent',title:'Synthetic song (Album Version)',performer:'Own artist',durationSeconds:100.5,mimeType:'audio/mpeg',bytes:100};
+test('alias audio tightens duration to five seconds and ordinary recordings allow fifteen seconds',()=>{
+ const audio:BotSearchRow={rowRef:'00000000-0000-4000-8000-000000000002',kind:'audio',correlation:'recent',title:'Synthetic song (Album Version)',performer:'Own artist',durationSeconds:105,mimeType:'audio/mpeg',bytes:100};
  assert.equal(matchingSongRows([audio],target).length,1);
- assert.equal(matchingSongRows([{...audio,durationSeconds:101.01}],target).length,0);
- assert.equal(matchingSongRows([{...audio,title:target.title,durationSeconds:105}],target).length,1);
- assert.equal(matchingSongRows([{...audio,title:target.title,durationSeconds:105.01}],target).length,0);
+ assert.equal(matchingSongRows([{...audio,durationSeconds:105.01}],target).length,0);
+ assert.equal(matchingSongRows([{...audio,title:target.title,durationSeconds:115}],target).length,1);
+ assert.equal(matchingSongRows([{...audio,title:target.title,durationSeconds:115.01}],target).length,0);
 });
 test('downloaded alias DTO is detached, bounded and requires complete catalogue context',()=>{
  const raw={blob:new Blob(['x'],{type:'audio/mpeg'}),bytes:1,mime:'audio/mpeg',sha256:'a'.repeat(64),target,recordingTitle:'Synthetic song (Album Version)'};

@@ -1,5 +1,6 @@
+import {songCount} from '../library/plural';
 import {useEffect,useRef,useState} from 'react';
-import {readSpotifyPlaylist,spotifyPlaylistId,type SpotifyImportResult} from '../playlists/spotify-import';
+import {readSpotifyPlaylist,spotifyPlaylistId,type SpotifyImportMode,type SpotifyImportResult} from '../playlists/spotify-import';
 import {loadYoutubePlaylist,parsePlaylistId,youtubeFailureText,youtubeItemsToSongs} from '../library/youtube-playlist';
 import type {YoutubeImportInput,YoutubeImportResult} from '../playlists/youtube-import';
 import './spotify-playlist-import.css';
@@ -10,7 +11,7 @@ export type YoutubeImportSummary=YoutubeImportResult&{available:number;missingTr
 export function SpotifyPlaylistImport({canImport,canDownload,onImport,onImportYoutube,onDownloadMissing,onOpen}:{
  canImport:boolean;
  canDownload:boolean;
- onImport(data:PlaylistData,current:()=>boolean):Promise<(SpotifyImportResult&{available:number})|null>;
+ onImport(data:PlaylistData,current:()=>boolean,options:{listId:string;mode:SpotifyImportMode}):Promise<(SpotifyImportResult&{available:number})|null>;
  /** YouTube lists are saved without requesting any downloads. */
  onImportYoutube?(data:YoutubeImportInput,current:()=>boolean):Promise<Omit<YoutubeImportSummary,'ignored'|'truncated'>|null>;
  onDownloadMissing?(trackIds:readonly string[],playlistName:string):void;
@@ -20,6 +21,7 @@ export function SpotifyPlaylistImport({canImport,canDownload,onImport,onImportYo
  const [result,setResult]=useState<(SpotifyImportResult&{available:number})|null>(null);
  const [youtube,setYoutube]=useState<YoutubeImportSummary|null>(null);
  const [downloadRequested,setDownloadRequested]=useState(false);
+ const [pending,setPending]=useState<{id:string;data:PlaylistData}|null>(null);
  const active=useRef<AbortController|null>(null);
  useEffect(()=>()=>active.current?.abort(),[]);
  async function submitYoutube(listId:string,controller:AbortController,current:()=>boolean){
@@ -29,11 +31,29 @@ export function SpotifyPlaylistImport({canImport,canDownload,onImport,onImportYo
   if(!read.ok){setStatus(read.reason==='cancelled'?'':youtubeFailureText[read.reason]);return;}
   const {songs,ignored}=youtubeItemsToSongs(read.value.items);
   if(!songs.length){setStatus('La playlist no tiene canciones que Pulso pueda importar.');return;}
-  setStatus(`Guardando ${songs.length} canciones en Biblioteca…`);
+  setStatus(`Guardando ${songCount(songs.length)} en Biblioteca…`);
   const saved=await onImportYoutube!({listId,name:read.value.name,songs},current);
   if(!current())return;
   setYoutube(saved?{...saved,ignored,truncated:read.value.truncated}:null);
   setStatus(saved?'Playlist guardada en Biblioteca.':'No se pudo actualizar Biblioteca. Revísala antes de reintentar.');
+ }
+ async function save(id:string,data:PlaylistData,mode:SpotifyImportMode,current:()=>boolean){
+  setStatus(mode==='update'?'Actualizando playlist…':'Guardando playlist en Biblioteca…');
+  const saved=await onImport(data,current,{listId:id,mode});
+  if(!current())return;
+  if(saved?.existing){setPending({id,data});setResult(saved);setStatus('Esta playlist ya está en Biblioteca.');return;}
+  setPending(null);setResult(saved);
+  setStatus(saved?(saved.updated?'Playlist actualizada.':'Playlist guardada en Biblioteca.'):'No se pudo actualizar Biblioteca. Revísala antes de reintentar.');
+ }
+ async function resolve(mode:SpotifyImportMode){
+  if(active.current||!canImport||!pending)return;
+  const {id,data}=pending,controller=new AbortController();
+  active.current=controller;
+  const current=()=>active.current===controller&&!controller.signal.aborted;
+  setLoading(true);
+  try{await save(id,data,mode,current);}
+  catch(error){if(current())setStatus(error instanceof Error?error.message:'No se pudo importar la playlist.');}
+  finally{if(current()){active.current=null;setLoading(false);}}
  }
  async function submit(){
   if(active.current||!canImport)return;
@@ -42,17 +62,13 @@ export function SpotifyPlaylistImport({canImport,canDownload,onImport,onImportYo
   const controller=new AbortController();
   active.current=controller;
   const current=()=>active.current===controller&&!controller.signal.aborted;
-  setLoading(true);setResult(null);setYoutube(null);setDownloadRequested(false);
+  setLoading(true);setResult(null);setPending(null);setYoutube(null);setDownloadRequested(false);
   try{
    if(youtubeId){await submitYoutube(youtubeId,controller,current);return;}
    setStatus('Leyendo playlist de Spotify…');
    const data=await readSpotifyPlaylist(id!,controller.signal);
    if(!current())return;
-   setStatus('Guardando playlist en Biblioteca…');
-   const saved=await onImport(data,current);
-   if(!current())return;
-   setResult(saved);
-   setStatus(saved?'Playlist guardada en Biblioteca.':'No se pudo actualizar Biblioteca. Revísala antes de reintentar.');
+   await save(id!,data,'import',current);
   }catch(error){
    if(current())setStatus(error instanceof Error?error.message:'No se pudo importar la playlist.');
   }finally{
@@ -67,23 +83,27 @@ export function SpotifyPlaylistImport({canImport,canDownload,onImport,onImportYo
     :'En Spotify, abre tu playlist pública y elige Compartir → Copiar enlace. Pégalo aquí para guardarla en Biblioteca sin iniciar sesión en Spotify.'}</p>
    <form onSubmit={event=>{event.preventDefault();void submit();}}>
     <label htmlFor="spotify-playlist-url">Enlace de la playlist</label>
-    <input id="spotify-playlist-url" type="text" inputMode="url" value={input} onChange={event=>{setInput(event.target.value);setStatus('');setResult(null);setYoutube(null);setDownloadRequested(false);}}
+    <input id="spotify-playlist-url" type="text" inputMode="url" value={input} onChange={event=>{setInput(event.target.value);setStatus('');setResult(null);setPending(null);setYoutube(null);setDownloadRequested(false);}}
      placeholder={onImportYoutube?'https://open.spotify.com/playlist/… o https://www.youtube.com/playlist?list=…':'https://open.spotify.com/playlist/…'} autoComplete="off" autoCapitalize="none" spellCheck={false} enterKeyHint="go" disabled={loading} required/>
     <button type="submit" disabled={loading||!canImport}>Importar playlist</button>
    </form>
    <p role="status" aria-live="polite">{status}</p>
    {result&&<div className="spotify-import__result">
     <h4>{result.playlist.name}</h4>
-    <p>Pulso busca los álbumes y las portadas en segundo plano. Puedes seguir el progreso en Biblioteca.</p>
-    <p>{result.playlist.entries.length} canciones · {result.reused} {result.reused===1?'ficha reutilizada':'fichas reutilizadas'} · {result.available} {result.available===1?'disponible':'disponibles'} en este dispositivo.</p>
+    {!pending&&<p>Pulso busca los álbumes y las portadas en segundo plano. Puedes seguir el progreso en Biblioteca.</p>}
+    <p>{songCount(result.playlist.entries.length)} · {result.reused} {result.reused===1?'ficha reutilizada':'fichas reutilizadas'} · {result.available} {result.available===1?'disponible':'disponibles'} en este dispositivo.</p>
     {result.available<result.playlist.entries.length&&<p>Las canciones sin copia se pueden buscar desde Biblioteca con un bot de Telegram si tienen metadatos suficientes.</p>}
     {(result.repeated>0||result.omitted>0)&&<p>{result.repeated} {result.repeated===1?'entrada repetida':'entradas repetidas'} · {result.omitted} {result.omitted===1?'entrada omitida':'entradas omitidas'}.</p>}
     {!result.complete&&<p>{result.limited?'Se leyeron hasta 100 entradas. ':''}Spotify no confirmó que se haya leído la playlist completa.</p>}
-    <button type="button" onClick={()=>onOpen(result.playlist.id)}>Abrir en Biblioteca</button>
+    <button type="button" onClick={()=>onOpen(result.playlist.id)}>{pending?'Abrir':'Abrir en Biblioteca'}</button>
+    {pending&&<>
+     <button type="button" disabled={loading||!canImport} onClick={()=>void resolve('update')}>Actualizar</button>
+     <button type="button" disabled={loading||!canImport} onClick={()=>void resolve('copy')}>Importar copia</button>
+    </>}
    </div>}
    {youtube&&<div className="spotify-import__result">
     <h4>{youtube.playlist.name}</h4>
-    <p>{youtube.playlist.entries.length} canciones · {youtube.reused} {youtube.reused===1?'ficha reutilizada':'fichas reutilizadas'} · {youtube.available} {youtube.available===1?'con copia local':'con copias locales'} · {youtube.missingTrackIds.length} pendientes de copia local{youtube.updated?' · lista actualizada':''}.</p>
+    <p>{songCount(youtube.playlist.entries.length)} · {youtube.reused} {youtube.reused===1?'ficha reutilizada':'fichas reutilizadas'} · {youtube.available} {youtube.available===1?'con copia local':'con copias locales'} · {youtube.missingTrackIds.length} pendientes de copia local{youtube.updated?' · lista actualizada':''}.</p>
     {youtube.missingTrackIds.length>0
      ?<p>Puedes abrir la playlist y escuchar las copias disponibles, o solicitar las descargas pendientes.</p>
      :<p>Todas las canciones tienen una copia local disponible.</p>}

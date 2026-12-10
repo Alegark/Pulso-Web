@@ -1,3 +1,5 @@
+import type {AdvanceTrace} from './advance-trace';
+
 export type ControlState = 'sin-control' | 'adquiriendo' | 'con-control' | 'cediendo';
 export interface ActivityToken { current(): boolean; end(): void }
 /** Synchronous admission. Tokens belong to one acquisition, including their finally. */
@@ -20,20 +22,22 @@ export class Activity {
   block(key: string, blocked: boolean) { const resolved=this.resolved,idle=this.idle;
     if (blocked) this.unresolved.add(key); else this.unresolved.delete(key);
     if(resolved!==this.resolved||idle!==this.idle)this.changed(); }
-  begin(): ActivityToken | null {
+  /** A silent activity keeps admission and handoff control but never notifies observers (periodic work). */
+  begin(silent = false): ActivityToken | null {
     if (!this.accepting) return null;
-    const generation = this.generation, id = Symbol(); this.active.add(id); this.changed();
+    const generation = this.generation, id = Symbol(); this.active.add(id); if (!silent) this.changed();
     return {current: () => generation === this.generation,
-      end: () => { if (this.active.delete(id)) this.changed(); }};
+      end: () => { if (this.active.delete(id) && !silent) this.changed(); }};
   }
 }
 const playbackLock = 'pulso-web:local:playback';
 const channelName = 'pulso-web:local:handoff:v1';
+const transferReplyMs = 5000;
 type Request = {tabId: string; requestId: string};
 export interface Handoff { prepare(): Promise<void>; blocked(): boolean }
-/** Local gesture outcome; pending has no deadline or automatic retry. Cancel is local only. */
+/** Local gesture outcome; an unanswered transfer rechecks the lock once. Cancel is local only. */
 export type TransferState = 'idle' | 'acquiring' | 'pending' | 'acquired' | 'refused' | 'cancelled' | 'unsupported' | 'failed';
-type Holding = {proof: string; releaseProof?: () => void; releasePlayback?: () => void; proofDone: Promise<unknown>; done: Promise<unknown>};
+type Holding = {proof: string; releaseProof?: () => void; releasePlayback?: () => void; proofDone: Promise<unknown>; done: Promise<unknown>; acquired?:boolean; departing?:boolean};
 /** BC carries hints only. Admission always requires both real Web Lock callbacks. */
 export class Ownership {
   state: ControlState = 'sin-control';
@@ -41,6 +45,8 @@ export class Ownership {
   readonly tabId = crypto.randomUUID();
   requests: Request[] = [];
   readonly activity: Activity;
+  private transferTimer: ReturnType<typeof setTimeout> | undefined;
+  private transferRecheck: ReturnType<Ownership['attempt']> | undefined;
   private channel: BroadcastChannel | null = null;
   private pending: string | null = null;
   private holding: Holding | null = null;
@@ -49,7 +55,7 @@ export class Ownership {
   private recent: string[] = [];
   private settling = false;
   private restoring = false;
-  constructor(private changed: () => void, private acquired: () => Promise<void>, private locks: LockManager | undefined = navigator.locks, private handoff?: Handoff) {
+  constructor(private changed: () => void, private acquired: () => Promise<void>, private locks: LockManager | undefined = navigator.locks, private handoff?: Handoff, private trace:AdvanceTrace=()=>{}) {
     this.activity = new Activity(() => this.notify());
     try { if (typeof BroadcastChannel !== 'undefined') { this.channel = new BroadcastChannel(channelName); this.channel.onmessage = e => this.receive(e.data); } } catch { /* Manual check remains available. */ }
   }
@@ -81,10 +87,17 @@ export class Ownership {
         this.requests = [...this.requests.slice(-7), request]; this.notify();
       }
     } else if ((m.type === 'released' || m.type === 'retained') && m.tabId === this.tabId && m.requestId === this.pending) {
+      clearTimeout(this.transferTimer);
       this.pending = null;
       if (m.type === 'released') {
         const intent = this.intent;
-        void this.attempt(intent).then(result => { if (intent === this.intent) { this.outcome = result === 'acquired' ? 'acquired' : result === 'failed' ? 'failed' : 'refused'; this.notify(); } });
+        const recheck=this.transferRecheck;
+        this.outcome='acquiring';this.notify();
+        void (async()=>{
+          const checked=await recheck;
+          const result=checked==='acquired'?checked:await this.attempt(intent);
+          if(intent===this.intent){this.outcome=result==='occupied'?'refused':result;this.notify();}
+        })();
       } else { this.outcome = 'refused'; this.notify(); }
     }
   }
@@ -95,9 +108,9 @@ export class Ownership {
     this.notify();
   }
   retain() { for (const request of this.requests) this.send('retained', request); this.requests = []; this.notify(); }
-  cancelTransfer() { ++this.intent; this.pending = null; this.outcome = 'cancelled'; this.notify(); }
+  cancelTransfer() { clearTimeout(this.transferTimer); ++this.intent; this.pending = null; this.outcome = 'cancelled'; this.notify(); }
   async acquire() { await this.attempt(this.intent); }
-  private async attempt(intent: number): Promise<'acquired' | 'occupied' | 'failed'> {
+  private async attempt(intent: number, retry = true): Promise<'acquired' | 'occupied' | 'failed'> {
     if (!this.locks || this.state !== 'sin-control' || this.holding || this.settling || intent !== this.intent) return 'occupied';
     this.state = 'adquiriendo'; this.notify();
     let finish!: (result: 'acquired' | 'occupied' | 'failed') => void;
@@ -107,31 +120,43 @@ export class Ownership {
     this.holding = holding;
     try {
       holding.done = this.locks.request(playbackLock, {ifAvailable: true}, async lock => {
-        if (!lock || intent !== this.intent || this.state !== 'adquiriendo') return;
+        if (!lock) { if (intent === this.intent && this.state === 'adquiriendo') this.trace('lock-occupied'); return; }
+        if (intent !== this.intent || this.state !== 'adquiriendo') return;
         const held = new Promise<void>(resolve => { holding.releasePlayback = resolve; });
         try {
           holding.proofDone = this.locks!.request(holding.proof, async () => {
             const proofHeld = new Promise<void>(resolve => { holding.releaseProof = resolve; });
-            if (intent !== this.intent || this.state !== 'adquiriendo') { holding.releaseProof?.(); holding.releasePlayback?.(); return; }
-            this.pending = null; this.proof = holding.proof; this.state = 'con-control'; this.restoring = true; this.activity.open();
+            if (this.holding!==holding||intent !== this.intent || this.state !== 'adquiriendo') { holding.releaseProof?.(); holding.releasePlayback?.(); return; }
+            holding.acquired=true;
+            clearTimeout(this.transferTimer); this.pending = null; this.proof = holding.proof; this.state = 'con-control'; this.restoring = true; this.trace('lock-acquired');this.activity.open();
             try { await this.acquired(); finish(this.owner && intent === this.intent ? 'acquired' : 'failed'); }
             catch {
-              this.activity.invalidate(); this.state = 'sin-control';
-              if (this.activity.idle && (!this.handoff || !this.isBlocked(this.handoff.blocked))) { holding.releaseProof?.(); holding.releasePlayback?.(); }
+              if(this.holding===holding){
+                holding.departing=true;this.trace('lock-restore-failed');this.activity.invalidate();this.state='sin-control';
+                if(this.activity.idle&&(!this.handoff||!this.isBlocked(this.handoff.blocked))){holding.releaseProof?.();holding.releasePlayback?.();}
+              }
               finish('failed');
-            } finally { this.restoring = false; }
+            } finally { if(this.holding===holding)this.restoring=false; }
             this.notify();
             await proofHeld;
           });
           // Proof failure must also settle the playback lifetime.
-          void holding.proofDone.catch(() => { holding.releasePlayback?.(); });
+          void holding.proofDone.then(holding.releasePlayback,holding.releasePlayback);
           await held; await holding.proofDone;
         } finally { holding.releaseProof?.(); }
       });
     } catch { holding.done = Promise.reject(new Error('Lock request failed')); }
     void holding.done.catch(() => { failed = true; }).finally(() => {
       if (this.holding === holding) {
-        this.holding = null; this.activity.close(); this.proof = ''; this.state = 'sin-control'; this.notify();
+        const lost=holding.acquired&&!holding.departing;
+        if(lost){this.trace('lock-lost');holding.releaseProof?.();holding.releasePlayback?.();}
+        this.holding=null;this.restoring=false;this.proof='';this.state='sin-control';
+        if(lost)this.activity.invalidate();else this.activity.close();
+        this.notify();
+        if(lost&&retry)void holding.proofDone.catch(()=>{}).then(()=>{
+          if(intent!==this.intent||this.state!=='sin-control'||this.holding||this.settling)return;
+          this.trace('lock-retry');void this.attempt(intent,false);
+        });
       }
       finish(failed ? 'failed' : 'occupied');
     });
@@ -143,13 +168,14 @@ export class Ownership {
    * the correlated release, real lock callbacks and complete acquired() restore.
    * owner alone is not a restore-completion signal. Repeated pending clicks coalesce.
    */
-  async useHere(): Promise<void> {
+  async useHere(availableOnly=false): Promise<void> {
     if (this.outcome === 'pending' || this.outcome === 'acquiring' || this.settling) return;
     if (this.restoring) { this.outcome = 'refused'; this.notify(); return; }
     if (this.owner) { this.outcome = 'acquired'; this.notify(); return; }
-    const intent = ++this.intent; this.pending = null; this.outcome = 'acquiring'; this.notify();
+    const intent = ++this.intent; this.pending = null; this.transferRecheck=undefined; this.outcome = 'acquiring'; this.notify();
     if (!this.locks) { this.outcome = 'unsupported'; this.notify(); return; }
     if (this.holding) {
+      if(availableOnly){this.outcome='refused';this.notify();return;}
       // R114: hidden ownership is still real ownership. Never reopen its old scope.
       if (this.restoring || !this.handoff || !this.activity.idle || this.isBlocked(this.handoff.blocked)) { this.outcome = 'refused'; this.notify(); return; }
       this.settling = true;
@@ -165,10 +191,26 @@ export class Ownership {
     if (intent !== this.intent) return;
     if (result === 'acquired') this.outcome = 'acquired';
     else if (result === 'failed' || this.holding) this.outcome = 'failed';
+    else if(availableOnly)this.outcome='refused';
     else if (!this.channel) this.outcome = 'unsupported';
     else {
       this.pending = crypto.randomUUID(); this.outcome = 'pending';
       if (!this.send('request', {tabId: this.tabId, requestId: this.pending}, true)) { this.pending = null; this.outcome = 'unsupported'; }
+      else if(this.pending&&intent===this.intent){
+        const requestId=this.pending;
+        this.transferTimer=setTimeout(async()=>{
+          if(intent!==this.intent||this.pending!==requestId)return;
+          this.outcome='acquiring';
+          const recheck=this.attempt(intent);
+          this.transferRecheck=recheck;
+          const result=await recheck;
+          if(this.transferRecheck===recheck)this.transferRecheck=undefined;
+          if(intent!==this.intent||this.pending!==requestId&&result!=='acquired')return;
+          this.outcome=result==='occupied'?'pending':result;
+          if(result==='failed')this.pending=null;
+          this.notify();
+        },transferReplyMs);
+      }
     }
     this.notify();
   }
@@ -180,12 +222,17 @@ export class Ownership {
     this.settling = true;
     const intent = this.intent;
     if (this.outcome === 'acquired') this.outcome = 'idle';
-    this.activity.close(); this.state = 'cediendo'; this.notify();
-    const restore = () => { if (intent === this.intent && this.state === 'cediendo') { this.state = 'con-control'; this.activity.reopen(); } };
+    this.trace('lock-cede-start');this.activity.close();this.state='cediendo';this.notify();
+    const restore = () => {
+      if(intent===this.intent&&this.state==='cediendo'){
+        this.state='con-control';this.trace('lock-cede-cancelled');this.activity.reopen();
+      }
+    };
     try {
       if (!this.activity.idle || this.isBlocked(extraBlocked)) { restore(); return false; }
       try { await prepare(); } catch (error) { restore(); throw error; }
       if (!this.activity.idle || this.isBlocked(extraBlocked)) { restore(); return false; }
+      this.trace('lock-cede');
       await this.release();
       const requests = this.requests; this.requests = [];
       for (const request of requests) this.send('released', request);
@@ -194,6 +241,7 @@ export class Ownership {
   }
   private async release() {
     const holding = this.holding;
+    if(holding)holding.departing=true;
     this.activity.invalidate();
     if (!holding) return;
     holding.releaseProof?.(); await holding.proofDone.catch(() => {});
@@ -204,14 +252,17 @@ export class Ownership {
   /** Departure cancels acquisition intent; busy/uncertain work keeps its own settlement. */
   hide(prepare: () => Promise<void>, extraBlocked: () => boolean) {
     const wasOwner = this.owner;
+    if(this.holding)this.holding.departing=true;
+    if(wasOwner)this.trace('lock-hide');
     this.cancelTransfer(); this.activity.invalidate(); this.state = 'sin-control'; this.notify();
     if (wasOwner && !this.restoring && !this.settling && this.activity.idle && !this.isBlocked(extraBlocked)) {
       this.settling = true;
-      void (async () => {
+      return (async () => {
         try { await prepare(); if (this.activity.idle && !this.isBlocked(extraBlocked)) await this.release(); }
         catch { /* Retain actual locks; a future explicit gesture can recover. */ }
         finally { this.settling = false; this.notify(); }
       })();
     }
+    return Promise.resolve();
   }
 }

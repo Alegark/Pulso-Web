@@ -69,7 +69,7 @@ try{
         await page.waitForFunction(()=>[...document.querySelectorAll('.album-track-badges')].every(e=>e.textContent.includes('Descargada')));
         await page.getByRole('button',{name:'Añadir álbum',exact:true}).click();await page.getByText('2/2 en Biblioteca',{exact:false}).waitFor();assert.equal(await inventory(),before,'reusing album copies must not alter audio or metadata');
         await page.locator('.album-tracks>li').first().getByRole('button').click();await page.waitForFunction(()=>window.__audio.length===1&&!window.__audio[0].paused&&window.__audio[0].currentTime>.05);assert.equal(await page.evaluate(()=>window.__sessionWorkers),0);assert.equal(await inventory(),before);
-        await page.locator('.mini-player').getByRole('button',{name:'Pausar desde minirreproductor',exact:true}).click();
+        await page.locator('.mini-player').getByRole('button',{name:'Pausar',exact:true}).click();
        }
       }
      }

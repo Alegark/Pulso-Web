@@ -1,4 +1,3 @@
-.pulso-app[data-setup-pending="true"]{visibility:hidden}
 .required-setup{position:fixed;inset:0;z-index:100;background:var(--pulso-canvas,#000000);color:var(--pulso-foreground,#f6f2f3);overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;padding:calc(1.5rem + env(safe-area-inset-top,0px)) max(1.25rem,env(safe-area-inset-right,0px)) calc(2rem + env(safe-area-inset-bottom,0px)) max(1.25rem,env(safe-area-inset-left,0px));font-family:inherit;}
 .required-setup *, .required-setup *::before,.required-setup *::after{box-sizing:border-box}
 .required-setup__card{width:100%;max-width:28rem;margin:0 auto}

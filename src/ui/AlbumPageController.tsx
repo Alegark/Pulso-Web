@@ -4,7 +4,7 @@ import type {TrackMenuHost} from './track-menu-host';
 import {TrackActionsMenu,TrackPlaylistAction,trackActionOpener} from './TrackActionsMenu';
 import {useLongPress} from './useLongPress';
 import type {AlbumTrack} from '../library/album-catalog';
-import {formatAlbumHeaderMeta} from '../library/album-header-meta';
+import {CollectionHeader} from './CollectionHeader';
 import {announceDownloadMessage,CollectionDownloadButton} from './DownloadDock';
 import {BackButton} from './BackButton';
 import {downloadWithCurrentApp} from '../service-worker/download-update';
@@ -31,6 +31,7 @@ import {createSongResolver,type SongAliases} from '../library/selected-song';
 import type {AvailabilityRecord} from '../library/shell-selectors';
 import {PlaybackIndicator} from './PlaybackIndicator';
 import {effectiveAlbumCopy} from '../library/album-effective-copy';
+const INSPECTION_LANES=4;
 const catalog=new AlbumCatalog((...args)=>fetch(...args));
 registerSearchCacheCleaner(()=>catalog.clearCache());
 interface Props {
@@ -38,7 +39,7 @@ interface Props {
  savedAlbums?:readonly SavedAlbum[]; fixedDetail?:SavedAlbum; libraryView?:boolean; albumOptions?:React.ReactNode; onShowLocalTracks?:()=>void;
  localTracks?:readonly Track[]; songAliases?:SongAliases|null; localAvailability?:ReadonlyMap<string,AvailabilityRecord>; albumSaveBlockedReason?:string;
  saveAlbum?:(detail:AlbumDetail,current:()=>boolean,failure?:SavedAlbumFailures)=>Promise<SaveAlbumResult>;
- songPending?:boolean;accountId?:string;resumeDownload?:()=>void;metadataOnly?:boolean;coordinator:AlbumCoordinator;captureInspection?:()=>SongCopyInspection|null;selectedKey:string|null;actionKey?:string|null;libraryTrackIds?:ReadonlySet<string>;playerTrackId?:string|null;title:string;artist:string|null;editionId?:CatalogId;artworkUrl?:string;searchBatch?:{data:unknown;pending:boolean};backLabel?:string;scope:string;visible:boolean;client:TelegramSessionClient|null;revision:number|undefined;provider:string|null;providers:readonly OrderedProvider[];capture:()=>SongPlaybackAttempt|null;management:(id:string)=>SongManagement|null;onBack:()=>void;onChoose:(choice:SongChoice,queueSlots?:readonly (string|null)[],chosenIndex?:number,collectionSlots?:readonly CollectionSlot[])=>void;songActions:React.ReactNode}
+ songPending?:boolean;accountId?:string;resumeDownload?:()=>void;metadataOnly?:boolean;coordinator:AlbumCoordinator;captureInspection?:()=>SongCopyInspection|null;selectedKey:string|null;actionKey?:string|null;libraryTrackIds?:ReadonlySet<string>;playerTrackId?:string|null;title:string;artist:string|null;editionId?:CatalogId;artworkUrl?:string;searchBatch?:{data:unknown;pending:boolean};backLabel?:string;scope:string;visible:boolean;client:TelegramSessionClient|null;revision:number|undefined;provider:string|null;providers:readonly OrderedProvider[];recoverPendingCacheDownloads?:(signal:AbortSignal)=>Promise<boolean>;capture:()=>SongPlaybackAttempt|null;management:(id:string)=>SongManagement|null;onBack:()=>void;onChoose:(choice:SongChoice,queueSlots?:readonly (string|null)[],chosenIndex?:number,collectionSlots?:readonly CollectionSlot[])=>void;songActions:React.ReactNode}
 const metadataIdentity=(props:Props)=>JSON.stringify([props.title,props.artist,props.editionId??null,props.scope]);
 const catalogError=(reason:AlbumFailure,detail:boolean,stage?:AlbumStage,httpStatus?:number,backup=false)=>{
  const prefix=detail?'No se pudo verificar la lista completa de pistas.':'No se pudo consultar el catálogo de álbumes.';
@@ -52,14 +53,15 @@ function AlbumTrackRow({track,trackId,present,inLibrary,failed,copyState,saved,h
  const [menuSignal,openMenu]=React.useReducer(n=>n+1,0);
  const longPress=useLongPress({onLongPress:openMenu});
  const displayTitle=local?.manualOverrides?.title??track.title,displayArtist=local?.manualOverrides?.artist??track.artist;
+ const queuedFavorite=trackId?host?.queuedFavorite?.(trackId):undefined;
  const state=present?(saved&&!inLibrary?'cached':'downloaded'):failed?'error':copyState==='missing'?'missing':'unknown';
  const duration=track.durationMs?`${Math.floor(track.durationMs/60000)}:${String(Math.floor(track.durationMs/1000)%60).padStart(2,'0')}`:'Duración desconocida';
  return <li {...longPress} data-track-state={state} data-album-pending={!present||undefined}>
   <button type="button" className="album-track-main" disabled={disabled} onClick={onChoose}><span className="album-track-number" aria-label={`Disco ${track.disc}, pista ${track.position}`}>{playing?<PlaybackIndicator variant="inline"/>:track.position}</span><span className="album-track-copy"><strong><bdi dir="auto">{displayTitle}</bdi></strong><span className="album-track-sub">{present&&<DownloadedIcon/>}<bdi dir="auto">{displayArtist}</bdi></span></span></button>
   <TrackActionsMenu title={displayTitle} artist={displayArtist} active={visible} openSignal={menuSignal}>
-   <button disabled={!host?.canOrganize||!trackId} onClick={event=>{event.currentTarget.focus();if(trackId)host?.onToggleFavorite(trackId);}}>{trackId&&host?.tracksById.get(trackId)?.favorite?'Quitar favorito':'Favorito'}</button>
+   <button disabled={!(host?.canQueueOrganize??host?.canOrganize)||!trackId} aria-busy={queuedFavorite!==undefined||undefined} onClick={event=>{event.currentTarget.focus();if(trackId)host?.onToggleFavorite(trackId);}}>{trackId&&(queuedFavorite??host?.tracksById.get(trackId)?.favorite)?'Quitar favorito':'Favorito'}</button>
    <button disabled={!host?.canOrganize||!trackId||inLibrary} onClick={()=>{if(trackId)host?.onAddToLibrary(trackId);}}>{inLibrary?'En Biblioteca':'Añadir a Biblioteca'}</button>
-   {trackId&&host&&<TrackPlaylistAction playlists={host.playlists} trackId={trackId} enabled={host.canOrganize} onAdd={list=>host.onAddToPlaylist(list.id,trackId)}/>}
+   {trackId&&host&&<TrackPlaylistAction playlists={host.playlists} trackId={trackId} enabled={host.canQueueOrganize??host.canOrganize} pending={id=>!!host.queuedPlaylistAdd?.(id,trackId)} onAdd={list=>host.onAddToPlaylist(list.id,trackId)}/>}
    <button disabled={!host?.canAppend||!present||!trackId} onClick={()=>{if(trackId)host?.onQueueNext(trackId);}}>Reproducir a continuación</button>
    <button disabled={!host?.canAppend||!present||!trackId} onClick={()=>{if(trackId)host?.onQueueLater(trackId);}}>Añadir al final de la cola</button>
    <button data-menu-dismiss="true" disabled={!host?.canOrganize||!trackId||!host.removalEligibleTracks.has(trackId)} onClick={event=>{if(trackId)host?.onOpenRemoval(trackId,trackActionOpener(event.currentTarget));}}>Gestionar copia local</button>
@@ -104,12 +106,13 @@ export function AlbumPageController(props:Props){
  const renderToken={};
  React.useLayoutEffect(()=>{latest.current=props;committed.current=renderToken;return()=>{if(committed.current===renderToken)committed.current=null;};});
  const active=()=>mounted.current&&committed.current===renderToken&&props.visible;
+ const recovery=React.useRef<AbortController|null>(null);
  const resumed=React.useRef(false);
  const cancelResume=()=>{
   if(!props.resumeDownload||resumed.current)return;
   resumed.current=true;props.resumeDownload();
  };
- React.useEffect(()=>()=>{metadata.current?.abort();cancelResume();},[props.scope,props.client,props.revision,props.visible]);
+ React.useEffect(()=>()=>{metadata.current?.abort();recovery.current?.abort();cancelResume();},[props.scope,props.client,props.revision,props.visible]);
  React.useEffect(()=>{
   if(!props.visible||fixedDetail)return;
   const identity=metadataIdentity(props);
@@ -174,14 +177,19 @@ export function AlbumPageController(props:Props){
    if(!inspector)return;
    const current=()=>!abort.signal.aborted&&mounted.current&&latest.current.visible&&
     !latest.current.coordinator.running&&!latest.current.coordinator.dispatching&&!latest.current.coordinator.songFlight&&inspector.current();
-   for(const track of targets){
-    if(!current())return;
-    const choice=albumTrackChoice(track,detail.edition.title);
-    let value:{state:'available'|'missing'|'unknown';trackId:string|null;inLibrary:boolean|null}={state:'unknown',trackId:null,inLibrary:null};
-    try{value=await inspector.inspect(choice,abort.signal);}catch{/* An unreadable copy stays unknown. */}
-    if(!current())return;
-    setCopies(previous=>({...previous,[choice.id]:value}));
-   }
+   let cursor=0;
+   // Each verified copy is published as soon as it is known, so playback can start before the scan ends.
+   const lane=async()=>{
+    while(cursor<targets.length){
+     if(!current())return;
+     const choice=albumTrackChoice(targets[cursor++],detail.edition.title);
+     let value:{state:'available'|'missing'|'unknown';trackId:string|null;inLibrary:boolean|null}={state:'unknown',trackId:null,inLibrary:null};
+     try{value=await inspector.inspect(choice,abort.signal);}catch{/* An unreadable copy stays unknown. */}
+     if(!current())return;
+     setCopies(previous=>({...previous,[choice.id]:value}));
+    }
+   };
+   await Promise.all(Array.from({length:Math.min(INSPECTION_LANES,targets.length)},lane));
    if(current()){
     finishedInspection.current=detail;completedInspection.current=inspectionKey;
    }
@@ -220,15 +228,24 @@ export function AlbumPageController(props:Props){
     }
    }
    if(!download)return;
+   const canStart=()=>sameEdition()&&!props.coordinator.running&&!props.coordinator.dispatching&&!props.coordinator.songFlight;
+   const queued=!!saved&&!!props.coordinator.requestAlbum&&!restoring;
+   if(!queued&&(!canStart()||!await downloadWithCurrentApp(props.accountId,{kind:'album',editionId,title,artist},canStart)))return;
+   const recoverPendingCacheDownloads=latest.current.recoverPendingCacheDownloads;
+   let attempt=canStart()?latest.current.capture():null;
+   if(!attempt?.current()&&canStart()&&recoverPendingCacheDownloads){
+    const abort=new AbortController();recovery.current=abort;
+    try{
+     if(await recoverPendingCacheDownloads(abort.signal)&&canStart()&&!abort.signal.aborted)attempt=latest.current.capture();
+    }finally{recovery.current=null;}
+   }
    if(saved&&props.coordinator.requestAlbum&&!restoring){
     if(sameEdition())props.coordinator.requestAlbum(saved,props.libraryView);
     return;
    }
-   const canStart=()=>sameEdition()&&!props.coordinator.running&&!props.coordinator.dispatching&&!props.coordinator.songFlight;
-   if(!canStart()||!await downloadWithCurrentApp(props.accountId,{kind:'album',editionId,title,artist},canStart))return;
    if(!canStart())return;
-   const p=latest.current,attempt=p.capture();
    if(!attempt?.current()){announceDownloadMessage('La biblioteca está ocupada o requiere revisión en Almacenamiento.');return;}
+   const p=latest.current;
    void runAlbumDownload({...p,detail,saved,attempt}).catch(()=>announceDownloadMessage('No se pudo completar la descarga del álbum.'));
   }finally{savingRef.current=false;if(mounted.current)setSaving(false);}
  }
@@ -265,10 +282,31 @@ export function AlbumPageController(props:Props){
  React.useEffect(()=>{if(props.visible&&!props.metadataOnly&&hasPendingTracks)props.client?.connectionActivity?.();},[props.visible,props.metadataOnly,detail?.edition.id,hasPendingTracks,props.client]);
  const canPlayLocalNow=availableTrackIds.length>0&&!!props.trackMenuHost;
  const albumPlaying=!!props.playerPlaying&&!!props.playerTrackId&&availableTrackIds.includes(props.playerTrackId);
+ const albumSeconds=detail&&detail.tracks.length>0&&detail.tracks.every(t=>t.durationMs&&t.durationMs>0)?detail.tracks.reduce((sum,t)=>sum+t.durationMs!/1000,0):null;
+ const albumShuffled=!!props.trackMenuHost?.collectionShuffled?.(collectionSlots);
+ // A scan in progress only gates what is not verified yet: verified copies play right away.
+ const canPlayAlbum=!!detail&&detail.tracks.length>0&&(albumPlaying||((inspecting||otherDownloadBusy)?canPlayLocalNow:true));
+ const playAlbum=()=>{
+  if(!active()||!detail)return;
+  if(albumPlaying){props.trackMenuHost?.onTogglePlayPause();return;}
+  if(inspecting||otherDownloadBusy){if(canPlayLocalNow)props.trackMenuHost!.onPlayTracks(availableTrackIds,false,0,collectionSlots);return;}
+  const index=Math.max(0,queueSlots.findIndex(Boolean));
+  props.onChoose(albumTrackChoice(detail.tracks[index],detail.edition.title),queueSlots,index,collectionSlots);
+ };
  const albumImage=detail?.edition.artworkUrl??props.artworkUrl??(editions.length===1?editions[0].artworkUrl:undefined);
  return <section className="album-page" aria-labelledby={headingId}>
   <BackButton onClick={()=>{if(active())props.onBack();}}>{props.backLabel??(props.libraryView?'Volver a Biblioteca':'Volver a búsqueda')}</BackButton>
-  <div className="album-hero"><span className="album-art"><CollectionCover variant="album" artworkUrl={albumImage} trackIds={coverTrackIds} sharedArtworkKey={coverSharedKey} enabled={props.visible} eager/></span><div><p className="catalog-eyebrow">ÁLBUM</p><h2 id={headingId} ref={heading} tabIndex={-1}>{detail?.edition.title??props.title}</h2><p className="album-artist">{detail?.edition.artist??props.artist}</p>{detail&&<p>{formatAlbumHeaderMeta(detail.tracks.length,new Set(detail.tracks.map(t=>t.disc)).size,downloaded,!!savedAlbum)}</p>}</div></div>
+  <CollectionHeader headingLevel={2} headingId={headingId} headingRef={heading} kind="Álbum" noun="álbum" title={detail?.edition.title??props.title} subtitle={detail?.edition.artist??props.artist}
+   count={detail?.tracks.length??null} hidePlayback={!!props.metadataOnly&&downloaded===0} duration={albumSeconds} downloaded={downloaded}
+   artwork={<CollectionCover variant="album" artworkUrl={albumImage} trackIds={coverTrackIds} sharedArtworkKey={coverSharedKey} enabled={props.visible} eager/>}
+   playing={albumPlaying} canPlay={!!detail&&!props.metadataOnly&&canPlayAlbum} busy={false} onPlay={playAlbum}
+   shuffle={albumShuffled} canShuffle={!!detail&&!props.metadataOnly&&availableTrackIds.length>0&&!!props.trackMenuHost} onShuffle={()=>{if(active())props.trackMenuHost?.onShuffleCollection(availableTrackIds,collectionSlots);}}
+   download={detail&&!props.metadataOnly?<CollectionDownloadButton coordinator={props.coordinator} accountId={props.accountId} label={albumAction} collectionKey={albumDownloadKey(detail.edition.id)} complete={detail.tracks.length>0&&downloaded===detail.tracks.length} disabled={saving||inspecting} onStart={()=>void addAlbum()}/>:null}
+   options={detail&&!props.metadataOnly?<TrackActionsMenu title={detail.edition.title} artist={detail.edition.artist} label="Opciones del álbum" closeLabel="Cerrar opciones del álbum" active={props.visible&&!props.metadataOnly}>
+    {!savedAlbum&&props.saveAlbum&&<button type="button" disabled={saving} data-menu-dismiss-after="true" onClick={()=>void addAlbum(false)}>Guardar álbum</button>}
+    <details className="catalog-sources"><summary>Fuente de los metadatos</summary><p>Catálogo {musicBrainzId(detail.edition.id)?<a href={'https://musicbrainz.org/release/'+detail.edition.id.slice(12)} target="_blank" rel="noopener noreferrer">MusicBrainz · respaldo</a>:<a href="https://www.apple.com/itunes/" target="_blank" rel="noopener noreferrer">iTunes US</a>}.</p></details>
+    {!props.coordinator.running&&!saving&&props.albumOptions}
+   </TrackActionsMenu>:null}/>
 
   {status&&<p role="status">{status}</p>}
   {props.libraryView&&props.onShowLocalTracks&&retryTarget!==undefined&&!detail&&<button type="button" onClick={()=>{if(active())props.onShowLocalTracks?.();}}>Ver pistas locales</button>}
@@ -276,29 +314,19 @@ export function AlbumPageController(props:Props){
   {editions.length>0&&(!detail||editions.length>1)&&<section aria-label="Ediciones"><h3>Ediciones</h3><ul>{editions.map(e=><li key={e.id}><button type="button" onClick={()=>chooseEdition(e)}>{e.title} · {e.artist} · {e.releaseDate?.slice(0,10)??'fecha desconocida'}{e.trackCount?` · ${e.trackCount} pistas`:''}</button></li>)}</ul></section>}
   {detail&&props.metadataOnly&&<><h3 className="album-tracks-heading">Canciones</h3><ol className="album-tracks">{detail.tracks.map(track=><li key={`${track.disc}:${track.position}`}><span className="album-track-copy"><strong><bdi dir="auto">{track.title}</bdi></strong><span><bdi dir="auto">{track.artist}</bdi></span></span></li>)}</ol></>}
   {detail&&!props.metadataOnly&&<>
-   <div className="album-actions">
-    <button className="album-play-btn" type="button" disabled={!albumPlaying&&(inspecting||!detail.tracks.length||(otherDownloadBusy&&!canPlayLocalNow))} onClick={()=>{if(albumPlaying){props.trackMenuHost?.onTogglePlayPause();return;}if(otherDownloadBusy&&canPlayLocalNow){props.trackMenuHost!.onPlayTracks(availableTrackIds,false,0,collectionSlots);return;}const index=Math.max(0,queueSlots.findIndex(Boolean));props.onChoose(albumTrackChoice(detail.tracks[index],detail.edition.title),queueSlots,index,collectionSlots);}}>{albumPlaying?'❚❚ Pausar':'▶ Reproducir'}</button>
-    <button className="album-shuffle-btn" type="button" disabled={!availableTrackIds.length||!props.trackMenuHost||inspecting} onClick={()=>{if(!active()||inspecting)return;props.trackMenuHost?.onPlayTracks(availableTrackIds,true);}}>⇄ Aleatorio</button>
-    <CollectionDownloadButton coordinator={props.coordinator} accountId={props.accountId} label={albumAction} collectionKey={albumDownloadKey(detail.edition.id)} showLabel={props.libraryView} complete={detail.tracks.length>0&&downloaded===detail.tracks.length} disabled={saving||inspecting} onStart={()=>void addAlbum()}/>
-    <TrackActionsMenu title={detail.edition.title} artist={detail.edition.artist} label="Opciones del álbum" closeLabel="Cerrar opciones del álbum" active={props.visible&&!props.metadataOnly}>
-     {!savedAlbum&&props.saveAlbum&&<button type="button" disabled={saving} data-menu-dismiss-after="true" onClick={()=>void addAlbum(false)}>Guardar álbum</button>}
-     <details className="catalog-sources"><summary>Fuente de los metadatos</summary><p>Catálogo {musicBrainzId(detail.edition.id)?<a href={'https://musicbrainz.org/release/'+detail.edition.id.slice(12)} target="_blank" rel="noopener noreferrer">MusicBrainz · respaldo</a>:<a href="https://www.apple.com/itunes/" target="_blank" rel="noopener noreferrer">iTunes US</a>}.</p></details>
-     {!props.coordinator.running&&!saving&&props.albumOptions}
-    </TrackActionsMenu>
-   </div>
    {saveNotice&&<p role="status">{saveNotice}</p>}
-   {inspecting&&<p role="status">Comprobando copias locales…</p>}
+   {inspecting&&<p className="pulso-visually-hidden" role="status">Comprobando copias locales…</p>}
    <h3 className="album-tracks-heading">Canciones</h3>
    <ol className="album-tracks">{detail.tracks.map((track,index)=>{
     const choice=albumTrackChoice(track,detail.edition.title),copy=effectiveCopy(choice.id,index),row=visibleRows?.[index];
     const present=available(choice.id,index);
-    const failed=!!(row?.state==='failed'||savedAlbum?.failedTracks.includes(choice.id));
+    const failed=!!(row?.state==='failed'||row?.state==='uncertain'||savedAlbum?.failedTracks.includes(choice.id));
     const trackId=copy?.trackId??row?.trackId;
     const local=trackId?localTrackIndex.get(trackId):undefined;
     const inLibrary=!!member(choice.id,index);
     const canPlayRowLocally=present&&!!trackId&&!!props.trackMenuHost;
-    const rowDisabled=inspecting||(otherDownloadBusy&&!canPlayRowLocally);
-    return <AlbumTrackRow key={`${track.disc}:${track.position}`} track={track} trackId={trackId} present={present} inLibrary={inLibrary} failed={failed} copyState={copy?.state} saved={!!savedAlbum} host={props.trackMenuHost} playing={!!trackId&&props.playerTrackId===trackId&&!!props.playerPlaying} visible={props.visible&&!props.metadataOnly} disabled={rowDisabled} local={local} albumTitle={detail.edition.title} onChoose={()=>{if(!active()||inspecting)return;if(otherDownloadBusy){if(canPlayRowLocally&&!(props.playerPlaying&&props.playerTrackId===trackId))props.trackMenuHost!.onPlayTracks(availableTrackIds,false,Math.max(0,availableTrackIds.indexOf(trackId!)),collectionSlots);}else props.onChoose(choice,queueSlots,index,collectionSlots);}} songActions={(props.actionKey??props.selectedKey)===choice.id&&props.songActions}/>;
+    const rowDisabled=(inspecting||otherDownloadBusy)&&!canPlayRowLocally;
+    return <AlbumTrackRow key={`${track.disc}:${track.position}`} track={track} trackId={trackId} present={present} inLibrary={inLibrary} failed={failed} copyState={copy?.state} saved={!!savedAlbum} host={props.trackMenuHost} playing={!!trackId&&props.playerTrackId===trackId&&!!props.playerPlaying} visible={props.visible&&!props.metadataOnly} disabled={rowDisabled} local={local} albumTitle={detail.edition.title} onChoose={()=>{if(!active())return;if(inspecting||otherDownloadBusy){if(canPlayRowLocally&&!(props.playerPlaying&&props.playerTrackId===trackId))props.trackMenuHost!.onPlayTracks(availableTrackIds,false,Math.max(0,availableTrackIds.indexOf(trackId!)),collectionSlots);}else props.onChoose(choice,queueSlots,index,collectionSlots);}} songActions={(props.actionKey??props.selectedKey)===choice.id&&props.songActions}/>;
    })}</ol>
   </> }
 

@@ -11,7 +11,12 @@ import {transactionDone} from '../storage/transaction-done';
 
 interface SpotifyRow {title:string;artists:string;durationMs:number|null;url:string}
 interface SpotifyPlaylist {name:string;tracks:SpotifyRow[];omitted:number;limited:boolean;complete:boolean}
-export interface SpotifyImportResult {playlist:Playlist; reused:number; repeated:number; omitted:number; limited:boolean; complete:boolean}
+export interface SpotifyImportResult {playlist:Playlist; reused:number; repeated:number; omitted:number; limited:boolean; complete:boolean; existing?:boolean; updated?:boolean}
+/** import: if the list is already in the library, return it untouched; update: refresh it keeping entry ids; copy: create another list on purpose. */
+export type SpotifyImportMode='import'|'update'|'copy';
+export interface SpotifyImportOptions {listId?:string;mode?:SpotifyImportMode}
+/** Share of the source tracks that must already sit in one local playlist to call it the same list. */
+export const SPOTIFY_SAME_LIST_RATIO=0.9;
 const spotifyId=/^[A-Za-z0-9]{22}$/;
 const trackUrl=/^https:\/\/open\.spotify\.com\/track\/([A-Za-z0-9]{22})$/;
 const text=(value:unknown,max:number)=>typeof value==='string'&&value.length<=max&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(value)?value.trim():'';
@@ -51,7 +56,8 @@ export async function readSpotifyPlaylist(id:string,signal:AbortSignal):Promise<
  return parsePlaylist(await response.json());
 }
 
-export async function importSpotifyPlaylist(data:SpotifyPlaylist,accountId:string,current:()=>boolean):Promise<SpotifyImportResult> {
+export async function importSpotifyPlaylist(data:SpotifyPlaylist,accountId:string,current:()=>boolean,options:SpotifyImportOptions={}):Promise<SpotifyImportResult> {
+ const mode=options.mode??'import',listId=options.listId&&spotifyId.test(options.listId)?options.listId:null;
  const check=()=>{if(!current())throw Error('La importación ya no está vigente.');};
  check();
  const name=data.name.trim().slice(0,100).replace(/[\uD800-\uDBFF]$/u,'').trimEnd();
@@ -63,10 +69,12 @@ export async function importSpotifyPlaylist(data:SpotifyPlaylist,accountId:strin
    const tx=admittedTransaction(db,['tracks','playlists','settings'],'readwrite'),done=transactionDone(tx);
    try {
     const tracks=tx.objectStore('tracks'),playlists=tx.objectStore('playlists'),settings=tx.objectStore('settings');
-    const [active,rows,lists]=await Promise.all([
+    const originKey=listId?['spotify-playlist',1,accountId,listId]:null;
+    const [active,rows,lists,linkedId]=await Promise.all([
      request(settings.get(ACTIVE_LIBRARY_ACCOUNT)),
      request<Track[]>(tracks.getAll()),
      request<Playlist[]>(playlists.getAll()),
+     originKey?request<string|undefined>(settings.get(originKey)):Promise.resolve(undefined),
     ]);
     check();
     if(!libraryUuid(accountId)||active!==accountId)throw Error('La cuenta de Pulso ha cambiado.');
@@ -81,7 +89,7 @@ export async function importSpotifyPlaylist(data:SpotifyPlaylist,accountId:strin
      if(group)group.push(track);else bySong.set(key,[track]);
     }
     const entries:Playlist['entries']=[],seen=new Set<string>(),trackIds=new Set<string>(),newTracks:Track[]=[];
-    let reused=0,repeated=0,omitted=data.omitted;
+    const aliasWrites:[string,IDBValidKey][]=[];let reused=0,repeated=0,omitted=data.omitted;
     for(const row of data.tracks){
      const choice=toChoice(row);
      if(!choice){omitted++;continue;}
@@ -104,23 +112,39 @@ export async function importSpotifyPlaylist(data:SpotifyPlaylist,accountId:strin
       newTracks.push(track);
      }
      trackIds.add(track.id);
-     settings.put(track.id,aliasKey);
+     aliasWrites.push([track.id,aliasKey]);
      entries.push({id:crypto.randomUUID(),trackId:track.id});
     }
     if(!entries.length)throw Error('Spotify no devolvió canciones que Pulso pueda importar.');
     const ownedLists=lists.filter(list=>list.accountId===accountId);
-    const existing=ownedLists.find(list=>list.name===name&&list.entries.length===entries.length&&list.entries.every((entry,i)=>entry.trackId===entries[i].trackId));
-    const playlist:Playlist=existing??{id:crypto.randomUUID(),accountId,name,entries,revision:1};
-    if(owned.length+newTracks.length>LIBRARY_LIMITS.tracks||!existing&&(ownedLists.length>=LIBRARY_LIMITS.playlists||
-     ownedLists.reduce((sum,list)=>sum+list.entries.length,entries.length)>LIBRARY_LIMITS.entries))throw Error('La biblioteca alcanzó el límite de canciones o playlists.');
+    // The same list: the recorded origin first, else most of its source tracks already in one local playlist.
+    let match=typeof linkedId==='string'?ownedLists.find(list=>list.id===linkedId):undefined;
+    if(!match){
+     let best=0;
+     for(const list of ownedLists){
+      const common=list.entries.filter(entry=>trackIds.has(entry.trackId)).length;
+      if(common>best&&common>=Math.max(entries.length,list.entries.length)*SPOTIFY_SAME_LIST_RATIO){best=common;match=list;}
+     }
+    }
+    const summary={reused,repeated,omitted,limited:data.limited,complete:data.complete};
+    if(match&&mode==='import'){await done;return {...summary,playlist:match,existing:true};}
+    const target=mode==='update'?match:undefined;
+    const playlist:Playlist=target
+     ?{...target,entries:entries.map(entry=>target.entries.find(old=>old.trackId===entry.trackId)??entry),revision:target.revision+1}
+     :{id:crypto.randomUUID(),accountId,name,entries,revision:1};
+    const otherEntries=ownedLists.filter(list=>list.id!==playlist.id).reduce((sum,list)=>sum+list.entries.length,0);
+    if(owned.length+newTracks.length>LIBRARY_LIMITS.tracks||!target&&ownedLists.length>=LIBRARY_LIMITS.playlists||otherEntries+playlist.entries.length>LIBRARY_LIMITS.entries)throw Error('La biblioteca alcanzó el límite de canciones o playlists.');
     check();
+    for(const [id,key] of aliasWrites)settings.put(id,key);
     for(const track of newTracks){
      tracks.add(track,track.id);
      settings.add(makeLibraryMembership(track.id,false),libraryMembershipKey(track.id));
     }
-    if(!existing)playlists.add(playlist,playlist.id);
+    playlists.put(playlist,playlist.id);
+    // A deliberate copy never takes over the link of the list it duplicates.
+    if(originKey&&(target||!match))settings.put(playlist.id,originKey);
     await done;
-    return {playlist,reused,repeated,omitted,limited:data.limited,complete:data.complete};
+    return {...summary,playlist,updated:!!target};
    }catch(error){
     try{tx.abort();}catch{/* The transaction may already have settled. */}
     await done.catch(()=>{});

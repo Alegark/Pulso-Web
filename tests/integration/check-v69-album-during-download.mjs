@@ -69,8 +69,8 @@ try{
     assert.equal(await album.locator('.album-tracks li[data-album-pending=true]').count(),scenario==='complete-next'?0:1);
     if(scenario==='complete-next')assert.equal(await album.getByRole('button',{name:'Todas las canciones descargadas'}).count(),1);
     else assert.equal(await album.locator('.album-tracks li').nth(1).locator('.album-track-main').isDisabled(),true);
-    assert.equal(await album.getByRole('button',{name:'▶ Reproducir'}).isEnabled(),true);
-    assert.equal(await album.getByRole('button',{name:'⇄ Aleatorio'}).isEnabled(),true);
+    assert.equal(await album.getByRole('button',{name:'Reproducir álbum',exact:true}).isEnabled(),true);
+    assert.equal(await album.getByRole('button',{name:'Reproducción aleatoria',exact:true}).isEnabled(),true);
     const before=await page.evaluate(()=>({search:window.__v68Log.search.length,cancel:window.__v68Log.cancel.length}));
     await album.locator('.album-tracks li').first().locator('.album-track-main').click();
     await page.waitForFunction(()=>window.__v68Log.events.includes('playing'));

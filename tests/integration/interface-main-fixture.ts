@@ -1,5 +1,5 @@
 import {registerDatabaseRealmHost} from '../../src/storage/database-realms';
-import {openDatabase,closeDatabase,readRecord} from '../../src/storage/database';
+import {openDatabase,closeDatabase,readRecord,writeRecord} from '../../src/storage/database';
 import {importFileDetailed} from '../../src/imports/import-file';
 import {setManualLyrics} from '../../src/library/lyrics';
 import {createPlaylist,changePlaylist,editTrack} from '../../src/library/library';
@@ -49,4 +49,13 @@ Object.assign(window,{setupPlaylistDesignFixture:async()=>{
  for(const i of [0,1,3]){await changePlaylist(list.id,list.revision,{type:'add',trackId:fixture.rows[i].track});list=(await readRecord<Playlist>('playlists',fixture.list))!;}
  const empty=await createPlaylist('Para después');fixture.emptyList=empty.id;
  sessionStorage.setItem('test-own-fixture',JSON.stringify(fixture));
+}});
+
+// Same playlist, but its third song has no local audio (as after a partial download).
+Object.assign(window,{setupPlaylistPartialFixture:async()=>{
+ await (window as unknown as {setupPlaylistDesignFixture:()=>Promise<void>}).setupPlaylistDesignFixture();
+ const fixture=JSON.parse(sessionStorage.getItem('test-own-fixture')!);
+ const list=(await readRecord<Playlist>('playlists',fixture.list))!;
+ const track=(await readRecord<Track>('tracks',list.entries[2].trackId))!;
+ await writeRecord('tracks',track.id,{...track,assetId:null,revision:track.revision+1});
 }});

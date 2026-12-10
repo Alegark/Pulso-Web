@@ -18,22 +18,32 @@ export class FixtureStore {
     const reader = source.getReader();
     const abort = () => { void reader.cancel().catch(() => {}); };
     signal.addEventListener('abort', abort, {once: true});
+    const buffer = new Uint8Array(CHUNK_SIZE);
+    let buffered = 0;
+    const persist = async (bytes: Uint8Array) => {
+      signal.throwIfAborted();
+      hash.update(bytes); length += bytes.length;
+      const db = await openDatabase();
+      try {
+        const tx = admittedTransaction(db,['chunks', 'jobs'], 'readwrite'); const complete = committed(tx);
+        tx.objectStore('chunks').put(bytes, [operation, count++]);
+        tx.objectStore('jobs').put({operation, state: 'writing', chunks: count, bytes: length} satisfies Job, operation);
+        await complete;
+      } finally { closeDatabase(db); }
+    };
     try {
       while (true) {
         signal.throwIfAborted(); const {done, value} = await reader.read(); if (done) break;
-        for (let offset = 0; offset < value.length; offset += CHUNK_SIZE) {
-          signal.throwIfAborted(); const bytes = value.slice(offset, offset + CHUNK_SIZE);
-          if (length + bytes.length > fixture.bytes) throw new Error('integrity-length');
-          hash.update(bytes); length += bytes.length;
-          const db = await openDatabase();
-          try {
-            const tx = admittedTransaction(db,['chunks', 'jobs'], 'readwrite'); const complete = committed(tx);
-            tx.objectStore('chunks').put(bytes, [operation, count++]);
-            tx.objectStore('jobs').put({operation, state: 'writing', chunks: count, bytes: length} satisfies Job, operation);
-            await complete;
-          } finally { closeDatabase(db); }
+        signal.throwIfAborted();
+        if (length + buffered + value.length > fixture.bytes) throw new Error('integrity-length');
+        for (let offset = 0; offset < value.length;) {
+          const take = Math.min(CHUNK_SIZE - buffered, value.length - offset);
+          buffer.set(value.subarray(offset, offset + take), buffered);
+          buffered += take; offset += take;
+          if (buffered === CHUNK_SIZE) { await persist(buffer); buffered = 0; }
         }
       }
+      if (buffered) await persist(buffer.subarray(0, buffered));
       signal.throwIfAborted(); const digest = bytesToHex(hash.digest());
       if (length !== fixture.bytes || digest !== fixture.sha256) throw new Error('integrity');
       // Relectura independiente de los bytes persistidos antes de publicar.

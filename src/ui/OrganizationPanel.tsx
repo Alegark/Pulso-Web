@@ -1,3 +1,4 @@
+import {songCount} from '../library/plural';
 import {BackButton} from './BackButton';
 import {formatStorageMB} from '../library/storage-format';
 import type {BeginPanelDiagnostic,PanelDiagnosticAttempt,PanelOperation} from '../diagnostics/panel-mapping';
@@ -137,23 +138,41 @@ export function OrganizationPanel({activity, canWrite, captureWriteCurrent, onSt
     if (!writeCurrent() || !preview || !preview.canApply || busy.current || pending || operation) return;
     const operationToken = activity.begin(); if (!operationToken) return;
     const sequence=++action.current,gen=generation.current,selected=currentFile.current;
-    const current=()=>writeCurrent()&&operationToken.current()&&mounted.current&&sequence===action.current&&gen===generation.current&&selected===currentFile.current;
+    const ownsState=()=>mounted.current&&sequence===action.current&&gen===generation.current&&selected===currentFile.current;
+    const current=()=>writeCurrent()&&operationToken.current()&&ownsState();
     const attempt=begin('apply-organization',current);
     busy.current = true; const active = new AbortController(); controller.current = active;
     activity.block('backup-uncertain', true);
     const id = preview.operationId; storeOperation(id); setOperation(id); setPhase('apply'); setPending(true); setError('');
-    try { await applyOrganization(preview.planId, active.signal, observe(attempt)); if(current())await committed(attempt,current);else activity.block('backup-uncertain',false); }
+    try {
+      await applyOrganization(preview.planId, active.signal, observe(attempt));
+      if(!ownsState()){
+        if(mounted.current)await callbacks.current.onCommitted(attempt??undefined).catch(()=>{});
+        return;
+      }
+      if(current())await committed(attempt,current);
+      else {
+        activity.block('backup-uncertain', false);
+        if(storedOperation()===id)storeOperation(null);
+        setOperation(null);setPreview(null);
+        await callbacks.current.onCommitted(attempt??undefined).catch(()=>{});
+      }
+    }
     catch (cause) {
-      if(!current())return;
+      if(!ownsState())return;
       if (cause instanceof OrganizationBackupError && cause.code === 'uncertain') {
         const uncertainId = cause.operationId ?? id; storeOperation(uncertainId); activity.block('backup-uncertain', true);
-        if (mounted.current) { setOperation(uncertainId); setPhase('draft'); report(messageFor(cause)); }
+        setOperation(uncertainId);
       } else {
         activity.block('backup-uncertain', false);
-        storeOperation(null);
-        if (mounted.current) { setOperation(null); setPreview(null); setPhase('draft'); report(messageFor(cause)); }
+        if(storedOperation()===id)storeOperation(null);
+        setOperation(null); setPreview(null);
       }
-    } finally { finish(attempt); operationToken.end(); controller.current = null; busy.current = false; if (mounted.current) { setPending(false); setCancelling(false); } }
+      if(current())report(messageFor(cause));
+    } finally {
+      finish(attempt); operationToken.end(); controller.current = null; busy.current = false;
+      if (ownsState()) {setPhase('draft');setPending(false);setCancelling(false);}
+    }
   }
   async function inspect() {
     if (!writeCurrent() || !operation || busy.current || pending) return;
@@ -235,9 +254,9 @@ export function OrganizationPanel({activity, canWrite, captureWriteCurrent, onSt
     {error && <p role="alert">{error}</p>}
     {panelStatus && <p role="status">{panelStatus}</p>}
     {preview && (phase === 'preview' || phase === 'confirm') && <div>
-      <p>Resultado total: {preview.counts.tracks} canciones, {preview.counts.playlists} listas, {preview.counts.favorites} favoritos y {preview.counts.entries} entradas. Nuevas: {preview.counts.newTracks} canciones y {preview.counts.newPlaylists} listas.</p>
-      {fingerprintWarnings > 0 && <p>{fingerprintWarnings} canciones tienen archivos incompatibles; no se puede aplicar esta vista previa.</p>}
-      {audioWarnings > 0 && <p>{audioWarnings} canciones no tienen información suficiente de audio. La copia no incluye los archivos de audio.</p>}
+      <p>Resultado total: {songCount(preview.counts.tracks)}, {preview.counts.playlists} listas, {preview.counts.favorites} favoritos y {preview.counts.entries} entradas. Nuevas: {songCount(preview.counts.newTracks)} y {preview.counts.newPlaylists} listas.</p>
+      {fingerprintWarnings > 0 && <p>Hay {songCount(fingerprintWarnings)} con archivos incompatibles; no se puede aplicar esta vista previa.</p>}
+      {audioWarnings > 0 && <p>Hay {songCount(audioWarnings)} sin información suficiente de audio. La copia no incluye los archivos de audio.</p>}
       {otherWarnings > 0 && <p>Hay {otherWarnings} advertencias adicionales sobre la organización.</p>}
       {preview.conflicts.length > 0 && <ul>{preview.conflicts.map((conflict, index) => <li key={conflict.key}>
         <p>{conflict.entity === 'track' ? 'Canción' : 'Lista'}: local «{conflict.localLabel}»; copia «{conflict.backupLabel}».</p>

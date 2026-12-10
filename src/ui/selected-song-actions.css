@@ -2,4 +2,13 @@
 .selected-song-actions p { margin:.2rem 0; }.selected-song-actions [role=alert] { color:var(--pulso-danger); }
 .selected-song-actions progress,.song-load-lookup progress { display:block; inline-size:100%; block-size:4px; accent-color:var(--pulso-accent-text); }
 .selected-song-actions button,.song-load-lookup button { min-width:44px; min-height:44px; color:inherit; background:transparent; border:1px solid var(--pulso-border); border-radius:.5rem; }
+.song-load-cancel,.song-load-retry { margin-block-start:.25rem; }
 .album-tracks .music-search-selection { grid-column:1/-1; min-inline-size:0; }
+
+/* The lookup of a tapped song shows no bar and no sentence: only a small, quiet way out. */
+.song-load-lookup { display:flex; justify-content:flex-end; padding:0; border:0; background:transparent; margin:.15rem 0; }
+.song-load-lookup .song-load-cancel { min-width:44px; min-height:44px; padding:0 .75rem; border:0; background:transparent; color:var(--pulso-muted,inherit); font-size:.8rem; text-decoration:underline; opacity:.75; }
+
+/* The fetch of a chosen song in a row: no frame, no bar; only the small cancel link remains visible. */
+.selected-song-actions--quiet { display:flex; justify-content:flex-end; padding:0; border:0; background:transparent; margin:.15rem 0; }
+.selected-song-actions--quiet .song-load-cancel { min-width:44px; min-height:44px; margin:0; padding:0 .75rem; border:0; background:transparent; color:var(--pulso-muted,inherit); font-size:.8rem; text-decoration:underline; opacity:.75; }

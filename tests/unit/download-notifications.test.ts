@@ -88,7 +88,7 @@ test('collection completion and pause publish immediately while the page is hidd
  n.collectionOutcome('paused','Lista','paused',2,4,()=>true,'a');await n.settled();
  n.collectionOutcome('stale','Lista','paused',2,4,()=>false,'b');await n.settled();
  assert.deepEqual(f.shown.map(({options})=>[options.silent,options.body]),[
-  [false,'4 de 4 guardadas'],[false,'2 de 4 guardadas · abre Pulso para continuar'],
+  [false,'4 de 4 canciones guardadas'],[false,'2 de 4 canciones guardadas · abre Pulso para continuar'],
  ]);
 });
 

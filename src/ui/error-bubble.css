@@ -21,6 +21,11 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.error-bubble-host--top {
+  inset-block-start: calc(var(--error-viewport-top,0px) + max(1rem,env(safe-area-inset-top,0px)));
+  transform: none;
+  max-block-size: max(3rem,calc(var(--error-viewport-height,100dvh) - 6rem));
+}
 .error-bubble-host:not(:has(.error-bubble__message)) { padding: 0; border: 0; box-shadow: none; background: transparent; }
 .error-bubble__message strong { color: var(--error-ink); display: block; line-height: 1.4; }
 .error-bubble__message p { margin: .4rem 0 .75rem; line-height: 1.5; }

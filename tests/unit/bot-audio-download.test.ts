@@ -44,6 +44,21 @@ test('Deezer exact artist-first album-version option carries the recording title
  },undefined,{username:'deezermusicbot',target:wanted});
  try{const result=await s.download();assert.equal(result?.type,'bot-search.downloaded');assert.ok(parseBotSearchReply(result,s.dl as never));if(result?.type==='bot-search.downloaded')assert.equal(result.audio.recordingTitle,'Own Song (Album Version)');assert.equal(s.calls.filter(x=>x.r._==='messages.sendMessage').length,1);assert.equal(s.calls.filter(x=>x.r._==='messages.getBotCallbackAnswer').length,1);assert.equal(s.calls.filter(x=>x.r._==='upload.getFile').length,1);}finally{s.driver.close();}
 });
+test('T51 downloads a credited album alias at 105 seconds and preserves its title through the reply parser',async()=>{
+ const wanted={...target,artist:'Own Artist & Guest',album:'Own album',durationSeconds:100};
+ const recordingTitle='Own Song (Album Version) (feat. Guest)';
+ const d=doc();
+ d.attributes[0]={...d.attributes[0],title:recordingTitle,duration:105};
+ const s=await setup(false,(request,value)=>{
+  if(!['messages.getHistory','messages.getMessages'].includes(request._)||request.limit===1)return value;
+  return history([msg(d)]);
+ },undefined,{username:'deezermusicbot',target:wanted});
+ try{
+  const parsed=parseBotSearchReply(await s.download(),s.dl as never);
+  assert.equal(parsed?.type,'bot-search.downloaded');
+  if(parsed?.type==='bot-search.downloaded')assert.equal(parsed.audio.recordingTitle,recordingTitle);
+ }finally{s.driver.close();}
+});
 test('Deezer does not use the historical title-substring fallback for a foreign performer',async()=>{
  const s=await setup(true,(request,value)=>{if(!['messages.getHistory','messages.getMessages'].includes(request._)||request.limit===1)return value;const m=msg();assert.ok('replyMarkup' in m);m.replyMarkup.rows[0].buttons[0].text='Own Song - Other Artist';return history([m]);},undefined,{username:'deezermusicbot'});
  try{const result=await s.download();assert.equal(result?.type,'bot-search.error');assert.equal(s.calls.some(x=>x.r._==='messages.getBotCallbackAnswer'||x.r._==='upload.getFile'),false);}finally{s.driver.close();}

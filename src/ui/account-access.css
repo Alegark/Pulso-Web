@@ -28,3 +28,4 @@
 .account-dialog .account-kit [data-slot=input-group] input{inline-size:0;flex:1}
 .account-dialog .account-kit [data-slot=button]{padding:.65rem 1rem}
 .account-dialog .account-kit [data-slot=field-label]{margin-block-end:.35rem}
+.local-mode-notice{margin:0;padding:.5rem 1rem;text-align:center;font-size:.9rem;opacity:.85}

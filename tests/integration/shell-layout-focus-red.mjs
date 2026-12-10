@@ -14,8 +14,8 @@ const nav=p=>p.getByRole('navigation',{name:'Principal',exact:true});
 const route=(p,name)=>nav(p).getByRole('button',{name,exact:true}).click();
 const search=p=>p.getByLabel('Buscar por título, artista o álbum',{exact:true});
 const view=p=>p.getByLabel(/^Vista/);
-const pager=p=>p.getByRole('navigation',{name:'Páginas de canciones'});
-const next=p=>pager(p).getByRole('button',{name:'Página siguiente',exact:true});
+// Lists are continuous now: "next" reveals every remaining row by scrolling to the end marker.
+const next=p=>({click:()=>p.evaluate(async()=>{const frames=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));for(let i=0;i<400;i++){const s=document.querySelector('.rows-sentinel');if(!s)break;s.scrollIntoView({block:'end'});await frames();}})});
 const frames=p=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 const focus=async locator=>{await locator.page().waitForFunction(e=>e===document.activeElement,await locator.elementHandle());assert.equal(await locator.evaluate(e=>e===document.activeElement),true);};
 async function state(p){return p.evaluate(()=>window.shellTest.state());}
@@ -56,7 +56,7 @@ try{
  await p.setViewportSize({width:568,height:320});await p.evaluate(()=>new Promise(r=>{const l=document.createElement('link');l.rel='stylesheet';l.href='/shell-test-200.css';l.onload=r;document.head.append(l);}));await frames(p);await search(p).focus();await frames(p);
  report.layout=await search(p).evaluate(e=>{const b=e.getBoundingClientRect(),m=document.querySelector('.mini-player').getBoundingClientRect(),n=document.querySelector('.shell-nav').getBoundingClientRect();return {input:{top:b.top,bottom:b.bottom,height:b.height},mini:{top:m.top,height:m.height},nav:{top:n.top,height:n.height},space:m.top,fullyVisible:b.top>=0&&b.bottom<=m.top};});assert.equal(report.layout.fullyVisible,false);assert.ok(report.layout.space<report.layout.input.height);pass('RED: frozen mini/nav leave less space than focused search border box');
  await p.setViewportSize({width:1280,height:800});
- const opener=p.getByRole('button',{name:'Abrir reproductor desde minirreproductor',exact:true});
+ const opener=p.locator('.mini-player').getByRole('button',{name:'Ampliar reproductor',exact:true});
  report.stolen=[];
  for(const direction of ['open','back']){const source=direction==='open'?opener:p.locator('#player').getByRole('button',{name:'Volver',exact:true});await source.focus();await hold(p);await p.keyboard.press('Enter');await p.keyboard.press('Tab');await p.evaluate(()=>window.shellTest.expectedFocus=document.activeElement);const prior=await p.evaluate(()=>document.activeElement.outerHTML);await flush(p);assert.equal(await p.evaluate(()=>window.shellTest.expectedFocus!==document.activeElement),true);report.stolen.push({direction,prior,after:await p.evaluate(()=>document.activeElement.outerHTML)});pass(`RED: frozen ${direction} steals newer Tab focus`);}
  await context.close();assert.deepEqual(await tree('dist'),before);report.distUntouched=true;report.passed=true;report.meaning='Expected defects reproduced, not a product PASS';report.frozenBuild=await tree('.local/functional-shell-build');
