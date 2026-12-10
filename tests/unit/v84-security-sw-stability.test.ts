@@ -313,7 +313,7 @@ test('T49-U5 switching A to B during the removal startup scan opens B and ignore
   +between('function accountBoundary()', 'accountController.subscribe(accountBoundary)');
  const {code}=await transform(functions,{loader:'ts'});
  const run=new Function('Activity',`
-  let activeAccount='a',next='a',accountEpoch=0,scopeId=0,libraryOpening=null;
+  const organizationIntents={cancel(){}};let activeAccount='a',next='a',accountEpoch=0,scopeId=0,libraryOpening=null;
   let status='',startupStatus='',startupQueueAttempt=null,deferredQueueRestore=null,suspendedSnapshot,configuring=false;
   let copyRemovalPending=true,copyRemovalStartup=null,metadataRescanBlocked=true,databaseState='ready';
   let libraryLoadedFor,libraryRevision,preparedLibraryAccount,lastLibrarySyncSignature,savedArtists,savedArtistRevision=0;
