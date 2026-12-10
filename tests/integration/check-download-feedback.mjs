@@ -87,7 +87,7 @@ for(const size of [{width:320,height:568},{width:568,height:320}]){
 await dock.getByRole('button',{name:'Detener',exact:true}).click();
 assert.equal(await page.evaluate(()=>feedbackUI.aborted()),true);
 await page.evaluate(()=>feedbackUI.finish());
-await dock.getByText('1 de 2 guardadas · 1 no existe',{exact:true}).waitFor();
+await dock.getByText('1 de 2 canciones guardadas · 1 no existe',{exact:true}).waitFor();
 await handle.click();
 await dock.locator('li[data-failed=true]').getByText('No existe en tus bots',{exact:true}).waitFor();
 await dock.waitFor({state:'detached',timeout:6500});

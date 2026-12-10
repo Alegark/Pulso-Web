@@ -14,14 +14,16 @@ const bots=['kdmusic_bot','deezermusicbot','lydbot'].map((username,index)=>({use
 const COUNT=Number(process.env.V90_TRACKS??24);
 const sid=n=>'S'+String(n).padStart(21,'0');
 const hex=n=>n.toString(16).padStart(40,'0');
-const tracks=Array.from({length:COUNT},(_,i)=>{
+// The extra last row is a song Spotify does not have: the Worker answers 502 {upstreamStatus:404}, never 404.
+const NOT_FOUND=COUNT,TRANSIENT=5,IMAGE_FAIL=7;
+const tracks=Array.from({length:COUNT+1},(_,i)=>{
  const artist=i%3===0?`Artista ${i}, Invitado ${i}`:`Artista ${i}`;
- return {id:uuid(100+i),title:`Importada ${i}`,artist,album:null,duration:i%4===0?0:4,favorite:false,inLibrary:false,createdAt:'2026-11-19T00:00:00Z',localAlbum:null,
-  catalog:{id:'spotify:'+sid(i),source:'spotify',title:`Importada ${i}`,artist,album:null,duration:i%4===0?null:4}};
+ return {id:uuid(100+i),title:`Importada ${i}`,artist,album:null,duration:i%4===0&&i!==NOT_FOUND?0:4,favorite:false,inLibrary:false,createdAt:'2026-11-19T00:00:00Z',localAlbum:null,
+  catalog:{id:'spotify:'+sid(i),source:'spotify',title:`Importada ${i}`,artist,album:null,duration:i%4===0&&i!==NOT_FOUND?null:4}};
 });
 const document_={version:1,tracks,playlists:[{id:uuid(700),name:'Spotify importada',entries:tracks.map((track,index)=>({id:uuid(800+index),trackId:track.id}))}]};
 const png=await readFile(resolve('public/icons/pulso-192.png'));
-const calls={spotify:[],image:[],itunes:0,afterOffline:0};let offline=false,limitOnce=process.env.V90_RATE_LIMIT==='1';
+const calls={spotify:[],image:[],itunes:0,afterOffline:0};let offline=false,limitOnce=process.env.V90_RATE_LIMIT==='1',notFound=true,transientOnce=true,imageFailOnce=true;
 const errors=[],external=[];
 const testWorkspace=await createTestWorkspace('v90-spotify-covers');
 const logRoot=resolve(process.env.V90_LOG_DIR??'.local/tmp/v90a');await mkdir(logRoot,{recursive:true});
@@ -65,9 +67,11 @@ async function runEngine(engine,launcher,origin){
     calls.spotify.push({id,at:Date.now()});
     if(limitOnce&&calls.spotify.length===4){limitOnce=false;return route.fulfill({status:429,headers:{'retry-after':'1'},json:{code:'RATE_LIMITED'}});}
     if(index<0)return route.fulfill({status:404,json:{}});
+    if(index===NOT_FOUND&&notFound)return route.fulfill({status:502,json:{error:'unavailable',reason:'upstream-response',upstreamStatus:404}});
+    if(index===TRANSIENT&&transientOnce){transientOnce=false;return route.fulfill({status:502,json:{error:'unavailable',reason:'upstream-response',upstreamStatus:429}});}
     return route.fulfill({json:{source:'spotify',releaseId:sid(900+index),trackId:id,position:1,title:`Álbum ${index}`,artist:tracks[index].artist,artworkUrl:'https://i.scdn.co/image/'+hex(index)}});
    }
-   if(url.pathname==='/catalog/artwork'){calls.image.push(decodeURIComponent(url.search));return route.fulfill({body:png,headers:{'content-type':'image/png'}});}
+   if(url.pathname==='/catalog/artwork'){calls.image.push(decodeURIComponent(url.search));if(imageFailOnce&&decodeURIComponent(url.search).includes(hex(IMAGE_FAIL))){imageFailOnce=false;return route.abort('failed');}return route.fulfill({body:png,headers:{'content-type':'image/png'}});}
    if(url.pathname.startsWith('/catalog/itunes/')){calls.itunes++;return route.fulfill({json:{resultCount:0,results:[]}});}
    return route.fallback();
   });
@@ -95,13 +99,43 @@ async function runEngine(engine,launcher,origin){
   await page.getByRole('heading',{name:'Spotify importada',exact:true}).waitFor();
   const rowsLocator=page.locator('.library-detail .tracks>li');
   await rowsLocator.nth(COUNT-1).waitFor();
-  const need=Math.ceil(COUNT*0.95);
-  await page.waitForFunction(({need})=>[...document.querySelectorAll('.library-detail .tracks>li')].filter(row=>row.querySelector('.collection-track-art img')).length>=need,{need},{timeout:120000});
-  report.rows=await rowsLocator.count();report.rowsWithImage=await rowsLocator.evaluateAll(rows=>rows.filter(row=>row.querySelector('.collection-track-art img')).length);
-  assert.ok(report.rowsWithImage>=need,`al menos 95 % de filas con imagen (${report.rowsWithImage}/${report.rows})`);
+  const withImage=()=>rowsLocator.evaluateAll(rows=>rows.filter(row=>row.querySelector('.collection-track-art img')).length);
+  // Every real song gets its cover (24/24), including the one whose Spotify answer failed once (502/429) and the one whose image failed once.
+  await page.waitForFunction(({need})=>[...document.querySelectorAll('.library-detail .tracks>li')].filter(row=>row.querySelector('.collection-track-art img')).length>=need,{need:COUNT},{timeout:150000});
+  // Wait for the requests to finish before counting.
+  for(let quiet=0,last=-1;quiet<3;){await page.waitForTimeout(1000);const now=calls.spotify.length+calls.image.length;quiet=now===last?quiet+1:0;last=now;}
+  report.rows=await rowsLocator.count();report.rowsWithImage=await withImage();
+  assert.equal(report.rows,COUNT+1);assert.equal(report.rowsWithImage,COUNT,`24/24 filas con imagen (${report.rowsWithImage}/${COUNT})`);
+  assert.equal(calls.spotify.filter(row=>row.id===sid(NOT_FOUND)).length,1,'el 502 con upstreamStatus 404 es definitivo: una sola consulta');
+  assert.equal(calls.spotify.filter(row=>row.id===sid(TRANSIENT)).length,2,'el 502 con 429 es transitorio: se reintenta');
+  assert.equal(calls.image.filter(u=>u.includes(hex(IMAGE_FAIL))).length,2,'el fallo puntual de la imagen se reintenta');
+  assert.equal(imageFailOnce,false);
+  const beforeReload=calls.spotify.length;
+  const gaps=calls.spotify.slice(1,beforeReload).map((row,index)=>row.at-calls.spotify[index].at);report.minGapMs=Math.min(...gaps.filter(gap=>gap>=0));
+  assert.ok(report.minGapMs>=900,'~1 s (con holgura de red) entre pedidos a Spotify ('+report.minGapMs+')');
+  // v89 -> v90: the negative result stored for the missing song has v89's plain `v3:` signature; Spotify now has it and must be asked again.
+  const legacy=await page.evaluate(async accountId=>{
+   const db=await new Promise((resolve,reject)=>{const req=indexedDB.open('pulso-web-cache-v1');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+   try{return await new Promise((resolve,reject)=>{
+    const tx=db.transaction('meta','readwrite'),store=tx.objectStore('meta'),get=store.get(accountId);
+    get.onsuccess=()=>{const row=get.result;let changed=0;if(row?.providerMisses)for(const [key,miss] of row.providerMisses)if(miss.signature?.includes('|s:')){miss.signature=miss.signature.replace(/\|s:.*$/,'');changed++;}
+     if(changed)store.put(row);tx.oncomplete=()=>resolve(changed);};
+    tx.onerror=()=>reject(tx.error);
+   });}finally{db.close();}
+  },accountA);
+  report.legacyMisses=legacy;report.itunes=calls.itunes;assert.ok(legacy>=1,'había un fallo negativo guardado para la fila sin portada (itunes='+calls.itunes+')');
+  notFound=false;const before=calls.spotify.filter(row=>row.id===sid(NOT_FOUND)).length,reloadStart=calls.spotify.length;
+  await page.reload();
+  await page.locator('.library-grid button').filter({hasText:'Spotify importada'}).click();
+  await page.getByRole('heading',{name:'Spotify importada',exact:true}).waitFor();
+  await page.waitForFunction(({need})=>[...document.querySelectorAll('.library-detail .tracks>li')].filter(row=>row.querySelector('.collection-track-art img')).length>=need,{need:COUNT+1},{timeout:60000});
+  assert.ok(calls.spotify.filter(row=>row.id===sid(NOT_FOUND)).length>before,'el fallo v89 no bloquea a Spotify');
+  // Third-round: a row already saved never goes back to Spotify; only the missing one is asked again.
+  report.reloadSpotifyIds=[...new Set(calls.spotify.slice(reloadStart).map(row=>row.id))];
+  assert.deepEqual(report.reloadSpotifyIds,[sid(NOT_FOUND)],'en la recarga con red solo vuelve a Spotify la fila que faltaba');
+  report.rowsWithImage=await withImage();
+  const need=COUNT+1;
   report.spotifyCalls=calls.spotify.length;report.images=calls.image.length;
-  const gaps=calls.spotify.slice(1).map((row,index)=>row.at-calls.spotify[index].at);report.minGapMs=Math.min(...gaps);
-  assert.ok(report.minGapMs>=550,'al menos ~600 ms entre pedidos a Spotify ('+report.minGapMs+')');
   const S1=await page.evaluate(()=>{const s=window.testV90State();return {cards:s.cards,groups:s.groups};});
   assert.deepEqual(S1,S0,'tarjetas y grupos idénticos antes y después');
   assert.equal(S1.cards.filter(card=>card.count===1).length,0,'0 álbumes de una sola canción');

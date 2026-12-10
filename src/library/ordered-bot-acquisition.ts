@@ -12,6 +12,15 @@ import {BOT_SEARCH_BOUNDS,botAudioMismatchFields,botOptionDurationMismatch,botSe
 import type {BotSearchSnapshot,BotsSnapshot,TelegramSessionClient} from '../telegram/session-client';
 
 export type OrderedProvider={providerRef:string;label:string};
+/** Label of the bot that delivered each song, kept next to the measurement: reordering the bots later must not relabel it. */
+const winners=new Map<number,string>();
+export const winningBotLabel=(songSeq:number):string|undefined=>winners.get(songSeq);
+function recordWinner(measurement:SongMeasurement|undefined,slot:number,provider:OrderedProvider){
+ if(!measurement)return;
+ measurement.values.winningBotSlot=slot;
+ winners.set(measurement.values.songSeq,provider.label);
+ while(winners.size>50)winners.delete(winners.keys().next().value!);
+}
 export function orderedProviders(bots:BotsSnapshot|null):OrderedProvider[] {
  const seen=new Set<string>(),usernames=new Set<string>();
  return (bots?.providers??[]).filter(p=>{const username=p.username.toLowerCase();if(!['ivkmbot','lydbot','ansmusicbot','kdmusic_bot','deezermusicbot'].includes(username)||seen.has(p.providerRef)||usernames.has(username))return false;seen.add(p.providerRef);usernames.add(username);return true;}).slice(0,5).map(p=>({providerRef:p.providerRef,label:p.label}));
@@ -74,6 +83,8 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
  const {client}=p,target={...p.target},network=p.networkCurrent,current=p.current,revision=p.revision,collection=p.collection;
  let deadline=performance.now()+SONG_SEARCH_MS;
  const ownMeasurement=!p.accept&&!p.measurement,measurement=p.measurement??(ownMeasurement?beginSongAggregate():undefined);
+ // songSeq restarts when diagnostics are reactivated: a song never inherits the label a former song left under its number.
+ if(measurement)winners.delete(measurement.values.songSeq);
  const seen=new Set<string>(),providers=p.providers.filter(provider=>{if(seen.has(provider.providerRef))return false;seen.add(provider.providerRef);return true;}).slice(0,5).map((provider,i)=>({...provider,i}));
  const health=p.accept?sessionBotHealth(client,client.botsSnapshot().scopeKey):undefined;
  const order=health?.order(providers)??providers;
@@ -434,7 +445,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
     const excludedAudio=!!audio&&p.excludedDigests?.has(audio.sha256);
     if(audio&&!excludedAudio){
      timing?.attach(audio);
-     if(!p.accept){timingResult='received';if(measurement)measurement.values.winningBotSlot=i;return {state:'audio',audio};}
+     if(!p.accept){timingResult='received';recordWinner(measurement,i,provider);return {state:'audio',audio};}
      let disposition:CandidateDisposition|'saved';
      // Finish the atomic local save without spending the next bot's network reserve.
      clearTimeout(timer);
@@ -443,7 +454,7 @@ export async function acquireFromOrderedBots(p:{client:TelegramSessionClient;pro
      finally{if(measurement)measurement.values.importMs+=elapsedMs(importStarted);extend(performance.now()-importStarted);}
      if(disposition==='saved'){
       timingResult='saved';health?.observe(provider.providerRef,elapsedMs(botStarted),'success');
-      if(measurement)measurement.values.winningBotSlot=i;
+      recordWinner(measurement,i,provider);
       return {state:'audio',audio};
      }
      if(disposition==='parked'||disposition==='unavailable')timingResult='uncertain';

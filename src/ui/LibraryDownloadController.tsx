@@ -1,4 +1,6 @@
+import {settlePlayRequest,settleUnlessParked} from '../library/capture-selection';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
+import {pickCapture} from '../library/capture-selection';
 import {savedProgressText} from '../library/plural';
 import {downloadNotifications} from '../pwa/download-notifications';
 import {createPortal} from 'react-dom';
@@ -186,7 +188,18 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
    if(admission.current===check){admission.current=null;setRetaking(false);wake(value=>value+1);}
   }
  }
+ // A tap that asked to play but never reached `attempt.play` must not leave its playlist context for the next unrelated play.
+ const playReached=useRef(new Set<string>());
+ // Dropping a parked request without running it resolves it without playing.
+ function abandonParked(){const parked=waiting.current;waiting.current=null;if(parked)settlePlayRequest(parked.request,playReached.current,parked.saveOnly,false);}
  async function start(request:LibraryDownloadRequest,restore?:LibraryDownloadCheckpoint,reviewed?:HeldDownload|null,saveOnly=false,automatic=false,queued=false):Promise<CollectionDownloadOutcome>{
+  try{return await startInner(request,restore,reviewed,saveOnly,automatic,queued);}
+  finally{
+   // A request parked while Telegram starts keeps its playlist context; it settles when the parked request runs again.
+   settleUnlessParked(request,waiting.current?.request.id,playReached.current,saveOnly,automatic);
+  }
+ }
+ async function startInner(request:LibraryDownloadRequest,restore?:LibraryDownloadCheckpoint,reviewed?:HeldDownload|null,saveOnly=false,automatic=false,queued=false):Promise<CollectionDownloadOutcome>{
   const p=latest.current;
   if(automatic&&p.accountId&&(downloadHandoffInProgress(p.accountId)||pendingDownloadAfterUpdate(p.accountId)))return 'deferred';
   if(flight.current||albumCoordinator.running||albumCoordinator.songFlight||albumCoordinator.dispatching&&!queued){
@@ -204,7 +217,7 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
   }
   if(!p.client||!p.connected||phase!=='connected'){setNotice('Conecta Telegram y configura un bot para descargar en este dispositivo.');return 'deferred';}
   if(!p.bots||!providers.length){setNotice('Telegram está conectado. Configura un bot de música compatible.');return 'deferred';}
-  const attempt=(request.play?(saveOnly?p.capture:p.capturePlay):p.captureBatch??p.capture)?.(!!restore);
+  const attempt=pickCapture(p,request.play,saveOnly,!!restore);
   if(!attempt?.current()){
    if(automatic)autoArmed.current=true;
    else setNotice('Biblioteca está ocupada. Revisa Almacenamiento si hay una copia pendiente y vuelve a continuar.');
@@ -326,6 +339,7 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
      finished?confirmed:Math.max(confirmed,checkpoint?.saved??0),tracks.length,noticeCurrent,account);
    }
    if(request.play&&!saveOnly&&readyId&&current()&&!abort.signal.aborted){
+    playReached.current.add(request.id);
     const result=await attempt.play(readyId,()=>current()&&!abort.signal.aborted,abort.signal);
     if(result==='gesture-required')setNotice('Copia guardada. Pulsa Reproducir para escucharla.');
    }
@@ -408,7 +422,7 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
  },[]);
  useEffect(()=>{
   autoArmed.current=true;cleanedOrphan.current=false;pausedHead.current=null;queueRelaunches.current=null;setRetaking(false);
-  waiting.current=null;setNotice('');setPending(null);setReview(null);
+  abandonParked();setNotice('');setPending(null);setReview(null);
   try{publishQueue(props.accountId);}catch{albumCoordinator.queued=[];notifyAlbumDownload(albumCoordinator);setNotice('No se pudo leer la cola de descargas.');}
   if(props.accountId)try{setPending(readLibraryDownloadCheckpoint(props.accountId));}catch{setNotice('No se pudo leer el progreso guardado de la descarga.');}
   return()=>{
@@ -691,7 +705,7 @@ export function LibraryDownloadController(props:{recoverPendingCacheDownloads?:(
      setNotice('No se pudo descartar el progreso de la selección.');
      return;
     }
-    waiting.current=null;
+    abandonParked();
     setPending(readLibraryDownloadCheckpoint(props.accountId));
     setNotice('');
    }catch{setNotice('No se pudo descartar el progreso de la selección.');}

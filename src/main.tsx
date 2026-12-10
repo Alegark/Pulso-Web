@@ -1,4 +1,5 @@
 import {requestPersistenceOnce} from './storage/persistence-request';
+import {setPlayAbandonedHandler} from './library/capture-selection';
 import {ImportResponseReceipts} from './storage/import-response-receipts';
 import {clearCatalogArtworkCaches} from './library/catalog-artwork';
 import {readArtwork} from './library/artwork';
@@ -445,6 +446,7 @@ const queueInsertions=createQueueInsertionController({
 let continuousRunner:ContinuousPrefetchRunner|null=null;
 let continuousNotice:{waitingTitle:string|null;errorMessage:string|null}={waitingTitle:null,errorMessage:null};
 let pendingCollectionContext:{kind:'playlist'|'collection';slots:readonly CollectionSlot[]}|null=null;
+setPlayAbandonedHandler(()=>{pendingCollectionContext=null;});
 let playingCollection:CollectionMarker|null=null;
 const queueFailure=createQueueFailureNotice();
 const isContinuousTrackAvailable=(id:string)=>{const t=tracks.find(track=>track.id===id);return !!t&&trackAvailability(t,availability)==='available';};
@@ -802,16 +804,17 @@ function captureSongPlayback(purpose:'playback'|'download'|'batch'='playback',re
    const planned=slotsWithTrack&&chosenIdx>=0?planInitialCollectionQueue(slotsWithTrack,chosenIdx,id=>id===trackId||isContinuousTrackAvailable(id)):null;
    const orderedIds=planned?.queueTrackIds.length?planned.queueTrackIds:queueTrackIds&&queueTrackIds.length>1&&queueTrackIds.includes(trackId)?[...queueTrackIds]:[trackId];
    const startIndex=orderedIds.indexOf(trackId);
+   const settle=<T,>(result:T):T=>{if(context&&pendingCollectionContext===context)pendingCollectionContext=null;return result;};
    const activate=()=>{if(context&&slotsWithTrack&&chosenIdx>=0){activateCollection({queueEpoch:player.queueEpoch,kind:context.kind,slots:slotsWithTrack});pendingCollectionContext=null;}};
-   if(orderedIds.length>1&&player.entries.length===orderedIds.length&&player.entries.every((entry,index)=>entry.trackId===orderedIds[index])){if(player.index!==startIndex)player.select(startIndex,false);activate();return guardedPlay();}
-   if(orderedIds.length===1&&player.current?.trackId===trackId){activate();return guardedPlay();}
+   if(orderedIds.length>1&&player.entries.length===orderedIds.length&&player.entries.every((entry,index)=>entry.trackId===orderedIds[index])){if(player.index!==startIndex)player.select(startIndex,false);activate();return settle(await guardedPlay());}
+   if(orderedIds.length===1&&player.current?.trackId===trackId){activate();return settle(await guardedPlay());}
    queueing=true;
    const live=()=>current()&&caller();
    try{
     const before=player.queueEpoch;await queue(orderedIds,undefined,[],live,startIndex);
-    if(!live()||busy||copyRemovalBlocked()||player.queueEpoch===before||player.current?.trackId!==trackId)return 'failed' as const;
-    activate();return await guardedPlay();
-   }finally{queueing=false;}
+    if(!live()||busy||copyRemovalBlocked()||player.queueEpoch===before||player.current?.trackId!==trackId)return settle('failed' as const);
+    activate();return settle(await guardedPlay());
+   }catch(error){settle(null);throw error;}finally{queueing=false;}
   },
  });
 }
@@ -1421,7 +1424,9 @@ attachDatabaseTransportLifecycle(applyDatabaseLifecycle);
 let accountQueue:Snapshot|undefined,accountQueueOwner:string|null=null;
 let artworkAccount:string|null=null,artworkCache=new PlayerArtworkCache();
 let artworkPrefetcher:ArtworkPrefetcher|null=null;
-function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),spotifyRelease:readSpotifyRelease,idle:()=>!busy&&!prefetchPausedBySettings&&!collectionGate&&!botImportActive&&!albumCoordinator.running&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}
+// The playlist enrichment shares the Worker's per-IP budget with the cover prefetcher: the latter waits while it runs.
+let spotifyCatalogFlights=0;
+function currentArtworkPrefetcher(){if(artworkCache.signal.aborted)return null;if(artworkPrefetcher?.cache!==artworkCache){artworkPrefetcher?.dispose();artworkPrefetcher=new ArtworkPrefetcher({cache:artworkCache,provider:new PlayerArtworkProvider((...a)=>fetch(...a)),spotifyRelease:readSpotifyRelease,idle:()=>spotifyCatalogFlights===0&&!busy&&!prefetchPausedBySettings&&!collectionGate&&!botImportActive&&!albumCoordinator.running&&librarySync.getSnapshot()!=='syncing'});}return artworkPrefetcher;}
 function artworkAccountBoundary(next:string|null,status:ReturnType<typeof accountController.getSnapshot>['status']){
  if(next===artworkAccount&&!artworkCache.signal.aborted)return;
  mediaSessionArtworkWindow.clear();
@@ -1487,7 +1492,7 @@ function App(){
   catalogFlight.current?.controller.abort();
   const controller=new AbortController();
   const flight={id,controller};
-  catalogFlight.current=flight;
+  catalogFlight.current=flight;spotifyCatalogFlights++;
   const active=()=>catalogFlight.current===flight&&scope();
   setSpotifyCatalog({id,progress:null,state:'running'});
   let lastLinked=-1,refreshPending=Promise.resolve();
@@ -1504,7 +1509,7 @@ function App(){
    }catch(error){
     await reload();
     if(active())setSpotifyCatalog(old=>({id,progress:old?.progress??null,state:error instanceof RateLimited?'rateLimited':'failed'}));
-   }finally{if(catalogFlight.current===flight)catalogFlight.current=null;}
+   }finally{spotifyCatalogFlights--;if(catalogFlight.current===flight)catalogFlight.current=null;}
   })();
  }
  const mutationCurrent=captureForeignMutationCurrent(),replacementCurrent=captureReplacementCurrent(),insertionCurrent=captureInsertionCurrent();
