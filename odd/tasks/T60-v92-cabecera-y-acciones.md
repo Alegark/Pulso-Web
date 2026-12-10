@@ -96,3 +96,22 @@ Workers Free (USD 0) sirve [v91](https://pulso-web.pruebassoftware.workers.dev/r
 - **Manifiesto promovido:** 16.623 bytes, SHA-256 `1cb6a8607dc2aa4b66b520ca6e167c57be385ce426c796080b58ea558832933f`; recibos en `.local/test-evidence/publish-v91/` (fuera de Git).
 - **Prueba autenticada con Telegram real: la ejecuta el orquestador.**
 - **iPhone: NO EJECUTADA** (las 16 pruebas físicas A1–E1 siguen PENDIENTES; P0-W permanece abierto).
+
+## 2026-12-10 · Prueba en vivo con Telegram real (orquestador)
+
+Se probó la v91 publicada (`/releases/3158d61f01db8343.html`) en Chromium, con una copia temporal del perfil de prueba autenticado y Telegram real. El diagnóstico de sesión estaba activado.
+
+- **Configuración, con chunks diferidos:** abre con 11 grupos. Herramientas, Diagnóstico y Conexiones cargan sin errores.
+- **E2, lista continua:** en la playlist de 72 canciones, al bajar hasta el final aparecen las 72 filas.
+  - No queda paginación en las filas.
+  - Las dos coincidencias de «Página …» son del panel Archivos locales de Herramientas, que sigue paginado.
+- **E1, cabecera común:** el álbum muestra «Reproducir álbum», aleatorio y «9 canciones · 28 min · 9 descargadas». Ya no están los botones antiguos `album-play-btn` y `album-shuffle-btn`.
+- **E3, acciones durante la descarga:** mientras se descargaba «Until I Found You», «Favorito» de otra fila seguía activo.
+  - Al pulsarlo quedó `aria-pressed=true` al momento, y tras la descarga mostraba «Quitar favorito».
+  - Se revirtió para dejar la cuenta de prueba como estaba.
+- **v90 H1 / H3:** «Until I Found You», sin descargar, sonó al primer toque a los 6 s.
+  - El dock mostró «Última: KDMusic bot | Music Search · 7,8 s · 1 bot».
+  - Lo entregó KDMusic al primer intento.
+- **Sin barras:** 0 `progress` visibles en las filas durante la descarga.
+- **Limpieza:** las copias del perfil se eliminaron. Los recuentos están en `.local/tmp/v91-live-2136/` del checkout principal.
+- **iPhone físico:** **NO EJECUTADA**.
