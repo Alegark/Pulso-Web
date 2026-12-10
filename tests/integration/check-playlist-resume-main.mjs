@@ -567,7 +567,7 @@ try{
       assert.deepEqual(navigations,['/testonly-seed','/',next.entry]);
      }else{
       await handle.getByText('0/2',{exact:true}).waitFor();
-      await page.locator('.album-actions').getByRole('button',{name:'Gestionar descarga de Álbum de prueba'}).click();
+      await page.locator('.collection-header__controls').getByRole('button',{name:'Gestionar descarga de Álbum de prueba'}).click();
       await page.getByRole('button',{name:'Seguir descargando',exact:true}).click();
       await handle.click();
       await dock.getByRole('button',{name:'Detener',exact:true}).waitFor();

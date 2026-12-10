@@ -14,8 +14,8 @@ const nav=p=>p.getByRole('navigation',{name:'Principal',exact:true});
 const route=(p,name)=>nav(p).getByRole('button',{name,exact:true}).click();
 const search=p=>p.getByLabel('Buscar por título, artista o álbum',{exact:true});
 const view=p=>p.getByLabel(/^Vista/);
-const pager=p=>p.getByRole('navigation',{name:'Páginas de canciones'});
-const next=p=>pager(p).getByRole('button',{name:'Página siguiente',exact:true});
+// Lists are continuous now: "next" reveals every remaining row by scrolling to the end marker.
+const next=p=>({click:()=>p.evaluate(async()=>{const frames=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));for(let i=0;i<400;i++){const s=document.querySelector('.rows-sentinel');if(!s)break;s.scrollIntoView({block:'end'});await frames();}})});
 const frames=p=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 const focus=async locator=>{await locator.page().waitForFunction(e=>e===document.activeElement,await locator.elementHandle());assert.equal(await locator.evaluate(e=>e===document.activeElement),true);};
 async function state(p){return p.evaluate(()=>window.shellTest.state());}
