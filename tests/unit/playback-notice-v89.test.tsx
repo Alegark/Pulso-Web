@@ -71,3 +71,14 @@ test('R3-M2: a failure the user closed does not return, and other notices do not
  assert.equal(visiblePlaybackNotice({...idle,queueFailure:store.message}),null);
  assert.equal(store.dismissed(notice),false);
 });
+
+test('v91 R3: a user action that could not be saved is visible, and only it',async()=>{
+ const {visiblePlaybackNotice,createSaveFailureNotice}=await import('../../src/ui/playback-notice');
+ const idle={playerState:'idle',playerError:'',continuousError:null,queueFailure:null};
+ assert.equal(visiblePlaybackNotice({...idle,saveFailure:null}),null);
+ const failure=createSaveFailureNotice();assert.equal(failure.message,null);
+ failure.fail('No se pudo guardar tu acción. Vuelve a intentarlo.');
+ const notice=visiblePlaybackNotice({...idle,saveFailure:failure.message});
+ assert.equal(notice?.title,'No se pudo guardar');assert.match(notice?.message??'',/No se pudo guardar tu acción/);
+ assert.equal(failure.dismissed({title:'Otro',message:'x'}),false);assert.equal(failure.dismissed(notice),true);assert.equal(failure.message,null);
+});

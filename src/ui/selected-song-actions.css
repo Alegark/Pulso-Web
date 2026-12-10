@@ -8,3 +8,7 @@
 /* The lookup of a tapped song shows no bar and no sentence: only a small, quiet way out. */
 .song-load-lookup { display:flex; justify-content:flex-end; padding:0; border:0; background:transparent; margin:.15rem 0; }
 .song-load-lookup .song-load-cancel { min-width:44px; min-height:44px; padding:0 .75rem; border:0; background:transparent; color:var(--pulso-muted,inherit); font-size:.8rem; text-decoration:underline; opacity:.75; }
+
+/* The fetch of a chosen song in a row: no frame, no bar; only the small cancel link remains visible. */
+.selected-song-actions--quiet { display:flex; justify-content:flex-end; padding:0; border:0; background:transparent; margin:.15rem 0; }
+.selected-song-actions--quiet .song-load-cancel { min-width:44px; min-height:44px; margin:0; padding:0 .75rem; border:0; background:transparent; color:var(--pulso-muted,inherit); font-size:.8rem; text-decoration:underline; opacity:.75; }

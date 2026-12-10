@@ -10,7 +10,7 @@ test('insertion presentations are capped and removable',()=>{
 });
 test('T58 R2 P6 la presentacion no se borra en failed porque puede llegar uncertain despues',async()=>{
  const {endsInsertionPresentation}=await import('../../src/playback/insertion-presentations');
- assert.equal(endsInsertionPresentation('failed'),false);
- for(const phase of ['inserted','cancelled','uncertain'])assert.equal(endsInsertionPresentation(phase),true);
+ assert.equal(endsInsertionPresentation('failed'),false);assert.equal(endsInsertionPresentation('inserted'),false);
+ for(const phase of ['cancelled','uncertain'])assert.equal(endsInsertionPresentation(phase),true);
  for(const phase of ['queued','preparing','settling'])assert.equal(endsInsertionPresentation(phase),false);
 });

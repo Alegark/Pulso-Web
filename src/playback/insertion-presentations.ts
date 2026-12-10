@@ -16,9 +16,10 @@ export function createInsertionPresentations(limit = INSERTION_PRESENTATION_LIMI
 }
 
 /**
- * Phases after which no further status can arrive for an intent. A `failed` status may still be followed by
- * `uncertain` when the cleanup of its resources fails, so it does not end the presentation; the cap bounds the rest.
+ * Phases after which no further status can arrive for an intent. `inserted` and `failed` are still followed by
+ * `settle`, which can report `uncertain` when the cleanup of its resources fails (and `cancelled`), so only
+ * `cancelled` and `uncertain` end the presentation; the cap bounds the rest.
  */
 export function endsInsertionPresentation(phase: string): boolean {
-  return phase === 'inserted' || phase === 'cancelled' || phase === 'uncertain';
+  return phase === 'cancelled' || phase === 'uncertain';
 }

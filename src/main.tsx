@@ -53,6 +53,7 @@ import {createRoot} from 'react-dom/client';
 import {Ownership} from './playback/ownership';
 import {reuseRows,reuseMap,reuseSet,reuseValue,sameForGrouping,stableList} from './library/stable-rows';
 import {countRender} from './diagnostics/render-stats';
+import {albumSelectionInLocalMode} from './library/album-local-mode';
 import {createInsertionPresentations,endsInsertionPresentation} from './playback/insertion-presentations';
 import {Player,type PlaybackContinuation} from './playback/player';
 import {createAdvanceTrace,type AdvanceTrace} from './playback/advance-trace';
@@ -83,7 +84,7 @@ import {scanCopyRemovalStartup,type CopyRemovalStartup,type CopyRemovalHost} fro
 import {MetadataRescanController} from './ui/MetadataRescanController';
 import {ProgressiveList,type RowsController} from './ui/ProgressiveRows';
 import {LibraryTrackRow,type LibraryRowApi} from './ui/LibraryTrackRow';
-import {OrganizationIntentQueue,applyWithLiveRevision,readStoredIntents,writeStoredIntents,type OrganizationIntent} from './library/organization-intents';
+import {OrganizationIntentQueue,applyWithLiveRevision,enqueueRebinding,readStoredIntents,writeStoredIntents,type OrganizationIntent} from './library/organization-intents';
 import {HomeView} from './ui/HomeView';
 import {CollectionHeader} from './ui/CollectionHeader';
 import {BackButton} from './ui/BackButton';
@@ -121,7 +122,7 @@ import {copyFeatureObservation,panelFailure,type BeginPanelDiagnostic,type Panel
 import type {Capabilities} from './diagnostics/export';
 import type {ContinuousPrefetchRunner} from './ui/TelegramPanel';
 import {Deferred,deferred,preloadDeferredWhenIdle,registerDeferredLoader} from './ui/deferred';
-import {PlaybackNotice,createQueueFailureNotice,visiblePlaybackNotice} from './ui/playback-notice';
+import {PlaybackNotice,createQueueFailureNotice,createSaveFailureNotice,visiblePlaybackNotice} from './ui/playback-notice';
 import {emptyCollectionText,songCount} from './library/plural';
 import {isInstalledApp,surfaceWording} from './ui/app-wording';
 import {chooseShuffleStart,collectionSignature,createContinuousCollectionController,isCollectionCurrent,isCollectionPlaying,planInitialCollectionQueue,type CollectionMarker,type CollectionSlot} from './playback/continuous-collection';
@@ -375,18 +376,20 @@ async function revertQueuedTheme(){
 const organizationContext=()=>`${activeAccount??''}:${accountEpoch}:${scopeId}:${control.proof}`;
 // Only the bot import may be the reason: copy removal, doubtful recovery and an unsafe queue keep controls disabled.
 const organizeQueueable=()=>owner&&!busy&&(!!botImportActive||importSettling>0)&&databaseState==='ready'&&!importRecoveryPending()&&!metadataRescanBlocked&&!sourceReview.hasReservation()&&!copyRemovalPending&&!collectionBlocked()&&!queueForeignBlocked();
+/** A user action that could not be saved is the only organization message worth showing on screen. */
+function failSavedAction(){saveFailure.fail('No se pudo guardar tu acción. Vuelve a intentarlo.');emit();}
 async function applyOrganizationIntent(intent:OrganizationIntent,current:()=>boolean){
  // The memory copy of the library can lag behind a just-imported song: write with the live revision of the
  // record and, if that revision moved while writing (the write aborts without an error), read it again once.
  if(intent.kind==='favorite'){
-  await applyWithLiveRevision(()=>readRecord<Track>('tracks',intent.trackId),track=>track.favorite===intent.value,track=>editTrack(track.id,track.revision,{favorite:intent.value},current),current);
+  if(!await applyWithLiveRevision(()=>readRecord<Track>('tracks',intent.trackId),track=>track.favorite===intent.value,track=>editTrack(track.id,track.revision,{favorite:intent.value},current),current)&&current())failSavedAction();
   return;
  }
  if(intent.kind==='playlist-add'){
-  await applyWithLiveRevision(async()=>{
+  if(!await applyWithLiveRevision(async()=>{
    const [list,track]=await Promise.all([readRecord<Playlist>('playlists',intent.playlistId),readRecord<Track>('tracks',intent.trackId)]);
    return list&&track?list:undefined;
-  },list=>list.entries.some(e=>e.trackId===intent.trackId),list=>changePlaylist(list.id,list.revision,{type:'add',trackId:intent.trackId},current),current);
+  },list=>list.entries.some(e=>e.trackId===intent.trackId),list=>changePlaylist(list.id,list.revision,{type:'add',trackId:intent.trackId},current),current)&&current())failSavedAction();
   return;
  }
  await writeRecord('settings','theme',intent.value);themeBeforeQueue=null;
@@ -412,8 +415,8 @@ function organize(intent:OrganizationIntent,direct:()=>unknown){
   if(!owner||busy)return;
   let result=organizationIntents.enqueue(organizationContext(),intent);
   // A context that moved on is rebound (its old actions are stale) and the tap is queued again.
-  if(result==='stale'){organizationIntents.bind(organizationContext());result=organizationIntents.enqueue(organizationContext(),intent);}
-  if(result==='full'||result==='stale'){status='Hay demasiadas acciones en espera. Vuelve a intentarlo cuando termine la descarga.';emit();}
+  if(result==='stale'){result=enqueueRebinding(organizationIntents,organizationContext(),intent,()=>activeAccount?readStoredIntents(activeAccount,Date.now()):[]);if(activeAccount)intentsRestoredFor=activeAccount;}
+  if(result==='full'||result==='stale'){saveFailure.fail('Hay demasiadas acciones en espera. Vuelve a intentarlo cuando termine la descarga.');emit();}
   return;
  }
  void direct();
@@ -493,6 +496,7 @@ let pendingCollectionContext:{kind:'playlist'|'collection';slots:readonly Collec
 setPlayAbandonedHandler(()=>{pendingCollectionContext=null;});
 let playingCollection:CollectionMarker|null=null;
 const queueFailure=createQueueFailureNotice();
+const saveFailure=createSaveFailureNotice();
 const isContinuousTrackAvailable=(id:string)=>{const t=tracks.find(track=>track.id===id);return !!t&&trackAvailability(t,availability)==='available';};
 const continuousCollection=createContinuousCollectionController({
  canStartPrefetch:()=>control.owner&&!busy&&databaseState==='ready'&&!copyRemovalBlocked()&&!queueForeignBlocked()&&!collectionBlocked()&&songAdmissionIdle()&&!sourceReview.hasReservation()&&!albumCoordinator.running&&!albumCoordinator.dispatching&&!albumCoordinator.songFlight&&!albumCoordinator.prefetchFlight&&navigator.onLine!==false&&!!continuousRunner?.isReady(),
@@ -1571,6 +1575,8 @@ function App(){
   if(!intent){const selection:SelectedOccurrence[]=rows.map(({key,track})=>Object.freeze({selectionKey:key,trackId:track.id,entryId:crypto.randomUUID()}));intent=Object.freeze({intentId:crypto.randomUUID(),placement,selection:Object.freeze(selection)});insertionGestures.set(gesture,intent);}
   if(!insertionPresentations.has(intent.intentId))insertionPresentations.set(intent.intentId,captureRemovalRaw());
   const accepted=queueInsertions.enqueue(intent,{current:insertionCurrent});
+  // The presentation lives until the intent settles: `uncertain` can still follow `inserted`.
+  if(accepted.kind==='accepted'){const id=intent.intentId;void accepted.handle.settled.then(()=>{insertionPresentations.delete(id);});}
   if(accepted.kind==='rejected'){status=accepted.reason==='queue-limit'?'La cola completa admite hasta 1000 entradas. No se añadió la selección.':accepted.reason==='pending-limit'?'Hay demasiadas adiciones en espera. Espera a que terminen.':'No se puede añadir esta selección ahora. La cola se conserva.';emit();}
  }
  const [page,setPage]=React.useState<'inicio'|'buscar'|'biblioteca'>('inicio');
@@ -2043,6 +2049,8 @@ function App(){
    onClick={event=>openCollection({kind:'album',scope:'global-library',key:albumRemovalKey},albumRemovalTitle,trackActionOpener(event.currentTarget))}>Retirar álbum</button>,
  }:undefined;
  React.useEffect(()=>{if(!selectedAlbum)return;if(selectedAlbum.saved&&!selectedSavedAlbum||!selectedAlbum.saved&&!selectedSavedAlbum&&!selectedLooseAlbum)closeLibraryDetail();},[selectedAlbum,selectedSavedAlbum,selectedLooseAlbum]);
+ // Local mode mounts no Telegram panel, which owns the album page: an album that was open cannot be shown.
+ React.useEffect(()=>{if(account.status!=='local'||!libraryAlbumSelection)return;const next=albumSelectionInLocalMode(libraryAlbumSelection.saved);if(next==='close')closeLibraryDetail();else setLibraryAlbumSelection(null);},[account.status,libraryAlbumSelection]);
  const [warmConnectionSignal,bumpWarmConnection]=React.useReducer(n=>n+1,0);
  React.useEffect(()=>{if(page==='biblioteca'&&libraryDetail&&!albumPage&&!settingsOpen&&omittedCopies>0)bumpWarmConnection();},[page,libraryDetail,!!albumPage,settingsOpen,omittedCopies,groupKey,listId]);
  const collectionDownloadVisible=page==='biblioteca'&&libraryDetail&&!albumPage&&!settingsOpen&&!playerOpen;
@@ -2146,7 +2154,7 @@ function App(){
  if(organizationIntents.size>0||organizeQueueable()){if(organizationIntents.pendingTheme()===undefined)themeBeforeQueue=theme;applyNow();organize({kind:'theme',value:next},()=>undefined);return;}
  void viewAct(async()=>{await writeRecord('settings','theme',next);applyNow();});}}><option value="system">Sistema</option><option value="light">Clara</option><option value="dark">Oscura</option></select></label></section><Deferred><DownloadNotificationSettings/></Deferred><section className="settings-group settings-app-update" aria-labelledby="app-update-heading"><h3 id="app-update-heading">Actualización de la app</h3><div className="settings-group__body"><p>Versión en ejecución: {runningVersion}</p><p role="status">{manualReloadPending?'Esperando a que terminen las operaciones para recargar…':updateState==='checking'?'Comprobando versión…':updateState==='current'?'Actualizada':updateState==='available'?'Nueva versión disponible':'No se pudo comprobar si hay actualizaciones.'}</p><button type="button" disabled={manualReloadPending||updateNavigationLocked} onClick={()=>{player.pause();automaticUpdates?.reload();}}>Recargar app</button><p>Recarga Pulso y conserva tus datos. Si hay música sonando, se pausará.</p></div></section><section className="settings-group" aria-label="Sincronización de biblioteca"><h3>Biblioteca de tu cuenta</h3><div className="settings-group__body"><p role="status">{librarySyncState==='unavailable'&&syncWarning?syncWarning:librarySyncMessage[librarySyncState]}</p><p>En este dispositivo: {playlists.length} {playlists.length===1?'playlist':'playlists'} · {songCount(tracks.length)}</p><p>Las playlists, los favoritos y los datos de las canciones se conservan con tu cuenta. Los álbumes y artistas guardados, y las descargas, se conservan en este dispositivo.</p><button type="button" disabled={localMode||!owner||busy||librarySyncState==='syncing'} onClick={()=>void librarySync.retry()}>Sincronizar biblioteca</button></div></section></div><div className="settings-groups">
 <section hidden={settingsSection!=='connections'} className="settings-group"><h3>Cuenta y fuentes</h3><div className="settings-group__body"><section aria-label="Música de Telegram"><details className="settings-help"><summary>Cómo buscar y escuchar</summary><p>En Buscar puedes consultar sugerencias musicales y las opciones del bot que elijas. Conecta tu cuenta de Telegram y configura tus bots para consultarlos. Al elegir una canción se comprueba tu copia local; si falta, se obtiene del bot para descargarla y escucharla. Límite por canción: {formatStorageMB(AUDIO_FILE_MAX_BYTES)}.</p></details></section>
- {!localMode&&<Deferred><TelegramPanel onContinuousPrefetchRunner={runner=>{continuousRunner=runner;}} warmConnectionSignal={warmConnectionSignal} trackMenuHost={trackMenuHost} requiredSetup songAliases={songAliases} localAvailability={availability} savedAlbums={savedAlbums} saveAlbum={saveCatalogAlbum} albumSaveBlockedReason={albumSaveBlockedReason}
+ {!localMode&&<Deferred onFail={()=>setSetupReadyFor(account.user?.id??null)}><TelegramPanel onContinuousPrefetchRunner={runner=>{continuousRunner=runner;}} warmConnectionSignal={warmConnectionSignal} trackMenuHost={trackMenuHost} requiredSetup songAliases={songAliases} localAvailability={availability} savedAlbums={savedAlbums} saveAlbum={saveCatalogAlbum} albumSaveBlockedReason={albumSaveBlockedReason}
   connectionWorkPending={()=>sourceProtection.hasPendingPreparation()||!!botImportActive}
   libraryAlbum={albumPage&&libraryAlbumTarget?{page:albumPage,target:libraryAlbumTarget,visible:page==='biblioteca'&&!settingsOpen&&!playerOpen}:undefined} captureDownloadOwner={captureDownloadOwner} downloadStorageReady={downloadStorageReady} downloadUpdateWait={downloadUpdateWait} onStopDownloadUpdate={stopDownloadUpdate} downloadCollection={downloadCollection} downloadStorageTarget={storageOpen&&!playerOpen?storageDownloadTarget:null} onSetupReady={onSetupReady} accountId={account.user?.id} activity={control.activity} canConnect={telegramBlocked===null} blockedReason={telegramBlocked} libraryPending={telegramLibraryPending} libraryLoaded={libraryLoadedFor!==null&&libraryLoadedFor===account.user?.id} onCheckControl={canUseThisTab?()=>{if(!playCurrent())return;transferPlayIntent=null;void control.acquire();}:undefined} onRequestControl={canUseThisTab?()=>{if(playCurrent())void useThisTab();}:undefined} scopeKey={`${accountEpoch}:${scopeId}:${control.proof}:${databaseGeneration}`} captureCurrent={captureTelegramCurrent} captureLifetime={captureTelegramLifetime} captureSongPlayback={captureSongPlayback} captureSongDownload={captureSongDownload} recoverPendingCacheDownloads={recoverPendingCacheDownloads} captureAlbumDownload={captureAlbumDownload} captureBatchDownload={captureBatchDownload} onReviewedDownload={operationId=>{if(operationId)verifiedResponse(operationId,account.user?.id??null);void refresh(false,false,null).catch(()=>{});}} onReviewDownloadStorage={()=>{
   const target=document.getElementById('download-copy-recovery')??document.getElementById('download-response-recovery');
@@ -2275,7 +2283,7 @@ function App(){
  <Deferred><OrganizationPanel key={`organization:${control.proof}`} activity={control.activity} beginDiagnostic={beginPanelDiagnostic} canWrite={canOrganize} captureWriteCurrent={captureLyricsWriteCurrent} onStatus={text=>{status=text;emit();}} onCommitted={(attempt?:PanelDiagnosticAttempt)=>refresh(true,false,(attempt&&panelDiagnosticHandles.get(attempt))??null,'refresh')}/></Deferred>
 
  </div></details><details className="settings-group"><summary>Diagnóstico técnico</summary><Deferred><DiagnosticsPanel session={diagnostics} capabilities={diagnosticCapabilities} advanceTrace={advanceTrace}/></Deferred><p>La autorización de Telegram se conserva en este navegador hasta que cierres la sesión, la elimines o sea invalidada por Telegram o el navegador. Los códigos y las contraseñas no se guardan. Las copias locales ya existentes se conservan en este navegador; una limpieza del navegador puede eliminarlas. En el modo compatible para archivos pequeños, la reproducción admite hasta {formatStorageMB(AUDIO_FILE_MAX_BYTES)} por audio y {formatStorageMB(AUDIO_BLOB_TOTAL_MAX_BYTES)} por cola; las copias mayores pueden requerir otro transporte para reproducirse. Portadas locales PNG/JPEG/WebP de hasta {formatStorageMB(2*1024*1024)}; extracción incrustada de ID3v2.3/2.4 sencillo, M4A covr y WAV con ID3, con límites de recursos. Otros formatos conservan un estado de portada explícito.</p></details></div>
- <PlaybackNotice top={playerOpen} notice={visiblePlaybackNotice({playerState:player.state,playerError:player.error,continuousError:continuousNotice.errorMessage,queueFailure:queueFailure.message})} onDismiss={notice=>{if(queueFailure.dismissed(notice))emit();}}/>
+ <PlaybackNotice top={playerOpen} notice={visiblePlaybackNotice({playerState:player.state,playerError:player.error,continuousError:continuousNotice.errorMessage,queueFailure:queueFailure.message,saveFailure:saveFailure.message})} onDismiss={notice=>{if(queueFailure.dismissed(notice)||saveFailure.dismissed(notice))emit();}}/>
  <PlaybackProgress subscribe={player.subscribe}>{()=> <MiniPlayer notice={!playerOpen?notice:null} artwork={currentTrack?<CatalogArtwork trackId={currentTrack.id} sharedArtworkKey={currentArtworkKey} refreshToken={artworkRefreshToken} className="mini-catalog-art" fallback={catalogCovers.has(currentTrack.id)?undefined:null}/>:undefined} title={player.current?.title??'Sin reproducción'} artist={player.current?(miniPlayerArtist(currentTrack,player.current.id,miniPlayerArtistHint?.entryId===player.current.id?miniPlayerArtistHint:storedArtistHint)??'Artista desconocido'):null} stateText={continuousNotice.waitingTitle??continuousNotice.errorMessage??(!owner?'Sin control en esta pestaña':player.state+(player.error?` · ${player.error}`:''))} playing={owner&&(player.state==='playing'||!!continuousNotice.waitingTitle)} canPlay={canPlayHere} canPause={owner&&!busy} onPlay={play} onPause={pause} onOpenPlayer={openPlayer} onPrevious={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();player.previous();}}} onNext={()=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();if(player.following()>=0)player.next();else continuousCollection.requestNextPending();}}} canPrevious={owner&&!busy&&!collectionBlocked()} canNext={owner&&!busy&&!collectionBlocked()&&(player.following()>=0||continuousCollection.hasNextPending())} position={audio.currentTime} duration={duration} onSeek={value=>{if(playCurrent()&&owner&&!busy&&!collectionBlocked()){cancelSelectedSongIntent();player.seek(value);}}} volume={audio.volume} onVolume={value=>{if(playCurrent()){audio.volume=value;render();}}}/>}</PlaybackProgress></main></TrackArtworkIdentity.Provider></TrackCatalogArtwork.Provider></PlayerArtworkCacheContext.Provider>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

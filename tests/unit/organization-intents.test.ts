@@ -113,7 +113,7 @@ test('R2-3: a storage that throws never breaks the queue',()=>{
 });
 
 // R2-2: a favorite queued for the song being imported must not be lost to a revision that moved.
-import {applyWithLiveRevision} from '../../src/library/organization-intents.ts';
+import {applyWithLiveRevision,enqueueRebinding} from '../../src/library/organization-intents.ts';
 test('R2-2: a write that aborts on a moved revision is retried once with the live revision',async()=>{
  const record={revision:4,favorite:false};
  const writes:number[]=[];
@@ -158,4 +158,39 @@ test('R2-10: a cancelled or rebound queue reports what it dropped, so a half-app
  assert.equal(queue.bind('b'),true);
  assert.equal(queue.bind('b'),false);queue.cancel();
  assert.deepEqual(seen,[['theme','favorite'],['theme']]);
+});
+
+test('v91 R3: a write that REJECTS on a moved revision (as editTrack does) is retried with the live revision',async()=>{
+ const record={revision:4,favorite:false};const writes:number[]=[];let attached=false;
+ const write=async(item:{revision:number})=>{
+  writes.push(item.revision);
+  if(!attached){attached=true;record.revision=5;throw new Error('La transacción se canceló.');}
+  if(item.revision===record.revision){record.revision++;record.favorite=true;}
+ };
+ assert.equal(await applyWithLiveRevision(async()=>({...record}),i=>i.favorite,write,()=>true),true);
+ assert.deepEqual(writes,[4,5]);assert.equal(record.favorite,true);
+});
+test('v91 R3: when the second write is rejected too the action is discarded (false), without throwing',async()=>{
+ let writes=0;
+ assert.equal(await applyWithLiveRevision(async()=>({revision:1,favorite:false}),i=>i.favorite,async()=>{writes++;throw new Error('abort');},()=>true),false);
+ assert.equal(writes,2);
+});
+test('v91 R3: a stale context after a rejected write returns false without retrying',async()=>{
+ let writes=0,live=true;
+ assert.equal(await applyWithLiveRevision(async()=>({revision:1,favorite:false}),i=>i.favorite,async()=>{writes++;live=false;throw new Error('abort');},()=>live),false);
+ assert.equal(writes,1);
+});
+test('v91 R3: rebinding after a stale result keeps the earlier saved actions',()=>{
+ const data=new Map<string,string>();
+ const storage={getItem:(k:string)=>data.get(k)??null,setItem:(k:string,v:string)=>{data.set(k,v);},removeItem:(k:string)=>{data.delete(k);}};
+ const queue=new OrganizationIntentQueue();
+ queue.onPersist=items=>writeStoredIntents('acct',items,storage);
+ queue.onDrop=dropped=>writeStoredIntents('acct',dropped,storage);
+ queue.enqueue('ctx-1',fav('t1',true));queue.enqueue('ctx-1',fav('t2',false));
+ assert.equal(queue.enqueue('ctx-2',fav('t3',true)),'stale');
+ const result=enqueueRebinding(queue,'ctx-2',fav('t3',true),()=>readStoredIntents('acct',Date.now(),storage));
+ assert.equal(result,'queued');
+ assert.deepEqual(queue.snapshot().map(i=>i.kind==='favorite'?i.trackId:''),['t1','t2','t3']);
+ const saved=readStoredIntents('acct',Date.now(),storage);
+ assert.deepEqual(saved.map(i=>i.intent.kind==='favorite'?i.intent.trackId:''),['t1','t2','t3']);
 });

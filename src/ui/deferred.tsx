@@ -1,15 +1,15 @@
 import React from 'react';
 
 /** A failed deferred chunk (for example after an update with no network) must not unmount the whole app. */
-export class DeferredBoundary extends React.Component<{children?:React.ReactNode},{failed:boolean}>{
+export class DeferredBoundary extends React.Component<{children?:React.ReactNode;onFail?:()=>void},{failed:boolean}>{
  state={failed:false};
  static getDerivedStateFromError(){return {failed:true};}
- componentDidCatch(){/* The empty slot is the whole presentation; reopening the app retries the import. */}
+ componentDidCatch(){/* The empty slot is the presentation; reopening the app retries the import. `onFail` lets the caller stop waiting for it. */try{this.props.onFail?.();}catch{/* the slot stays empty */}}
  render(){return this.state.failed?null:this.props.children;}
 }
 /** Suspense with an empty fallback inside an error boundary that leaves an empty slot. */
-export function Deferred({children}:{children?:React.ReactNode}){
- return <DeferredBoundary><React.Suspense fallback={null}>{children}</React.Suspense></DeferredBoundary>;
+export function Deferred({children,onFail}:{children?:React.ReactNode;onFail?:()=>void}){
+ return <DeferredBoundary onFail={onFail}><React.Suspense fallback={null}>{children}</React.Suspense></DeferredBoundary>;
 }
 const loaders:(()=>Promise<unknown>)[]=[];
 /** React.lazy that also registers its loader so every chunk can be fetched once the app is idle. */

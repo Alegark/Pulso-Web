@@ -20,3 +20,12 @@ test('T58 R2 idle preload fetches every registered chunk and swallows failures',
  preloadDeferred();await new Promise(r=>setTimeout(r,20));process.off('unhandledRejection',on);
  assert.equal(loaded,2);assert.equal(unhandled.length,0);
 });
+test('v91 R3 a failed TelegramPanel chunk reports the failure so the caller can free the app',()=>{
+ let freed=0;
+ const boundary=new DeferredBoundary({children:null,onFail:()=>{freed++;}});
+ boundary.componentDidCatch();
+ assert.equal(freed,1);
+ // A caller that throws from onFail must not break the boundary.
+ new DeferredBoundary({children:null,onFail:()=>{throw new Error('x');}}).componentDidCatch();
+ assert.equal(renderToStaticMarkup(<div><Deferred onFail={()=>{}}><i>ok</i></Deferred></div>),'<div><i>ok</i></div>');
+});

@@ -67,3 +67,19 @@ Limitaciones y causas ya existentes en la base:
 - `check-playlist-full-download-main.mjs` modo `queue-single-edition` falla en la base y en head en su última aserción (`trace` sin la búsqueda `single`), posterior a las aserciones de R2-12.
 - R2-2 en navegador no falla en la base: la ventana de carrera depende del orden entre el renderizado y la escritura IndexedDB y no se reproduce de forma determinista; la prueba determinista es la unitaria.
 - El botón de reproducir de cada fila sigue suscrito a la marca global `playDisabled`; es una hoja mínima, el resto de la fila no se repinta.
+
+## Tercera ronda
+
+Base `94cf300` → head (rama `fix/v91-mejoras`). Hallazgos de la revisión de la v91. Arneses en Chromium y WebKit.
+
+| Id | Corrección | Prueba | Base | Head |
+| :--- | :--- | :--- | :--- | :--- |
+| R3-1 | `applyWithLiveRevision` captura el rechazo por revisión (como `editTrack`) y reintenta una vez con la revisión vigente; si vuelve a fallar devuelve `false` | Unitaria `organization-intents.test.ts` (el doble lanza la excepción) | FALLA | PASA |
+| R3-2 | `SelectedSongActions`: texto y `<progress>` solo para lectores de pantalla (`pulso-visually-hidden`); «Cancelar carga» discreto | `check-download-feedback.mjs` (`assertNoVisibleProgress` en Buscar y álbum) | FALLA | PASA |
+| R3-3 | `enqueueRebinding`: tras `stale` se restauran las acciones guardadas antes de encolar; no se pierden al guardar | Unitaria `organization-intents.test.ts` | FALLA | PASA |
+| R3-4 | Al pasar a `local` con un álbum abierto: guardado vuelve a Biblioteca, suelto muestra sus canciones locales (`album-local-mode.ts`) | Unitaria `album-local-mode.test.ts` (la decisión); el efecto en `main.tsx` solo lo cubre el tipado | FALLA | PASA |
+| R3-5 | `Deferred` admite `onFail`; si falla el chunk de `TelegramPanel` se libera `setupReady` | Unitaria `deferred-boundary.test.tsx` | FALLA | PASA |
+| R3-6 | Fallo al guardar una acción (descarte definitivo, cola llena) por el aviso temporal (`createSaveFailureNotice`), nada informativo | Unitaria `playback-notice-v89.test.tsx` | FALLA | PASA |
+| R3-7 | La presentación de inserción termina en `settled`, no en `inserted`; comentario corregido | Unitaria `insertion-presentations.test.ts` | FALLA | PASA |
+
+Limitaciones: R3-4 y R3-5 no tienen prueba de navegador del cableado en `main.tsx`.

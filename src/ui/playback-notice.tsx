@@ -9,9 +9,12 @@ export interface PlaybackNoticeInput {
   continuousError: string|null;
   /** Failure preparing a queue the user asked for. */
   queueFailure: string|null;
+  /** An action the user asked for (favorite, playlist) that could not be saved. */
+  saveFailure?: string|null;
 }
 
 const QUEUE_FAILURE_TITLE='No se pudo preparar la cola';
+export const SAVE_FAILURE_TITLE='No se pudo guardar';
 const TAP_TO_CONTINUE:ErrorNotice={title:'Falta un toque',message:'Toca Reproducir para continuar.'};
 
 /**
@@ -20,10 +23,11 @@ const TAP_TO_CONTINUE:ErrorNotice={title:'Falta un toque',message:'Toca Reproduc
  * Every informational state stays in the screen-reader regions.
  */
 export function visiblePlaybackNotice(input:PlaybackNoticeInput):ErrorNotice|null {
-  const {playerState,playerError,continuousError,queueFailure}=input;
+  const {playerState,playerError,continuousError,queueFailure,saveFailure}=input;
   if(playerError&&/Toca Reproducir|esperando permiso para continuar/.test(playerError))return TAP_TO_CONTINUE;
   if(playerState==='error'&&playerError)return {title:'La reproducción se detuvo',message:playerError};
   if(continuousError)return {title:'No se pudo continuar',message:continuousError};
+  if(saveFailure)return {title:SAVE_FAILURE_TITLE,message:saveFailure};
   // Lowest priority, and stale once playback is running: it must never hide newer notices.
   if(queueFailure&&playerState!=='playing')return {title:QUEUE_FAILURE_TITLE,message:queueFailure};
   return null;
@@ -42,6 +46,17 @@ export function createQueueFailureNotice(){
     observePlayerState(state:string){if(state==='playing')message=null;},
     /** Returns true when the closed notice was this failure. */
     dismissed(notice:ErrorNotice|null){if(message!==null&&notice?.title===QUEUE_FAILURE_TITLE){message=null;return true;}return false;},
+  };
+}
+
+/** Holds the message of a user action that could not be saved; closed by the notice itself, never informational. */
+export function createSaveFailureNotice(){
+  let message:string|null=null;
+  return {
+    get message(){return message;},
+    fail(text:string){message=text;},
+    clear(){message=null;},
+    dismissed(notice:ErrorNotice|null){if(message!==null&&notice?.title===SAVE_FAILURE_TITLE){message=null;return true;}return false;},
   };
 }
 

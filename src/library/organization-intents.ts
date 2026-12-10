@@ -126,17 +126,28 @@ export class OrganizationIntentQueue{
 }
 
 /**
- * Library writes abort silently when the record's revision moved after it was read (for example a
- * just-imported song is being attached to its track). Reads the live record, writes with its revision and,
- * when the change did not land, reads again and retries once. Returns whether the wanted state holds.
+ * A write aborts when the record's revision moved after it was read (for example a just-imported song is being
+ * attached to its track): the real `editTrack`/`changePlaylist` reject then. Reads the live record, writes with its
+ * revision and, when the change did not land (rejected or silently ignored), reads again and retries once.
+ * Returns whether the wanted state holds; false means the action was discarded.
  */
 export async function applyWithLiveRevision<T>(read:()=>Promise<T|undefined>,done:(item:T)=>boolean,write:(item:T)=>Promise<void>,current:()=>boolean,attempts=2):Promise<boolean>{
  for(let attempt=0;attempt<attempts&&current();attempt++){
   const item=await read();
   if(item===undefined||done(item))return true;
-  await write(item);
+  try{await write(item);}catch{if(!current())return false;/* moved revision: read the live one again */}
  }
  if(!current())return false;
  const item=await read();
  return item===undefined||done(item);
+}
+
+/**
+ * Queues an action whose context moved on: the old context is rebound and the actions that were saved for this
+ * account are put back first, so the next save keeps them instead of leaving only the new action.
+ */
+export function enqueueRebinding(queue:OrganizationIntentQueue,context:string,intent:OrganizationIntent,readSaved:()=>readonly StoredIntent[]):EnqueueResult{
+ queue.bind(context);
+ queue.restore(context,readSaved());
+ return queue.enqueue(context,intent);
 }

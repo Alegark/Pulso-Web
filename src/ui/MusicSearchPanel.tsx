@@ -147,7 +147,7 @@ export function MusicSearchPanel(props:MusicSearchPanelProps){
    {props.sessionReady&&(props.hasSupportedProvider??provider?.supported)&&!ready&&!props.searchPending&&<p>La consulta estará disponible cuando termine la operación pendiente.</p>}
    </details>
    {!props.songActions&&<>{props.searchPending&&<button type="button" onClick={()=>{if(committed.current===props&&props.searchPending)(props.onCancelDownload??props.onCancel)();}}>Cancelar consulta</button>}
-   {props.downloadProgress&&props.downloadProgress.total>0&&<progress aria-label="Progreso de la descarga" value={props.downloadProgress.bytes} max={props.downloadProgress.total}/>}
+   {props.downloadProgress&&props.downloadProgress.total>0&&<progress className="pulso-visually-hidden" aria-label="Progreso de la descarga" value={props.downloadProgress.bytes} max={props.downloadProgress.total}/>}
    {props.downloadStatus&&<p role="status">{props.downloadStatus}</p>}
    <div role="status">{props.searchPending?(props.searchPendingLabel??'Consultando la canción elegida…'):props.status}</div>
    {props.error&&<p role="alert">{props.error}</p>}
