@@ -1,12 +1,12 @@
 # Pendientes abiertos · 2026-11-29
 
-## Estado tras v89
+## Estado tras v90
 
-Publicada v89 (`/releases/481c4663947c1df9.html`), rama `fix/v89-mejoras`: sincronización sin falsos avisos, arranque rápido, almacenamiento persistente, tema sin destello, playlists con canciones sin descargar, aleatorio, avisos visibles y textos corregidos.
+Publicada v90 (`/releases/8c05826f38c2198d.html`), rama `fix/v90-mejoras`: portadas de canciones de Spotify, orden de Buscar, tocar una canción sin descargar de una playlist ahora la reproduce, plural del dock, bot que entregó cada canción y caché negativa de Spotify.
 
-Hallazgos bajos abiertos: los de v83 (a) un rechazo de `searchBot` en el propio cliente con estado anterior `acknowledged` pasa a Deezer sin contactar a KDMusic, y (b) un `expired` con acuse en la descarga puede volver a consultar a KDMusic; ninguno se reverificó en v89. WebKit emite de forma intermitente errores de página `Cannot load blob … access control checks` en la matriz de navegador (también sobre la base); en la batería de v89 pasó 16/16 en ambos motores. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador.
+Hallazgos bajos abiertos: los de v83 (a) un rechazo de `searchBot` en el propio cliente con estado anterior `acknowledged` pasa a Deezer sin contactar a KDMusic, y (b) un `expired` con acuse en la descarga puede volver a consultar a KDMusic; ninguno se reverificó en v90. WebKit emite de forma intermitente errores de página `Cannot load blob … access control checks` en la matriz de navegador (también sobre la base); en la batería de v90 pasó 16/16 en ambos motores. El relay de iTunes en Cloudflare devuelve 403 por bloqueo upstream de Apple; la aplicación consulta iTunes directamente desde el navegador.
 
-Quedan para v90 y v91: portadas de Spotify, orden de Buscar, rendimiento, cabecera única y lista continua, botones durante las descargas, modo sin conexión de más de 7 días y playlists duplicadas. Las 16 pruebas físicas de iPhone (A1–E1) siguen **PENDIENTES / NO EJECUTADAS**.
+Quedan para v91 y v92: rendimiento, cabecera única y lista continua, botones durante las descargas, modo sin conexión de más de 7 días y playlists duplicadas. Las 16 pruebas físicas de iPhone (A1–E1) siguen **PENDIENTES / NO EJECUTADAS**.
 
 ### Antecedentes de v76
 
