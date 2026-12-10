@@ -76,3 +76,23 @@ Workers Free (USD 0) sirve [v90](https://pulso-web.pruebassoftware.workers.dev/r
 - **Manifiesto promovido:** 10.040 bytes, SHA-256 `1c704841073e36b59480247013e1df28ae7bdc59833e7c572dd8e4e4582ac1a6`; recibos en `.local/test-evidence/publish-v90/` (fuera de Git).
 - **Prueba autenticada con Telegram real: la ejecuta el orquestador.**
 - **iPhone: NO EJECUTADA** (las 16 pruebas físicas A1–E1 siguen PENDIENTES; P0-W permanece abierto).
+
+## 2026-12-10 · Prueba en vivo con Telegram real (orquestador)
+
+Se probó la v90 publicada (`/releases/8c05826f38c2198d.html`) en Chromium, con una copia temporal del perfil de prueba autenticado y Telegram real. El diagnóstico de sesión estaba activado.
+
+- **H1.** En la playlist de 72 canciones, ninguna conservada, se tocaron tres canciones sin descargar:
+  - «when you sleep» sonó a los 8 s;
+  - «molly and sex» sonó a los 8 s;
+  - «Dine N'Dash» sonó a los 15 s.
+
+  En los tres casos el dock mostró «1 de 1 canción guardada», y no hubo ningún `progress` en las filas.
+- **Avance continuo.** Con «Dine N'Dash», tras saltar a 25 s del final, la playlist pasó sola a «Weird Fishes / Arpeggi».
+  - Al saltar a 3 s del final no avanzó, pero es un artefacto de la prueba: el salto no deja ventana para la precarga.
+- **Bot que entregó, H3, según el dock desplegado:**
+  - «Dine N'Dash»: «Última: Deezer Music | Songs to profile · 13,1 s · 2 bots». Se probó KDMusic primero y entregó Deezer.
+  - «Yellow · Coldplay», canción suelta desde Buscar: KDMusic (1/2), 4,3 MB, guardada y sonando en 8 s.
+- **C1, portadas de Spotify.** En la playlist importada de Spotify, 50 de 50 filas visibles con portada a los 25 s.
+- **C2, orden de Buscar.** Con «Coldplay», las primeras filas fueron Coldplay (Artista), Parachutes, A Rush of Blood to the Head, X&Y y Ghost Stories (Álbumes).
+- **Evidencia y limpieza.** Las copias del perfil se eliminaron. Solo se conservan los recuentos, en `.local/tmp/v90-live-1813/` del checkout principal.
+- **iPhone físico:** **NO EJECUTADA**.
